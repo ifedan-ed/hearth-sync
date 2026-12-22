@@ -41,16 +41,18 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   file for as long as the folder was looked for.
 - 20498 (one losing version kept as two copies) passes since an item whose
   name another took is looked for before it is taken for deleted.
-- For a ruling, 215065 and 217075 (both judges): a folder refused
-  `e2ee_required`, then the device's database lost; the new engine sends
-  the folder, the answer is lost, and it sends it again. The judges count
-  the refusal nobody heard, and the one from before the loss. Contract (q)
-  speaks of a create that was refused; the device knows of none.
-- For a ruling, 215019 (the model alone): the person puts a file into a
-  share's empty folder, the database is lost, and the share leaves. The
-  folder and the file go up into the person's own home. The new engine
-  never knew the folder as the share's; the model holds it to be one. No
-  loss, and nothing goes to anyone else.
+- Both judges', fixed and archived (ruled 2026-12-22): 215065, and 217075
+  with the same finding. A folder refused `e2ee_required`, then the
+  device's database lost; the new engine sends the folder, the answer is
+  lost, and it sends it again. It had heard of no refusal. Exactly that
+  history allows the send; after a refusal the device did hear, or with no
+  database lost, a send again is still found.
+- E107 (215019, the model alone; archived `open`): the person puts a file
+  into a share's folder, the device's database is lost, and the share
+  leaves before the file went up. The folder and the file then go up into
+  the person's own home. Nothing is lost and nobody new sees it. The model
+  is right to object, and keeps objecting. A known limit for now
+  (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
 - Not classed, no log yet: 20701 and 217183 (a move out of a share whose
   request names other epochs than the model expects), 215073 (passes
   now), 216075, 216205, 216383, 217048 (only with `scans-confirm`; a

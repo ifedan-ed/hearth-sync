@@ -1,0 +1,14 @@
+# found: on e3264aa (seed 215019, the model's scenarios, shrunk), E107: a known limit (docs/decisions.md, 2026-12-22), to be fixed.
+# outcome: I10 unsyncable items listed and untouched[Model] @"Team"
+# detail: expected nothing in a departed share's folder uploaded anywhere (3.17, R6); found Write(Write { op: Mkdir, path: "Team", entry: None, condition: Some(Absent), before: None, epochs: Some({"e_a11499c1c0ca"}) })
+# status: open
+hearth-sync-scenario 2
+seed 215019
+device "Lap" apfs +46800
+mount "Team" trash=no versions=no perms=31 at-start=yes kind=share
+---
+"Lap" delete "d4/m45.txt"
+"Lap" create "d4/m45.txt" c126
+"Lap" create "Team/p2" c127
+fault "Lap" db-deleted
+admin share-leave "Team"

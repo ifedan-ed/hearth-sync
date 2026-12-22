@@ -2,6 +2,24 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: known limit, a left share's folder goes into the person's home after a lost database (E107, seed 215019)
+
+A device whose state database was lost knows its folders again only by
+comparing them with Hearth. If a share leaves before the new engine has
+paired its folder (the person had put a file of their own into it, not yet
+sent), nothing tells the engine that the folder was the share's. It takes
+the folder for the person's own.
+
+What the person sees: the share is gone, and a folder of its name with the
+file they had put in it is in their own home, on Hearth and on their other
+devices. Nothing is lost, and nobody sees the file who could not before.
+
+That is not what R6 asks (nothing in a departed share's folder goes up
+anywhere), so it is a limit, not a rule. To be built, on the to-do list:
+where a new database cannot tell where a folder at a former or present
+mount's place came from, the folder is held and listed instead of sent.
+The model keeps reporting the seed until then.
+
 ## 2026-12-22: what makes an item gone, before its delete goes to Hearth (branch watch-folder-renamed-above)
 
 A wrong delete reaches every device and takes the entry's id, versions
