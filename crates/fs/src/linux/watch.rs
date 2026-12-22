@@ -1226,8 +1226,8 @@ mod tests {
         std::fs::rename(at("other"), at("live")).unwrap();
         std::fs::write(at("live/b/new"), b"a file").unwrap();
         let rel = LocalPath::from_strs(&["live", "b", "new"]);
-        let stale = state.add(b, b"new".to_vec(), &rel).err();
-        assert_eq!(stale, Some(NotWatched::Elsewhere));
+        let refused = state.add(b, b"new".to_vec(), &rel).err();
+        assert_eq!(refused, Some(NotWatched::Elsewhere));
         // On the present path it is what it says: a link is no folder.
         std::os::unix::fs::symlink("b", at("old/link")).unwrap();
         let root = watch_at(&state, &[]);
