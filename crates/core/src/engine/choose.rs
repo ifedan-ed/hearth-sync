@@ -33,11 +33,15 @@
 //! The test below compares this choice with the one read from the whole
 //! journal on random journals and holds.
 
+use std::collections::BTreeSet;
+
 use super::exec::is_removal;
 use super::{Engine, EngineResult};
 use crate::env::Scheduler;
+use crate::ids::NodeId;
 use crate::store::Store;
 use crate::tree::{OpKind, OpRow, OpState};
+use crate::view;
 
 /// How many runnable operations one read of the journal returns when the
 /// holds must look at all of them.
@@ -118,19 +122,20 @@ impl<S: Store> Engine<S> {
             // the missing local picture to a node the scanner no longer
             // follows). Not the replaced file's window (R24), which nothing
             // may hold, nor an abort (R26), which touches no picture.
+            let missing: BTreeSet<NodeId> = self.missing.keys().copied().collect();
             let mut free = Vec::with_capacity(ready.len());
             for op in ready {
                 let holdable = !matches!(
                     op.state,
                     OpState::Swapping | OpState::Swapped | OpState::Restoring | OpState::Aborting
                 );
-                let on_the_way = holdable
-                    && (self.is_below_a_missing_item(op.node)?
-                        || match op.target_parent {
-                            Some(p) => self.is_below_a_missing_item(p)?,
-                            None => false,
-                        });
-                if !on_the_way {
+                let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
+                if on_the_way.is_none()
+                    && let Some(p) = op.target_parent
+                {
+                    on_the_way = view::local_ancestor_in(&self.store, p, &missing)?;
+                }
+                if !(holdable && on_the_way.is_some()) {
                     free.push(op);
                 }
             }

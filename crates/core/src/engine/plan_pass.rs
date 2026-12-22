@@ -199,17 +199,6 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         };
         self.settle_lost_database_mounts()?;
-        // Nothing to plan, and an operation can run: that is the step's
-        // work. Neither the journal nor the listings are read for it (a
-        // device can have thousands of items listed for one reason).
-        if self.store.dirty(None, 1)?.is_empty()
-            && self
-                .store
-                .count_runnable_ops(self.timeline.now(env.clock))?
-                > 0
-        {
-            return Ok(false);
-        }
         let ops = self.store.ops()?;
         let in_flight = self.nodes_in_flight(&ops)?;
         // The same, kept for the rest check (the planner takes `in_flight`).

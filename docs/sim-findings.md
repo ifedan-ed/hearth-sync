@@ -120,7 +120,10 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   the web had seen and replaced it. One copy too many.
 - M41, 218031 (the model alone; open, no loss): a file listed for a full quota
   that Hearth had refused for another file of the same owner. To be read
-  against R35 by the model's author. On the old code too.
+  against R35 by the model's author. On the old code too. Since the
+  follow-up branch also a file whose losing copy waits for the quota: its
+  row in the synced tree is still of the file Hearth made a folder of. The
+  copy is on the device; not traced further.
 - M42, 218199 (the world's judge; open, the simulator's): the person renames a
   file of their own into `.hearthsync`, and the judge takes it for a
   content the engine keeps there. On the old code too.

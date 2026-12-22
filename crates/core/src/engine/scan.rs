@@ -478,8 +478,9 @@ impl<S: Store> Engine<S> {
         self.missing_rest.is_some_and(|r| r.all_held)
     }
 
-    /// The settle found nothing to do now: noted, so that thousands of
-    /// held items are not looked at again at every step.
+    /// The settle found nothing to do now: noted, so that held items are
+    /// not looked at again at every step. For an item held where nothing
+    /// syncs, the look reads those folders on the disk.
     fn missing_rests(&mut self, now: i64) -> EngineResult<()> {
         let mut all_held = !self.missing.is_empty();
         for n in self.missing.keys() {
@@ -743,7 +744,7 @@ impl<S: Store> Engine<S> {
 
     /// Whether `n`, or a folder above it, is held as missing: its path is
     /// then where it was, and what stands there now is not it.
-    pub(super) fn is_below_a_missing_item(&self, n: NodeId) -> EngineResult<bool> {
+    fn is_below_a_missing_item(&self, n: NodeId) -> EngineResult<bool> {
         if self.missing.is_empty() {
             return Ok(false);
         }

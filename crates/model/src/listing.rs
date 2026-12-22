@@ -3464,7 +3464,13 @@ fn device_item_clashes(path: &str, all: &Listings<'_>, facts: &Facts<'_>) -> boo
             .any(|(device, hearth)| *hearth == q && *device != path)
     };
     let is_own = |q: &str| {
-        q == own && own_id.is_some() && facts.server.tree.id_at(q) == own_id && !paired_elsewhere(q)
+        q == own
+            && own_id.is_some()
+            && facts.server.tree.id_at(q) == own_id
+            && !paired_elsewhere(q)
+            // Hearth's item there is one the device held under this name and
+            // has lost sight of: the item here took its name (seed 218051).
+            && all.hearth_reason(q) != Some(Reason::OutOfReach)
     };
     let on_hearth = facts.server.tree.entries.keys().any(|q| {
         !is_own(q)
