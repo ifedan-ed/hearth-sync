@@ -212,7 +212,20 @@ pub struct Witness {
     /// (`folder_deletes_follow_a_person`). With `moved_from` and `put`, it
     /// starts again when the base is lost (`base_lost`).
     taken_away: BTreeSet<String>,
-    /// Of those, the places a person's move or rename took an item from
+    /// Where the folders a person's delete or retype on this device took
+    /// away since the last settled point stood at that point, as the
+    /// volume compares names: the same item on the disk
+    /// (`settled_items`), which the engine may have moved since,
+    /// following Hearth, so that the person deleted it under another name
+    /// than it had when last settled (seeds 20427 and 216395). Not a
+    /// rename's: the item lives on (E36).
+    taken_settled: BTreeSet<String>,
+    /// The folders on the disk at the last settled point that the device
+    /// held as synced, by disk item, with their place then
+    /// (`settled_ids`' key). One that is gone, or made anew under its
+    /// number, is dropped (`folders_now`, `person_new_folder`).
+    settled_items: BTreeMap<u128, String>,
+    /// Of `taken_away`, the places a person's move or rename took an item from
     /// (NFC): the item itself lives on at its new place, so a delete of
     /// its entry on Hearth is no act of the person's (the lead's ruling
     /// on E36).
@@ -283,6 +296,10 @@ pub struct Witness {
     /// restore, a confirmed replaced root): which folders it knew is not
     /// the world's to say any more.
     history_lost: bool,
+    /// Whether that loss was since the last settled point: the new engine
+    /// may not have paired anything yet, so a removal by the person is not
+    /// known to be one (`base_lost`; seed 215285).
+    base_unformed: bool,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -456,10 +473,14 @@ impl Witness {
     pub fn hearth_history_lost(&mut self) {
         self.swap_names_ordinary = true;
         let removed = std::mem::take(&mut self.mounts_folder_removed);
+        let unformed = self.base_unformed;
         let folders = std::mem::take(&mut self.mount_folders);
         let made_again = std::mem::take(&mut self.made_again);
         self.base_lost();
         self.mounts_folder_removed = removed;
+        // The device's own record of its disk stands: what the person
+        // removes from here on it knows as removed.
+        self.base_unformed = unformed;
         self.mount_folders = folders;
         self.made_again = made_again;
     }
@@ -495,12 +516,15 @@ impl Witness {
     /// from the next settled point.
     fn base_lost(&mut self) {
         self.history_lost = true;
+        self.base_unformed = true;
+        self.settled_items.clear();
         self.settled_ids.clear();
         self.settled_exact.clear();
         self.mounts_folder_removed.clear();
         self.mount_folders.clear();
         self.made_again.clear();
         self.taken_away.clear();
+        self.taken_settled.clear();
         self.moved_from.clear();
         self.put.clear();
         self.unsynced_when_taken.clear();
@@ -527,6 +551,7 @@ impl Witness {
             self.made_again.insert(mount.clone(), item);
         }
         self.mount_folders.retain(|_, held| *held != item);
+        self.settled_items.remove(&item);
         self.person_folders.insert(item);
     }
 
@@ -548,6 +573,7 @@ impl Witness {
             .filter_map(|p| disk.item_id(p))
             .collect();
         self.person_folders.retain(|item| now.contains(item));
+        self.settled_items.retain(|item, _| now.contains(item));
     }
 
     /// Somebody other than this device's person (the web, another device)
@@ -566,6 +592,19 @@ impl Witness {
     /// (deleted it, moved or renamed it from there, changed its kind).
     pub fn person_took_away(&mut self, path: &str) {
         self.taken_away.insert(path.nfc().collect());
+    }
+
+    /// Where the folder with this disk item stood at the last settled
+    /// point, if the device held it as synced there.
+    #[must_use]
+    pub fn settled_place_of(&self, item: u128) -> Option<String> {
+        self.settled_items.get(&item).cloned()
+    }
+
+    /// The person's delete or retype took away the folder that stood at
+    /// this place (`settled_place_of`) at the last settled point.
+    pub fn person_took_settled(&mut self, place: String) {
+        self.taken_settled.insert(place);
     }
 
     /// Whether the folder with this disk item is one the device knows as
@@ -699,8 +738,13 @@ impl Witness {
 
     /// The person's delete or retype took away the folder of this present
     /// mount (or a folder above it): the mount is listed
-    /// `MountRootMissing` from here until the device's history ends.
+    /// `MountRootMissing` from here until the device's history ends. Not
+    /// where the history was just lost: an engine that has not yet paired
+    /// the folder with the mount finds no folder there, and makes it.
     pub fn mount_folder_removed(&mut self, mount: &str) {
+        if self.base_unformed {
+            return;
+        }
         self.mounts_folder_removed.insert(mount.to_owned());
     }
 
@@ -776,12 +820,14 @@ impl Witness {
     /// The settled point is passed: what was only true "since the last
     /// one" starts again.
     fn settled(&mut self) {
+        self.base_unformed = false;
         self.blocked.clear();
         self.blocked_files.clear();
         self.altered = false;
         self.crashed = false;
         self.removed_by_choice.clear();
         self.taken_away.clear();
+        self.taken_settled.clear();
         self.moved_from.clear();
         self.put.clear();
         self.unsynced_when_taken.clear();
@@ -1516,6 +1562,7 @@ fn still_inside_taken(
 fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<Found>) {
     let kind = f.disk.kind();
     let taken: Vec<String> = w.taken_away.iter().map(|p| key(kind, p)).collect();
+    let taken_items: Vec<String> = w.taken_settled.iter().cloned().collect();
     for l in f.requests {
         if !matches!(l.write, Some(WriteFacts::DeleteFolder))
             || !matches!(l.outcome, Outcome::Done | Outcome::AnswerLost)
@@ -1541,7 +1588,13 @@ fn folder_deletes_follow_a_person(w: &Witness, f: &StepFacts<'_>, out: &mut Vec<
         // which another side moved out, is no delete of the person's
         // (plan 3.17; the delta review of 2026-12-04, B2c).
         let entry = l.entry.as_deref().and_then(|e| e.parse::<u64>().ok());
-        let by_settled_record = entry.is_some_and(|e| still_inside_taken(w, f, &taken, path, e));
+        // The person may have deleted it under a name the engine had given
+        // it since, following Hearth: then the same item on the disk says
+        // which entry it was (`Witness::taken_settled`).
+        let by_settled_record = entry.is_some_and(|e| {
+            still_inside_taken(w, f, &taken, path, e)
+                || still_inside_taken(w, f, &taken_items, path, e)
+        });
         // The engine's own row says where the device held the entry only
         // for an entry the world has no settled record of (made since the
         // last settled point). For a recorded one the entry test above
@@ -2364,6 +2417,13 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         .settled_exact
         .iter()
         .map(|(p, id)| (key(kind, p), *id))
+        .collect();
+    w.settled_items = f
+        .disk
+        .folders()
+        .iter()
+        .filter_map(|p| Some((f.disk.item_id(p)?, key(kind, &p.display()))))
+        .filter(|(_, at)| w.settled_ids.contains_key(at))
         .collect();
     // R19-local (the lead's ruling on quick 23208, 2026-12-06): a conflict
     // copy with its original's content is excused only where a `bitrot`
@@ -3376,10 +3436,21 @@ fn listing_untrue(
     let local_name = l.as_deref().map_or_else(|| name_of(&p.path), name_of);
     // Contract (p), the lead's ruling: a top folder the "end-to-end
     // required" policy refuses (so Hearth has nothing there) is listed
-    // once, as the folder; nothing below it is listed on its own.
+    // once, as the folder; nothing below it is listed on its own. Not a
+    // folder that stays only for a listed item in it, Hearth having
+    // deleted it (R44, `holds_listed`): it is never sent, so nothing
+    // refuses it, and the item keeps its own listing (seed 215301).
+    let kept_for_an_item = |top: &str| {
+        f.obs.problems.iter().any(|q| {
+            q.kind == ProblemKind::HoldsListed && key(kind, &q.path) == key(kind, top)
+        })
+    };
     let below_refused_top = |x: &str| {
-        x.split_once('/')
-            .is_some_and(|(top, _)| f.hearth.e2ee_refuses(top) && f.hearth.at_path(top).is_none())
+        x.split_once('/').is_some_and(|(top, _)| {
+            f.hearth.e2ee_refuses(top)
+                && f.hearth.at_path(top).is_none()
+                && !kept_for_an_item(top)
+        })
     };
     if [Some(&p.path), l.as_ref()]
         .into_iter()
@@ -5070,6 +5141,55 @@ mod tests {
         };
         assert_eq!(judge("7"), Vec::<&str>::new());
         assert_eq!(judge("8"), ["I8"]);
+    }
+
+    /// Seed 20427: the web renames the folder `d1`, the device follows, the
+    /// web renames it again, and the person deletes it on the device under
+    /// the name it has there. Its entry's delete, wherever Hearth has the
+    /// entry by then, is the person's. Told by the item on the disk; with
+    /// no such item taken away it stays nobody's.
+    #[test]
+    fn a_folder_deleted_under_the_name_the_device_gave_it_since_is_the_persons() {
+        let d = disk();
+        let before = d.files();
+        let mut delete = request("delete-folder", WriteFacts::DeleteFolder, "d6", b"");
+        delete.removed.clear();
+        delete.before = None;
+        delete.entry = Some("6".to_owned());
+        let judge = |item: u128| {
+            let mut w = Witness::default();
+            w.settled_ids.insert("d1".into(), 6);
+            w.settled_items.insert(77, "d1".into());
+            if let Some(place) = w.settled_place_of(item) {
+                w.person_took_settled(place);
+            }
+            w.person_took_away("f5.txt");
+            kinds(&judged(
+                &mut w,
+                &d,
+                &before,
+                &obs(&[]),
+                &[delete.clone()],
+                RootState::Present,
+                &[],
+            ))
+        };
+        assert_eq!(judge(77), Vec::<&str>::new());
+        assert_eq!(judge(78), ["I8"]);
+    }
+
+    /// Seed 215285: the state database is lost, and the person deletes a
+    /// share's folder before the new engine has paired it: no removal the
+    /// device could know of. After the next settled point it is one.
+    #[test]
+    fn a_mounts_folder_removed_before_the_new_base_forms_is_no_known_removal() {
+        let mut w = Witness::default();
+        w.base_lost();
+        w.mount_folder_removed("m");
+        assert!(w.mounts_folder_removed.is_empty());
+        w.settled();
+        w.mount_folder_removed("m");
+        assert!(w.mounts_folder_removed.contains("m"));
     }
 
     /// R8 (plan 3.17; the delta review of 2026-12-04, B2c, its probe): the

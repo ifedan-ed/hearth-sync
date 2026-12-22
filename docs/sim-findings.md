@@ -25,6 +25,37 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The seeds of the watcher's review, classed from their logs (2026-12-22)
+
+From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
+217000 to 217399. None is caused by the changes of that branch but 185.
+
+- The simulator's own, fixed and archived: 20427 and 216395 (a folder the
+  person deletes under the name the device had given it since the last
+  settled point, following Hearth, read as nobody's delete); 215301 (the
+  own listing of an item for which a deleted folder stays, read as untrue
+  because of the encryption policy); 215285 (a share's folder removed
+  before a device with a new database had paired it).
+- 185: the device's, fixed the same day. A folder listed for the
+  encryption policy was replaced by a file, and the listing stood at the
+  file for as long as the folder was looked for.
+- 20498 (one losing version kept as two copies) passes since an item whose
+  name another took is looked for before it is taken for deleted.
+- For a ruling, 215065 and 217075 (both judges): a folder refused
+  `e2ee_required`, then the device's database lost; the new engine sends
+  the folder, the answer is lost, and it sends it again. The judges count
+  the refusal nobody heard, and the one from before the loss. Contract (q)
+  speaks of a create that was refused; the device knows of none.
+- For a ruling, 215019 (the model alone): the person puts a file into a
+  share's empty folder, the database is lost, and the share leaves. The
+  folder and the file go up into the person's own home. The new engine
+  never knew the folder as the share's; the model holds it to be one. No
+  loss, and nothing goes to anyone else.
+- Not classed, no log yet: 20701 and 217183 (a move out of a share whose
+  request names other epochs than the model expects), 215073 (passes
+  now), 216075, 216205, 216383, 217048 (only with `scans-confirm`; a
+  `denied` listing that outlived its denial), 217366.
+
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
 
 - E103, seed 159033 (the run itself fails: one device stops; on main

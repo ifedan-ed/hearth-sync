@@ -2744,6 +2744,15 @@ impl<'r> World<'r> {
         }
         let dev = &mut self.devices[d];
         let before: BTreeSet<Hash> = real_contents(&dev.disk);
+        // Which folder of the last settled point a delete or a change of
+        // kind takes away, by the item that stands there now.
+        let took_settled = match act {
+            Act::Delete { path } | Act::Retype { path, .. } => dev
+                .disk
+                .item_id(&lp(path))
+                .and_then(|item| dev.witness.settled_place_of(item)),
+            _ => None,
+        };
         let disk = &mut dev.disk;
         let mut touched: Vec<LocalPath> = Vec::new();
         let ok = match act {
@@ -2846,6 +2855,9 @@ impl<'r> World<'r> {
                 self.devices[d].witness.mount_folder_removed(m);
             }
             let dev = &mut self.devices[d];
+            if let Some(place) = took_settled {
+                dev.witness.person_took_settled(place);
+            }
             dev.witness.folders_now(&dev.disk);
             self.note_person_move(d, act);
         }

@@ -1,0 +1,23 @@
+# found: on e3264aa (seed 20427, the model's scenarios, shrunk), the simulator's own fault:
+# the web renames `d1` to `f5.txt`, Lap follows, the web renames it to `d6`, and the person deletes `f5.txt` on Lap. The delete of `d6` on Hearth is theirs; the world's judge knew the entry only by the name `d1` of the last settled point.
+# fixed: the judge follows the folder by its item on the disk (`Witness::taken_settled`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 20427
+device "Lap" ext4 +3600
+device "Desk" apfs +3600
+device "Phone-1" ntfs +3600
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "f3.txt" c2
+web create "f4.txt" c3
+settle
+confirm "Phone-1"
+confirm "Phone-1"
+settle
+fault "Lap" skew -94608000
+web rename "d1" "f5.txt"
+web rename "f5.txt" "d6"
+"Lap" delete "f5.txt"

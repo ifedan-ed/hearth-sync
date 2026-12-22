@@ -57,9 +57,16 @@ unreadable, and the folder above queued each other without end. The
 reference model did not disagree about an item held for an unread folder
 in any of them, so nothing was changed in it.
 
-Seed 20427 and the seven others: not touched until their logs are read
-(sim-trace.yml). The first run's logs came out empty: `seeds` draws from
-the simulator's generator unless told `--from-model`.
+Second run (GitHub 51002245926): the simulator green, the named scenes and
+the archive as listed with and without `scans-confirm`; of 1,400 seeds
+three end otherwise with it (20701 and 217075 pass, 217048 fails, to be
+traced). The unit tests of the engine, the client and the watcher have not
+run on this code yet: a lint stopped that job twice.
+
+The unclassed seeds are read from their logs now; docs/sim-findings.md,
+"The seeds of the watcher's review", has each. Four were faults of the
+world's judge, fixed and archived (20427, 216395, 215301, 215285); two
+kinds wait for a ruling; six have no log yet.
 
 ## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
 
