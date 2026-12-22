@@ -45,6 +45,18 @@ cannot be watched is found there and moved on Hearth. Only such devices
 pay for it, with a full scan for each group of deletes. The simulator
 never sends the event: its runs are unchanged.
 
+Proof (GitHub, run 50962775494, with branch windows-lint-identity): Linux
+green; the seven tests that also build on the code before (six of the
+watcher, one of the host) fail there. The simulator with its model: seeds
+20400 to 20799 and 215000 to 215399 end the same before and after, with
+the same failures. Eight of those are in no list and are not classed: 20427
+(a folder deleted on Hearth that nobody took away, I8), 20498, 20701,
+215019, 215065, 215073, 215285, 215301. Windows: the lints pass; one test
+failed, of a crate not changed here
+(`r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token`: it takes
+the order in which two overlapping requests arrive for granted). macOS:
+the lints pass, the tests had not ended when this was written.
+
 Open: a folder that is unwatched without the watcher knowing. Proposed,
 not built, because it changes the disk calls of every run with a delete
 (every armed fault moves, so the simulator's lists are to be classed
