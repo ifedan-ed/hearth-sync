@@ -719,7 +719,8 @@ impl Witness {
         self.told_present = present.into_iter().collect();
         let told = &self.told_present;
         self.mounts_folder_removed.retain(|m| told.contains(m));
-        self.mounts_folder_maybe_removed.retain(|m| told.contains(m));
+        self.mounts_folder_maybe_removed
+            .retain(|m| told.contains(m));
     }
 
     /// Whether the mount was present by the last answer to `mounts` the
@@ -3854,9 +3855,7 @@ fn listing_untrue(
             // (the ruling of 2026-12-02, point 2; the lead on quick
             // 20837): listed so beside the mount's own listing.
             let removed = f.hearth.state.mounts.iter().any(|m| {
-                m.present
-                    && key(kind, &m.path) == key(kind, &any_path)
-                    && w.may_hold_removed(&m.id)
+                m.present && key(kind, &m.path) == key(kind, &any_path) && w.may_hold_removed(&m.id)
             });
             // A file of the person's at a mount's place is theirs as a
             // folder with something in it is (the lead on
