@@ -83,7 +83,12 @@ fi
 pid= child= made=()
 cleanup() {
   trap '' TERM INT HUP
-  [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
+  # Whatever the server's own exit says: under `set -e` a failing line here
+  # would end the clean-up, leave the containers and hide COMMAND's answer.
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
   [ "${#made[@]}" = 0 ] || docker rm -f "${made[@]}" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
