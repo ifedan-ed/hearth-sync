@@ -5627,7 +5627,11 @@ impl<S: Store> Engine<S> {
             Err(FsError::NotEmpty) => {
                 // Something the engine does not sync is inside (ignored
                 // files): the folder stays, holding just them (3.14).
-                let entries = self.outside(env)?.fs.list_dir(&path).unwrap_or_default();
+                let entries = match self.outside(env)?.fs.list_dir(&path) {
+                    Ok(entries) => entries,
+                    // Not known to hold only what is ignored.
+                    Err(e) => return fail(Fail::fs(&e)),
+                };
                 let syncable = entries.iter().any(|e| {
                     let child = path.join(&e.name);
                     let parts: Option<Vec<&str>> = view::path_strs(&child);

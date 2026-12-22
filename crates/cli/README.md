@@ -20,6 +20,17 @@ and is not kept here: a file somebody renames to such a name on Hearth
 leaves this device, and Hearth has it. To have it here again, give it
 another name on Hearth.
 
+So is `lost+found` at the top of the synced folder.
+
+A file or folder you delete is deleted on Hearth only once the client has
+looked everywhere for it, since it may only have been moved. While a
+folder cannot be read (it belongs to another account, say), it cannot
+look there: deletes wait, and `status` lists them with that folder. Give
+the client the right to read it, or leave it out with `hearth-sync folders
+exclude PATH`, and they go on. Likewise a file moved into a folder whose
+name cannot be synced is kept on Hearth and listed until that name is
+changed.
+
 | Command | What it does |
 | --- | --- |
 | `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync, `--events` for a desktop app: the sign-in as JSON lines, no browser opened) |

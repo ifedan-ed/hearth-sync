@@ -712,7 +712,11 @@ The condition. An item is confirmed gone when either holds:
    every engine from its start): the folder the item entered may not be
    watched, or be told late. A full scan is then queued when the quiet
    period ends, `Config::confirm_scan_gap_s` (60 s) after the last one
-   made for this at the earliest, and the item is confirmed gone one more
+   made for this at the earliest, or four times what that one took where
+   that is longer (`Engine::next_confirm_scan_ns`). While it walks, the
+   operations of the journal take turns with it, half the time each
+   (`Engine::operations_turn`): transfers go on; nothing new is planned
+   before it ends. And the item is confirmed gone one more
    quiet period after that scan's end (docs/decisions.md, 2026-12-22). The
    simulator's generated scenarios run so; a named one where it says so
    (`scans-confirm`).
@@ -721,7 +725,22 @@ The condition. An item is confirmed gone when either holds:
 Neither holds while a folder could not be read (`Engine::unread`): the
 item may stand in it. The unread folders are read once more; while one
 still cannot be, the item is held and listed `denied`, naming that folder
-(`hold_missing`), and everything else syncs.
+(`hold_missing`), and everything else syncs. A folder that a read skipped
+because it stood under one of the engine's moving names counts as not read
+(`Engine::parked`). A folder the person left out of sync does not count,
+and `lost+found` at the root is ignored (`ignore::DEFAULT_RULES`): a folder
+nobody can read would otherwise hold every delete for good.
+
+Nor is an item confirmed gone that is found, by its identity, where no
+known folder is read: at a name listed by its path alone (not valid UTF-8,
+or a second spelling of a name there), or below a folder of such a name
+(`where_nothing_syncs`; ruled 2026-12-22). It is held and listed `denied`,
+with the place. Only it is held: other deletes go.
+
+An item that waits for a name on Hearth held by a held item is listed
+`name_clash` itself. While nothing changes the held items are not looked
+at again (`Engine::missing_rest`): any read of a folder, a new missing
+item, a folder left out or the next due time ends that.
 
 If a read finds it anywhere before that (rule 3, or rules 1 and 2 at its
 own place), it is a move (or nothing happened), it leaves `missing`, and

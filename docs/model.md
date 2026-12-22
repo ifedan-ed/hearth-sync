@@ -58,7 +58,7 @@ of the device's tree and of Hearth's, with all below them, before
 anything is compared; the synced tree is not filtered. Outside sync are
 the names the default ignore rules match (3.14: `~$*`, `.~lock.*#`,
 `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.hearthtmp`,
-`/.hearthsync/`, exact case) and the engine's own names as the volume
+`/.hearthsync/`, `/lost+found/`, exact case) and the engine's own names as the volume
 compares them (R14: `.hearthsync` at the root, `*.hearthtmp` anywhere).
 The table then does the rest with no new cell: an item renamed to such
 a name on one side is deleted there for sync (an edit on the other side

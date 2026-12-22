@@ -2,6 +2,30 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: what holds a delete back, and what ends it (branch sync-engine-followups)
+
+After the second reading of the watcher's branch. Ruled the same day.
+
+- A folder that can never be read stopped every delete of the device for
+  good. Two ways out: `lost+found` at the root is ignored by default (an
+  addition to the list of docs/sync.md 3.14), and a folder the person
+  leaves out of sync (`folders exclude`) holds nothing back. The price of
+  the second: an item moved into such a folder leaves sync, so its entry
+  is deleted on Hearth, as with any folder left out.
+- An item moved under a name that nothing syncs (not valid UTF-8, or a
+  second spelling of a name there), or into a folder of such a name, was
+  deleted on Hearth and not sent up again. It is held and listed until the
+  name is changed or the item is really gone. Never deleted. A name the
+  ignore rules match stays what it was: moved to one, an item leaves sync
+  (R21). Where a volume keeps no birth times, another item under the same
+  number holds it too; the opposite mistake would lose a file on Hearth.
+- A folder skipped because the engine has it under a moving name counts as
+  not read.
+- Between two scans made to confirm deletes lies the longer of 60 s and
+  four times the last scan, and the journal's operations go on during it.
+- A held item's listing follows what is in the way now, and an item that
+  waits for a held item's name is listed itself.
+
 ## 2026-12-22: a folder listed as left alone is left alone (E112, branch sync-engine-followups)
 
 A folder of the person's at a share's place is listed `mount_place_taken`.

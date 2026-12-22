@@ -4695,6 +4695,22 @@ impl<'a> Planner<'a> {
             if !self.unconfirmed.is_empty()
                 && let Some(m) = view::local_ancestor_in(self.store, o, self.unconfirmed)?
             {
+                // Held, not only being looked for: that can last, so this
+                // item says why it is not sent.
+                if self.problems.contains_key(&m) {
+                    self.blockers.borrow_mut().insert(rec.node, m);
+                    self.notes.borrow_mut().insert(
+                        rec.node,
+                        (
+                            ProblemKind::NameClash,
+                            format!(
+                                "waits for its name: Hearth has {:?} here, an item that is \
+                                 gone from this place and not confirmed deleted",
+                                place.name
+                            ),
+                        ),
+                    );
+                }
                 return Ok(Target::Wait(Some(m)));
             }
             if o_remote_only && me_local_only {

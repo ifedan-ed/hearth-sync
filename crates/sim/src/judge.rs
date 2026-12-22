@@ -3795,6 +3795,24 @@ fn listing_untrue(
         // The device's file system denied the engine the item (a `deny`
         // fault covered it), or held it open for another program
         // (`in-use`), each by the item's paths or its file.
+        // An item gone from its place that is not taken for deleted while
+        // it may stand where the engine cannot look (3.4; ruled
+        // 2026-12-22): Hearth still has it, and there is such a place: a
+        // folder the disk denies, or a name listed by its path alone.
+        ProblemKind::Denied if p.reason.starts_with("not deleted on Hearth") => {
+            let denied = w.blocked.values().any(|how| how.contains(&Blocked::Denied));
+            let by_path_alone = f.obs.problems.iter().any(|q| {
+                q.node.is_none()
+                    && matches!(
+                        q.kind,
+                        ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
+                    )
+            });
+            untrue(
+                r.is_some() && (denied || by_path_alone),
+                "Hearth does not have it, or nothing here is closed to the engine",
+            )
+        }
         ProblemKind::Denied | ProblemKind::InUse => {
             let how = if p.kind == ProblemKind::Denied {
                 Blocked::Denied

@@ -561,7 +561,8 @@ pub fn conflict_device_label(device: &str) -> String {
 /// when any of the three changes, so the change is made on purpose.
 pub const UNICODE_VERSION: (u8, u8, u8) = char::UNICODE_VERSION;
 
-/// The ignore rules every root starts with (sync.md 3.14, exactly), in
+/// The ignore rules every root starts with (sync.md 3.14, and
+/// `lost+found` at the root, ruled 2026-12-22), in
 /// gitignore syntax, matched against names with exact case. Ignored names
 /// are outside sync in both directions (3.17, R16).
 pub const DEFAULT_IGNORES: &[&str] = &[
@@ -573,6 +574,7 @@ pub const DEFAULT_IGNORES: &[&str] = &[
     "desktop.ini",
     "*.hearthtmp",
     "/.hearthsync/",
+    "/lost+found/",
 ];
 
 /// Whether a name at a place is ignored by the default rules (sync.md
@@ -1174,6 +1176,7 @@ mod tests {
             ("desktop.ini", false, false),
             ("a.hearthtmp", false, false),
             (".hearthsync", true, true),
+            ("lost+found", true, true),
         ] {
             assert!(is_ignored(name, root, folder), "{name}");
         }
@@ -1182,6 +1185,7 @@ mod tests {
             ("x.TMP", false, false),
             (".hearthsync", false, true),
             (".hearthsync", true, false),
+            ("lost+found", false, true),
             ("tmp", false, false),
             (".~lock.a.odt", false, false),
         ] {

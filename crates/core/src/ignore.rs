@@ -27,6 +27,11 @@
 /// litter, and the engine's own names. The engine's names are also kept
 /// out by `names::is_engine_name` whatever the list says, so editing the
 /// list can never make the engine sync its own state (R14).
+///
+/// One is added to the plan's list (ruled 2026-12-22): `lost+found` at the
+/// root, which a volume whose root is the synced folder has (ext4), and
+/// which only its administrator can read. Unread, it would hold back every
+/// delete (`Engine::hold_missing`).
 pub const DEFAULT_RULES: &[&str] = &[
     "~$*",
     ".~lock.*#",
@@ -36,6 +41,7 @@ pub const DEFAULT_RULES: &[&str] = &[
     "desktop.ini",
     "*.hearthtmp",
     "/.hearthsync/",
+    "/lost+found/",
 ];
 
 /// One compiled pattern.
@@ -333,6 +339,9 @@ mod tests {
         assert!(ig(&r, "x/y.tmp", false));
         assert!(ig(&r, ".DS_Store", false));
         assert!(ig(&r, "deep/Thumbs.db", false));
+        assert!(ig(&r, "lost+found", true));
+        assert!(!ig(&r, "lost+found", false), "a file of the person's");
+        assert!(!ig(&r, "deep/lost+found", true));
         assert!(!ig(&r, "Budget.xlsx", false));
         assert!(!ig(&r, "tmp", false));
         assert!(!ig(&r, "x.tmpl", false));

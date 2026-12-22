@@ -107,6 +107,7 @@ mod rv9;
 mod unconverged;
 mod unread_adoption;
 mod unwatched_folders;
+mod unwatched_holds;
 mod volume_probe;
 
 use std::collections::{BTreeMap, BTreeSet};

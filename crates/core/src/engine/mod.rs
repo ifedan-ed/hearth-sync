@@ -390,11 +390,26 @@ pub struct Engine<S: Store> {
     /// what is missing.
     confirming_scan: bool,
     /// Before this, no other full scan is begun to confirm what is missing
-    /// (`Config::confirm_scan_gap_s` after the last such scan's end).
+    /// (`Config::confirm_scan_gap_s` after the last such scan's end, or
+    /// four times what that scan took, whichever is longer).
     next_confirm_scan_ns: Option<i64>,
+    /// When the last full scan began.
+    full_scan_began_ns: i64,
+    /// While a scan made to confirm what is missing runs, whether the next
+    /// step is an operation's: the two take turns, so that transfers do
+    /// not stand still for a whole walk.
+    operations_turn: bool,
+    /// Nor before this time, so that the walk has as long as they had.
+    operations_after_ns: i64,
     /// Items a read found gone from their folder, not yet confirmed gone
     /// (`scan::Missing` says when they are).
     missing: BTreeMap<NodeId, scan::Missing>,
+    /// Nothing is to be done about them until then; none after anything
+    /// that may change that (`scan::settle_missing`).
+    missing_rest: Option<scan::MissingRest>,
+    /// Folders the last read of them skipped, because they stood under one
+    /// of the engine's moving names: not read, like those in `unread`.
+    parked: BTreeSet<NodeId>,
     /// Full scans begun since the start, numbered from 1.
     full_scans_begun: u64,
     /// The number of the full scan under way, if one is.
@@ -711,7 +726,12 @@ impl<S: Store> Engine<S> {
             only_scans_confirm: false,
             confirming_scan: false,
             next_confirm_scan_ns: None,
+            full_scan_began_ns: 0,
+            operations_turn: false,
+            operations_after_ns: 0,
             missing: BTreeMap::new(),
+            missing_rest: None,
+            parked: BTreeSet::new(),
             full_scans_begun: 0,
             full_scan_running: None,
             full_scans_done: 0,
@@ -795,7 +815,10 @@ impl<S: Store> Engine<S> {
         match event {
             Event::FolderChanged(path) => self.hint_folder(&path),
             Event::WatcherOverflow => self.queue_full_scan(),
-            Event::OnlyAFullScanConfirms => self.only_scans_confirm = true,
+            Event::OnlyAFullScanConfirms => {
+                self.only_scans_confirm = true;
+                self.missing_rest = None;
+            }
             Event::RemoteHint => {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
@@ -900,6 +923,19 @@ impl<S: Store> Engine<S> {
         {
             self.adopt_orphan_temps(env)?;
             return Ok(self.worked_otherwise());
+        }
+        if self.confirming_scan {
+            // Half the time each, and one step of the walk at least
+            // between two operations: a slow line makes the walk twice as
+            // long at most, and its length is measured without them.
+            let turn = self.operations_turn && now >= self.operations_after_ns;
+            self.operations_turn = !turn;
+            if turn && self.op_work(env, now)? {
+                let took = self.timeline.now(env.clock).saturating_sub(now).max(0);
+                self.full_scan_began_ns = self.full_scan_began_ns.saturating_add(took);
+                self.operations_after_ns = now.saturating_add(took.saturating_mul(2));
+                return Ok(self.worked_otherwise());
+            }
         }
         if self.root.is_some() && self.scan_work(env)? {
             return Ok(self.worked_otherwise());
@@ -1210,6 +1246,8 @@ impl<S: Store> Engine<S> {
     ///
     /// `Store` when the state database fails; its last committed state stands.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
+        // A folder left out that cannot be read holds nothing up any more.
+        self.missing_rest = None;
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
@@ -1505,6 +1543,7 @@ impl<S: Store> Engine<S> {
         self.ids.changed = false;
         self.refused_stored = refused;
         for n in placed {
+            self.missing_rest = None;
             self.missing.remove(&n);
         }
         // A set that still named a removed node would later write for it,

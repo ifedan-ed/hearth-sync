@@ -2,6 +2,25 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: before the release and the new soak (branch sync-engine-followups)
+
+Not yet compiled or run when this was written.
+
+- E108, E109, E112, and the corrections of both judges (docs/sim-findings.md).
+- What holds a delete back (docs/decisions.md, 2026-12-22): `lost+found`,
+  a folder left out, items where nothing syncs (N1), folders under a moving
+  name (N2), the listings' words (H2). Scenes: `tests/unwatched_holds.rs`.
+- Held items are settled once and then left until something changes
+  (`Engine::missing_rest`), and a step with nothing to plan and an
+  operation to run reads neither the journal nor the listings (H3).
+- The gap between confirming scans grows with their length, and transfers
+  go on during one. The measurement on a real disk:
+  `host::scan_measure` (`SCAN_FILES`, run with `--ignored --nocapture`).
+- The generated scenarios draw `watcher-miss-entered` for half of the
+  `watcher-miss` faults.
+- Open: the reference model has no rule for an item held as missing, so a
+  scenario that settles with one held may fail in the model alone.
+
 ## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
 
 The second reader's verdict on d9ad5a9b: merge, with two things put right
