@@ -3191,13 +3191,12 @@ fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
     );
 }
 
-/// Contract change (m), ruled 2026-12-22 (seeds 20701 and 217183): the web
-/// moved an entry into a share; a device that still holds it as synced in
-/// home renames it in home, naming home's epoch alone, and Hearth makes the
-/// move. Its plan never read the share. A device that holds it as synced in
-/// the share did read it, and is to name both.
+/// Seeds 20701 and 217183: the web moved an entry into a share, and a
+/// device that has not heard moves it inside home, naming home's epoch
+/// alone. Hearth is to refuse that; one that carries it out is reported,
+/// wherever the device held the entry.
 #[test]
-fn m_a_move_planned_inside_home_names_home_alone_wherever_the_entry_went() {
+fn a_move_hearth_makes_names_the_mount_the_entry_was_in() {
     for synced_in_the_share in [false, true] {
         let start = World {
             hearth: vec![("Team", "", 9), ("Team/f", "c1", 1)],
@@ -3225,11 +3224,7 @@ fn m_a_move_planned_inside_home_names_home_alone_wherever_the_entry_went() {
             epochs: Some(["e1".to_string()].into()),
         });
         let t = trace(&start, vec![(sends(sent), moved)]);
-        if synced_in_the_share {
-            one(&t, Guarantee::I3, "carries both mounts' epochs");
-        } else {
-            clean(&t, Guarantee::I3);
-        }
+        one(&t, Guarantee::I3, "carries both mounts' epochs");
     }
 }
 

@@ -10,6 +10,12 @@ Not yet compiled or run when this was written.
 - E112's hold was built, run once and taken out again: it was ruled in
   contradiction to the owner's decision of 2026-12-06 (docs/decisions.md).
   What stays is the listing's words and the model's correction (M44).
+- The contract moved to changelog (x) (`CONTRACT`; the server's branch
+  sync-ifseq-epoch, to be on Hearth's main before this is released): a
+  folder's number counts only with its storage's epoch (C3, seeds 20701
+  and 217183). The engine already names the epochs it needs. The ruling of
+  the same day that the later move wins rested on a wrong cause and is
+  withdrawn.
 - What holds a delete back (docs/decisions.md, 2026-12-22): `lost+found`,
   a folder left out, items where nothing syncs (N1), folders under a moving
   name (N2), the listings' words (H2). Scenes: `tests/unwatched_holds.rs`.

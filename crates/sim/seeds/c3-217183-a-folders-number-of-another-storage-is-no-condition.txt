@@ -1,6 +1,6 @@
-# found: on 2f1c10b4 (seed 217183, shrunk), the reference model's own fault:
-# Phone-1 moves `d1` into the share Club, and Desk, which has not heard, renames it to `d10` in home, naming home's epoch alone. Hearth makes the move; the later one wins.
-# fixed: ruled 2026-12-22, the contract's change (m) allows it; the model asks for both epochs only of a device that held the entry in the other mount.
+# found: on 2f1c10b4 (seed 217183, shrunk), C3, Hearth's:
+# Phone-1 moves `d1` into the share Club, and Desk, which has not heard, renames it to `d10` in home, naming home's epoch alone. The folder has the same number in Club as it had in home, so Desk's condition held and the move into Club was undone.
+# fixed: on Hearth, contract changelog (x): a folder's number counts only with the epoch of the storage it is in.
 # outcome: pass
 # status: fixed
 hearth-sync-scenario 2

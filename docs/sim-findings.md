@@ -69,13 +69,18 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   the person's own home. Nothing is lost and nobody new sees it. The model
   is right to object, and keeps objecting. A known limit for now
   (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
-- M38, the model's, fixed and archived (ruled 2026-12-22): 20701 and 217183. A person renames a
-  folder inside home while another device moves it into a share. The first
-  device's move names home's epoch only, and Hearth makes it. The
-  contract's change (m) allows that ("or the write is made"); the model
-  asks for both epochs. For a file the changed etag refuses such a move;
-  a folder's condition did not, so the later move wins, and the folder is
-  back in home with nobody told. Nothing is lost.
+- C3 (20701 and 217183; Hearth's, first classed M38, the model's, which was
+  wrong; fixed on Hearth, archived). A person renames a folder inside home
+  on a device that has not heard that it was moved into a share. Hearth
+  should refuse that move, and Hearth's place wins (the owner, 2026-12-06).
+  It was made: a folder's move is conditioned on the folder's own number,
+  each storage counts its own changes, and the share had given the folder
+  the very number it had in home. That needs two equal numbers, so it is
+  rare, and most likely with a new share. The folder was back in home with
+  nobody told; nothing was lost. The number now counts only with the epoch
+  of the storage the folder is in (contract, changelog (x)). The model
+  objected rightly from the start. A folder's delete was never open to
+  this: its cursor names its storage.
 - M39, the model's, fixed and archived (ruled 2026-12-22: the device keeps no
   copy under an ignored name): 216075. Hearth moves a file out of a
   share into a folder whose name the device cannot hold, under a name that

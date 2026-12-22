@@ -7,5 +7,5 @@
 # the simulator, then change this pin in the same commit.
 repository = hearth
 path = docs/sync-api.md
-commit = fee1ab8cba6354e36443c40f5283c73bddc32c5a
+commit = fb075fe25a1263d65349c05489be43633509e7f4
 version = 1
