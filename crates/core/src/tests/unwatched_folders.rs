@@ -338,3 +338,62 @@ fn an_unreadable_folder_whose_name_a_file_took_neither_spins_nor_stays_listed() 
         assert_converged(&w, &e);
     }
 }
+
+/// An item moved twice, the second time while the scan that decides it is
+/// walking: from a folder not yet read into one read already, so the scan
+/// finds it nowhere. The watcher tells the second move after the scan has
+/// ended. Every moment of the second move is tried, in both directions.
+#[test]
+fn an_item_moved_again_during_the_deciding_scan_is_not_deleted_on_hearth() {
+    let folders = ["A", "B", "C", "D", "E", "F"];
+    let mut bad = Vec::new();
+    for (first, second) in [("A", "F"), ("F", "A")] {
+        for steps in 0..60 {
+            let mut files: Vec<Vec<&str>> = folders.iter().map(|f| vec![*f, "keep.txt"]).collect();
+            files.push(vec!["W", "x.txt"]);
+            let (mut w, mut e) = setup(61_010, VolumeRules::LINUX);
+            for f in &files {
+                w.remote.client_write(f, f.join("/").as_bytes());
+            }
+            settle(&mut w, &mut e);
+            e.notify(Event::OnlyAFullScanConfirms);
+            let id = w.remote.id_at(&["W", "x.txt"]);
+            w.fs.rename(&["W", "x.txt"], &[first, "x.txt"]);
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+            for _ in 0..steps {
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            w.fs.rename(&[first, "x.txt"], &[second, "x.txt"]);
+            // The scan goes on to its end, and whatever follows from it,
+            // before the watcher says a word.
+            for _ in 0..60 {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&[first])));
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&[second])));
+            settle(&mut w, &mut e);
+            if w.remote.id_at(&[second, "x.txt"]) != id {
+                bad.push((second, steps));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "deleted on Hearth, made anew: {bad:?}");
+}
+
+/// A second name of the same file (a hard link) shows the file id of a
+/// deleted one in the index for good: the delete goes all the same, after
+/// one more scan.
+#[test]
+fn a_deleted_file_with_another_name_on_the_disk_still_goes() {
+    let (mut w, mut e) = synced(61_011, VolumeRules::LINUX, &[(&["M", "x.txt"], b"x")]);
+    e.notify(Event::OnlyAFullScanConfirms);
+    w.fs.hard_link(&["M", "x.txt"], &["M", "link.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+    settle(&mut w, &mut e);
+    w.fs.remove(&["M", "x.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["M", "x.txt"]).is_none());
+    assert!(w.remote.id_at(&["M", "link.txt"]).is_some());
+    assert_converged(&w, &e);
+}

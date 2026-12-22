@@ -353,6 +353,8 @@ mod tests {
                     scans_begun: 0,
                     entered_read: false,
                     unread_tried: false,
+                    scanned_ns: None,
+                    asked_again: false,
                 },
             );
         }

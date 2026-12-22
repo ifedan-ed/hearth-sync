@@ -712,8 +712,10 @@ The condition. An item is confirmed gone when either holds:
    every engine from its start): the folder the item entered may not be
    watched, or be told late. A full scan is then queued when the quiet
    period ends, `Config::confirm_scan_gap_s` (60 s) after the last one
-   made for this at the earliest. The simulator tells it only where a
-   scenario says so (`scans-confirm`).
+   made for this at the earliest, and the item is confirmed gone one more
+   quiet period after that scan's end (docs/decisions.md, 2026-12-22). The
+   simulator's generated scenarios run so; a named one where it says so
+   (`scans-confirm`).
 2. A full scan, begun after it went missing, has read every folder.
 
 Neither holds while a folder could not be read (`Engine::unread`): the

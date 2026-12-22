@@ -2,6 +2,39 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: what makes an item gone, before its delete goes to Hearth (branch watch-folder-renamed-above)
+
+A wrong delete reaches every device and takes the entry's id, versions
+and share links; a late one costs a wait. So under a real watcher, whose
+hints can be late or missing without its knowing:
+
+- Only a full scan confirms, one begun after the item went missing and in
+  which every folder could be read. A folder that cannot be read holds
+  every delete on the device, each listed with that folder.
+- The scan's end is not enough: the item is held one more quiet period
+  (10 s). An item moved a second time while the scan walked, out of a
+  folder not yet read into one already read, is in no folder the scan
+  saw; the hint of that move comes within the period (5 s at the latest
+  from a watcher that is not walking) and its read finds the item.
+- Where the index shows the item's file id at another node after the scan,
+  one more scan is made, once. Never more: a hard link shows there for
+  good, and the person's delete of the other name must go.
+- Cost: a delete reaches Hearth 20 s and a scan after it was made, or up
+  to a minute more when deletes follow each other
+  (`Config::confirm_scan_gap_s`).
+
+Not covered, known and accepted: an item moved twice, the second time
+during the deciding scan, from a folder it had not read into one it had,
+where nobody tells of the second folder within those 10 s, because it has
+no watch or because the watcher is walking the tree. That item is deleted
+on Hearth, with its id, versions and share links, and goes up as a new one
+at the next scan; its bytes stay on the device and in Hearth's trash. Only
+two scans that agree would show it, at twice the walks for every group of
+deletes; and an item moved during both would still be missed.
+
+Rejected: "a hint came since the scan began, so scan again": a walk of the
+tree each time, without end on a device where something is always written.
+
 ## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
 
 When a read finds another folder standing where a share's folder was

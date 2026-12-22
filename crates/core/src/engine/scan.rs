@@ -40,7 +40,14 @@
 //! (`Event::OnlyAFullScanConfirms`): the folder the item entered may not
 //! be watched, or its hint may be late. Confirmed by the clock, such a
 //! move was a delete on Hearth and a new entry hours later. Such scans
-//! keep `Config::confirm_scan_gap_s` between them.
+//! keep `Config::confirm_scan_gap_s` between them. Nor does the scan's end
+//! confirm at once there: an item moved again while the scan walked, from
+//! a folder it had yet to read into one it had read, is in no folder it
+//! saw. The item is held one more quiet period, in which the hints of that
+//! second move come and are read (`Missing::scanned_ns`); and where the
+//! index shows its file id at another node, one more scan is made, once
+//! (`Missing::asked_again`; once, because a second name of the same file,
+//! a hard link, shows there for good).
 //!
 //! Neither rule confirms anything while a folder could not be read
 //! (`Engine::unread`): the item may stand in that very folder, and a scan
@@ -189,6 +196,12 @@ pub(super) struct Missing {
     /// another read on this item's account (`hold_missing`): once per
     /// note, then their own timers and hints go on.
     pub(super) unread_tried: bool,
+    /// When the first full scan that began after it went missing, and read
+    /// every folder, ended without finding it.
+    pub(super) scanned_ns: Option<i64>,
+    /// Whether another scan has been asked for because the index showed
+    /// its file id at another node after the first (`settle_missing`).
+    pub(super) asked_again: bool,
 }
 
 /// What `held_at_its_moves_target` says of an item read missing.
@@ -291,11 +304,14 @@ impl<S: Store> Engine<S> {
         if let Some(k) = self.full_scan_running.take() {
             // A scan that left a folder unread has not read every folder:
             // it confirms nothing gone.
+            let now = self.timeline.now(env.clock);
             if !self.some_folder_is_unread()? {
                 self.full_scans_done = k;
+                for m in self.missing.values_mut().filter(|m| m.scans_begun < k) {
+                    m.scanned_ns.get_or_insert(now);
+                }
             }
             if std::mem::take(&mut self.confirming_scan) {
-                let now = self.timeline.now(env.clock);
                 let gap = secs(self.cfg.confirm_scan_gap_s);
                 self.next_confirm_scan_ns = Some(now.saturating_add(gap));
             }
@@ -317,7 +333,8 @@ impl<S: Store> Engine<S> {
 
     /// When the next missing item can be settled, for the host's timer
     /// (`Idle { wake_at }`): its quiet period ends, and, where only a scan
-    /// confirms, the next one may begin. Of the times still ahead: one
+    /// confirms, the next one may begin, or the quiet period after the one
+    /// that missed it ends. Of the times still ahead: one
     /// that passed belongs to an item held (`hold_missing`), and must not
     /// hide the time of one that is not.
     pub(super) fn next_missing_confirm_ns(&self, now: i64) -> Option<i64> {
@@ -325,10 +342,13 @@ impl<S: Store> Engine<S> {
             .next_confirm_scan_ns
             .filter(|_| self.only_scans_confirm)
             .unwrap_or(i64::MIN);
+        let quiet = secs(self.cfg.missing_confirm_s);
         self.missing
             .values()
-            .map(|m| m.since_ns.saturating_add(secs(self.cfg.missing_confirm_s)))
-            .map(|quiet_ends| quiet_ends.max(scan))
+            .map(|m| match m.scanned_ns {
+                Some(ended) if self.only_scans_confirm => ended.saturating_add(quiet),
+                _ => m.since_ns.saturating_add(quiet).max(scan),
+            })
             .filter(|t| *t > now)
             .min()
     }
@@ -455,6 +475,8 @@ impl<S: Store> Engine<S> {
             scans_begun,
             entered_read: false,
             unread_tried: false,
+            scanned_ns: None,
+            asked_again: false,
         });
     }
 
@@ -1951,10 +1973,18 @@ impl<S: Store> Engine<S> {
         let due: Vec<(NodeId, bool)> = self
             .missing
             .iter()
-            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun))
-            .filter(|&(n, scanned)| {
-                scanned || now >= self.missing[&n].since_ns.saturating_add(quiet)
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
+            .filter(|(_, scanned, m)| {
+                // One quiet period from the scan's end, where hints can be
+                // late, else from the moment it went missing or not at all.
+                let from = match m.scanned_ns {
+                    Some(ended) if self.only_scans_confirm => ended,
+                    _ if *scanned => return true,
+                    _ => m.since_ns,
+                };
+                now >= from.saturating_add(quiet)
             })
+            .map(|(n, scanned, _)| (n, scanned))
             .collect();
         if due.is_empty() {
             return Ok(false);
@@ -1973,7 +2003,11 @@ impl<S: Store> Engine<S> {
                 HeldAtTarget::No => {}
             }
             if scanned {
-                gone.push(n);
+                if self.only_scans_confirm && self.asks_for_another_scan(n)? {
+                    undecided = true;
+                } else {
+                    gone.push(n);
+                }
             } else if self.only_scans_confirm || self.held_elsewhere(n)? {
                 undecided = true;
             } else {
@@ -2020,6 +2054,23 @@ impl<S: Store> Engine<S> {
             self.remove_local_subtree(n, &mut batch, &mut removed)?;
         }
         self.commit(batch)?;
+        Ok(true)
+    }
+
+    /// Whether an item a full scan did not find is to have one more: the
+    /// index shows its file id at another node. A read that took the item
+    /// for a new one while it went back and forth leaves such a node, and
+    /// the next scan, finding that node's place empty too, pairs the item
+    /// where it stands. Once for each time it goes missing.
+    fn asks_for_another_scan(&mut self, n: NodeId) -> EngineResult<bool> {
+        if self.missing.get(&n).is_none_or(|m| m.asked_again) || !self.held_elsewhere(n)? {
+            return Ok(false);
+        }
+        if let Some(m) = self.missing.get_mut(&n) {
+            m.asked_again = true;
+            m.scanned_ns = None;
+            m.scans_begun = self.full_scans_begun;
+        }
         Ok(true)
     }
 
