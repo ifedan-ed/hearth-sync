@@ -1091,7 +1091,13 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it; every mount's folder is made again (E56). The
+    /// side because of it; every mount's folder is made again (E56). Where
+    /// the database is itself new, and the folder holds the marker of an
+    /// earlier one, the loss is noted here as the start notes it
+    /// (`root_is_ours`): it paused for the root before it could, and the
+    /// marker written here would hide it, so that a share's folder, the
+    /// same as on Hearth, was listed `mount_place_taken` and the share
+    /// stopped syncing (E108, seeds 216383 and 215285; Q1). The
     /// journal goes with the old root's disk, but
     /// for an upload whose session was started: it stays, as `Aborting`,
     /// until Hearth has answered its abort (R26), so no finish of the old
@@ -1112,6 +1118,8 @@ impl<S: Store> Engine<S> {
             env.random.next_u64(),
             env.random.next_u64()
         );
+        let database_lost = self.store.meta(MetaKey::RootMarker)?.is_none()
+            && matches!(self.outside(env)?.fs.read_marker(), Ok(Some(_)));
         let volume = match (
             self.outside(env)?.fs.write_marker(&marker),
             self.outside(env)?.fs.volume(),
@@ -1173,6 +1181,9 @@ impl<S: Store> Engine<S> {
         }
         b.push(Write::PutMeta(MetaKey::RootMarker, marker));
         b.push(Write::PutMeta(MetaKey::Volume, volume));
+        if database_lost {
+            b.push(Write::PutMeta(MetaKey::LostDatabaseMounts, String::new()));
+        }
         // The volume's facts of this start are the new root's (a folder
         // moved to another disk, `PauseReason::VolumeChanged`).
         b.push(Write::PutMeta(
