@@ -666,7 +666,13 @@ impl<S: Store> Engine<S> {
         // Read gone and not found since: the scans' note, which a start
         // takes back from the mount's listing (`start_recover`).
         let seen_missing = self.absent_roots.contains(&l.node);
-        let known = self.known_children(l.node)?;
+        // A child held as missing was found gone from this folder by a read
+        // that took it for the known one: it is no child to look for. Left
+        // in, the only file of a share deleted, and another put there
+        // before the delete was confirmed, made the share's folder read as
+        // one the person had made (the simulator's seed 215286).
+        let mut known = self.known_children(l.node)?;
+        known.retain(|k| !self.missing.contains_key(&k.node));
         if known.is_empty() {
             return Ok(!seen_missing);
         }
@@ -2544,15 +2550,40 @@ impl<S: Store> Engine<S> {
             {
                 continue;
             }
-            let Some(place) = self.denied_place(&mounts, n)? else {
+            let open = if let Some(place) = self.denied_place(&mounts, n)? {
+                place_open(self.outside(env)?, &place)
+            } else if let Some(place) = self.denied_new_folder(n)? {
+                place_seen(self.outside(env)?, &place)
+            } else {
                 continue;
             };
-            if place_open(self.outside(env)?, &place) {
+            if open {
                 batch.push(Write::DelProblem(Subject::Node(n)));
                 batch.push(Write::MarkDirty(n));
             }
         }
         self.commit(batch)
+    }
+
+    /// The place of a new folder of the person's that is listed `denied`:
+    /// not on Hearth and with no base, its making there was given up
+    /// because the disk refused the look at it. (A new file's refused read
+    /// has a note of its own, `refused_reads`.) No other timer comes for
+    /// it, and it can hold up the folder it is in: Hearth had put a file
+    /// in that folder's place, the folder stayed for the listed one in it,
+    /// and the listed one waited for the folder, both listed for good after
+    /// the denial had ended (the simulator's seed 217048).
+    fn denied_new_folder(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
+        let new = self.store.node(n)?.is_some_and(|r| {
+            r.remote.is_none()
+                && r.synced.is_none()
+                && r.local.is_some_and(|l| l.kind == Kind::Folder)
+        });
+        if !new {
+            return Ok(None);
+        }
+        let path = view::local_path(&self.store, n)?;
+        Ok(path.and_then(|p| p.parent().map(|folder| (folder, p))))
     }
 
     /// Where the write waiting for `n` acts on the disk: the folder and the
@@ -2819,6 +2850,12 @@ pub(super) fn read_hash(
         h.update(&bytes);
     }
     Ok(h.finish())
+}
+
+/// Whether the disk lets the engine see the item at a place again: all
+/// that sending it to Hearth needs (`denied_new_folder`).
+fn place_seen(env: &mut Env<'_>, (folder, path): &(LocalPath, LocalPath)) -> bool {
+    env.fs.list_dir(folder).is_ok() && matches!(env.fs.stat(path), Ok(Some(_)))
 }
 
 /// E39's and E47's look at a refused write's place, on the disk alone: the

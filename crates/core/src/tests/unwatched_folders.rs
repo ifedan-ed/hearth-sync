@@ -397,3 +397,33 @@ fn a_deleted_file_with_another_name_on_the_disk_still_goes() {
     assert!(w.remote.id_at(&["M", "link.txt"]).is_some());
     assert_converged(&w, &e);
 }
+
+/// Seed 215286: on a volume without birth times the person deletes the
+/// only file of a share and puts another there while the delete is still
+/// to be confirmed, which takes a scan and two quiet periods now. The
+/// folder is the share's still: the new file goes up, the old one goes.
+#[test]
+fn a_share_emptied_and_filled_before_the_delete_is_confirmed_stays_the_shares() {
+    for steps in 0..8 {
+        let (mut w, mut e) = setup(61_012, VolumeRules::LINUX);
+        w.fs.birth_times = false;
+        w.remote
+            .add_mount("share:1", "share", "home:9", "Team", "ada");
+        w.remote.client_write(&["Team", "old.txt"], b"old");
+        settle(&mut w, &mut e);
+        e.notify(Event::OnlyAFullScanConfirms);
+        w.fs.remove(&["Team", "old.txt"]);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        // The delete is read before the new file is made.
+        for _ in 0..steps + 3 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.write(&["Team", "new.txt"], b"new");
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
+        settle(&mut w, &mut e);
+        assert_empty(&e.observe().expect("observable").problems);
+        assert!(w.remote.id_at(&["Team", "new.txt"]).is_some());
+        assert!(w.remote.id_at(&["Team", "old.txt"]).is_none());
+        assert_converged(&w, &e);
+    }
+}
