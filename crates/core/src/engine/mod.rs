@@ -185,6 +185,13 @@ pub enum Event {
     /// The watcher lost events (overflow, restart without a resume
     /// point): everything is scanned.
     WatcherOverflow,
+    /// Some folders cannot be watched (the system's limit of watches is
+    /// reached, or it refused one): what changes in them is told by
+    /// nobody. From now on nothing missing is confirmed gone by the quiet
+    /// rule, a full scan decides (`Engine::settle_missing`): the item may
+    /// have moved into such a folder. Holds for as long as this engine
+    /// runs; the host tells every engine it starts while it is so.
+    PartlyUnwatched,
     /// The event stream or a push says Hearth has news.
     RemoteHint,
     /// The network came back or changed: every request that backs off is
@@ -376,6 +383,9 @@ pub struct Engine<S: Store> {
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
+    /// Whether the host has folders it cannot watch
+    /// (`Event::PartlyUnwatched`).
+    partly_unwatched: bool,
     /// Items a read found gone from their folder, not yet confirmed gone
     /// (`scan::Missing` says when they are).
     missing: BTreeMap<NodeId, scan::Missing>,
@@ -692,6 +702,7 @@ impl<S: Store> Engine<S> {
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
+            partly_unwatched: false,
             missing: BTreeMap::new(),
             full_scans_begun: 0,
             full_scan_running: None,
@@ -776,6 +787,7 @@ impl<S: Store> Engine<S> {
         match event {
             Event::FolderChanged(path) => self.hint_folder(&path),
             Event::WatcherOverflow => self.queue_full_scan(),
+            Event::PartlyUnwatched => self.partly_unwatched = true,
             Event::RemoteHint => {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;

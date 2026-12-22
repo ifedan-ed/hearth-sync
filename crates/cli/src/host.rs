@@ -549,6 +549,9 @@ pub(crate) struct Host<S: Store> {
     watcher: Option<Box<dyn Watching>>,
     /// When to try again to start one (on the inbox's clock).
     watcher_retry_at: Option<Duration>,
+    /// Whether the running watcher said that folders cannot be watched:
+    /// every engine is told (`Event::PartlyUnwatched`).
+    partly_unwatched: bool,
     /// News taken from the inbox while sleeping, not yet acted on.
     backlog: VecDeque<News>,
     /// The stop the engine is in, as its last step answered; none once
@@ -715,6 +718,7 @@ impl<S: Store> Host<S> {
             start_watcher: parts.start_watcher,
             watcher: None,
             watcher_retry_at: None,
+            partly_unwatched: false,
             backlog: VecDeque::new(),
             stopped: None,
             logged_stop: None,
@@ -841,6 +845,13 @@ impl<S: Store> Host<S> {
         self.news_since_step = true;
     }
 
+    /// Notes that the watcher has folders it cannot watch, and tells the
+    /// engine: a move into one is not to be read as a delete.
+    fn note_partly_unwatched(&mut self) {
+        self.partly_unwatched = true;
+        self.notify(Event::PartlyUnwatched);
+    }
+
     /// The next news not yet acted on, if any is there now.
     fn next_news(&mut self) -> Option<News> {
         self.backlog.pop_front().or_else(|| self.inbox.take())
@@ -877,6 +888,9 @@ impl<S: Store> Host<S> {
     fn restart_watcher(&mut self) {
         // The old one first: its thread has ended or is told to here.
         self.watcher = None;
+        // The new one says for itself what it cannot watch. (The engine
+        // that was told of the old one's gaps stays careful.)
+        self.partly_unwatched = false;
         match (self.start_watcher)() {
             Ok(watcher) => {
                 if self.watcher_retry_at.take().is_some() {
@@ -961,6 +975,9 @@ impl<S: Store> Host<S> {
         // A new engine starts as every engine does: it checks the root,
         // recovers its journal and scans everything.
         self.news_since_step = true;
+        if self.partly_unwatched {
+            self.notify(Event::PartlyUnwatched);
+        }
         Ok(true)
     }
 
@@ -1051,6 +1068,7 @@ impl<S: Store> Host<S> {
                 log("the system's limit of watched folders is reached \
                  (fs.inotify.max_user_watches); changes in the folders beyond it are found \
                  by the periodic scan only");
+                self.note_partly_unwatched();
             }
             News::Watch(WatchEvent::Unwatched(path)) => {
                 log(&format!(
@@ -1058,6 +1076,7 @@ impl<S: Store> Host<S> {
                      periodic scan only",
                     path.display()
                 ));
+                self.note_partly_unwatched();
             }
             News::Watch(WatchEvent::Stopped) => {
                 log(

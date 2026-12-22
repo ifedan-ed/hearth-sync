@@ -100,6 +100,7 @@ impl<S: Store> Engine<S> {
             remote_retry_at: _,
             remote_attempt: _,
             full_scan_wanted: _,
+            partly_unwatched: _,
             full_scans_begun: _,
             full_scan_running: _,
             full_scans_done: _,

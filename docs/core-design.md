@@ -707,7 +707,9 @@ The condition. An item is confirmed gone when either holds:
    where either has none, a file with its size and mtime and a folder
    holding one of its known children; E67), asked of the store's (volume,
    file id) index. If one does, the quiet rule does not decide: a full
-   scan is queued and decides.
+   scan is queued and decides. Nor does it decide while the host has
+   folders it cannot watch (`Event::PartlyUnwatched`): the item may have
+   moved into one, of which no hint comes.
 2. A full scan, begun after it went missing, has read every folder.
 
 If a read finds it anywhere before that (rule 3, or rules 1 and 2 at its
@@ -1647,6 +1649,7 @@ facts: the engine looks for itself.
 | --- | --- | --- |
 | `FolderChanged(path)` | the watcher names a folder, or an item in it (a path under the sync root, as name components) | reads that folder again (or the nearest folder it knows above it); an item no longer there is held as missing, not yet confirmed (above) |
 | `WatcherOverflow` | the watcher lost events, was restarted without a resume point, or the host was not watching for a while | scans everything |
+| `PartlyUnwatched` | the watcher says that folders cannot be watched (its limit is reached, or the system refused one); also told to every engine started while that holds | confirms nothing missing by the quiet rule any more: a full scan decides (above) |
 | `RemoteHint` | the event stream sent `files` or `mounts`, or a push arrived (their data is not read: R36) | reads `/sync/changes` of every mount |
 | `NetworkChanged` | the network came back or changed | tries now what was backing off; a settled engine then sends its wait and nothing else (R25) |
 

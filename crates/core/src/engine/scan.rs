@@ -35,7 +35,11 @@
 //! the read's answer stands and the two rules above decide as ever.
 //!
 //! When the index shows such a node (a pairing that the reads missed),
-//! the quiet rule does not decide: a full scan is queued and decides.
+//! the quiet rule does not decide: a full scan is queued and decides. The
+//! same for every missing item while the host has folders it cannot watch
+//! (`Event::PartlyUnwatched`): one of them may be the folder the item
+//! entered, and nobody tells of it. Confirmed by the clock, such a move
+//! was a delete on Hearth and a new entry hours later.
 //! Whichever way an item stops being missing (found, moved, confirmed
 //! gone), it is marked dirty, which wakes what the planner left waiting
 //! for it, the item itself included (E38).
@@ -1758,7 +1762,7 @@ impl<S: Store> Engine<S> {
             }
             if scanned {
                 gone.push(n);
-            } else if self.held_elsewhere(n)? {
+            } else if self.partly_unwatched || self.held_elsewhere(n)? {
                 undecided = true;
             } else {
                 gone.push(n);
