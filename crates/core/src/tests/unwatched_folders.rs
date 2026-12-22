@@ -185,3 +185,117 @@ fn steady_deletes_keep_a_gap_between_the_scans_that_confirm_them() {
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
 }
+
+/// Review 2026-12-22, F5: `x` moved away and another known item renamed to
+/// its name, both folders told. The read of the folder it left lets go of
+/// `x` at once, past the quiet rule and past `OnlyAFullScanConfirms`.
+#[test]
+fn review_f5_an_item_whose_name_another_took_is_moved_on_hearth_not_deleted() {
+    for to in ["A", "Z"] {
+        for told in [true, false] {
+            let (mut w, mut e) = synced(
+                61_004,
+                VolumeRules::LINUX,
+                &[
+                    (&["M", "x.txt"], b"x"),
+                    (&["M", "y.txt"], b"yy"),
+                    (&[to, "keep.txt"], b"keep"),
+                ],
+            );
+            if told {
+                e.notify(Event::OnlyAFullScanConfirms);
+                settle(&mut w, &mut e);
+            }
+            let id = w.remote.id_at(&["M", "x.txt"]);
+            let from = w.remote.log.len();
+            w.fs.rename(&["M", "x.txt"], &[to, "x.txt"]);
+            w.fs.rename(&["M", "y.txt"], &["M", "x.txt"]);
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&[to])));
+            settle(&mut w, &mut e);
+            let deletes: Vec<&String> = w.remote.log[from..]
+                .iter()
+                .filter(|r| r.starts_with("delete"))
+                .collect();
+            assert!(deletes.is_empty(), "to {to}, told {told}: {deletes:?}");
+            assert_eq!(w.remote.id_at(&[to, "x.txt"]), id, "to {to}, told {told}");
+        }
+    }
+}
+
+/// The same where an item of the other kind took the name: a file moved
+/// away and a folder made at its name, a folder moved away and a file.
+#[test]
+fn an_item_whose_name_the_other_kind_took_is_moved_on_hearth_not_deleted() {
+    for to in ["A", "Z"] {
+        for was_folder in [false, true] {
+            let inside: &[&str] = if was_folder {
+                &["M", "x", "in.txt"]
+            } else {
+                &["M", "x"]
+            };
+            let moved: &[&str] = if was_folder {
+                &[to, "x", "in.txt"]
+            } else {
+                &[to, "x"]
+            };
+            let (mut w, mut e) = synced(
+                61_007,
+                VolumeRules::LINUX,
+                &[
+                    (inside, b"x"),
+                    (&["M", "keep.txt"], b"k"),
+                    (&[to, "keep.txt"], b"keep"),
+                ],
+            );
+            let id = w.remote.id_at(inside);
+            assert!(id.is_some());
+            w.fs.rename(&["M", "x"], &[to, "x"]);
+            if was_folder {
+                w.fs.write(&["M", "x"], b"a file now");
+            } else {
+                w.fs.write(&["M", "x", "new.txt"], b"a folder now");
+            }
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&[to])));
+            settle(&mut w, &mut e);
+            let what = format!("to {to}, folder {was_folder}");
+            assert_eq!(w.remote.id_at(moved), id, "{what}");
+            assert_empty(&conflict_copies(&w));
+            assert_empty(&e.observe().expect("observable").problems);
+            assert_converged(&w, &e);
+        }
+    }
+}
+
+/// An item that is gone, and whose name another took, is deleted on Hearth
+/// once that is confirmed, and the other then has the name there, with no
+/// conflict copy. Across a stop between the read and the confirmation too.
+#[test]
+fn a_deleted_item_whose_name_another_took_goes_and_leaves_the_name() {
+    for stop in [false, true] {
+        let (mut w, mut e) = synced(
+            61_008,
+            VolumeRules::LINUX,
+            &[(&["M", "x.txt"], b"x"), (&["M", "y.txt"], b"yy")],
+        );
+        let (x, y) = (
+            w.remote.id_at(&["M", "x.txt"]).expect("on Hearth"),
+            w.remote.id_at(&["M", "y.txt"]),
+        );
+        w.fs.remove(&["M", "x.txt"]);
+        w.fs.rename(&["M", "y.txt"], &["M", "x.txt"]);
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["M"])));
+        for _ in 0..4 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        if stop {
+            e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid");
+        }
+        settle(&mut w, &mut e);
+        assert_ne!(w.remote.id_at(&["M", "x.txt"]), Some(x), "stop {stop}");
+        assert_eq!(w.remote.id_at(&["M", "x.txt"]), y, "stop {stop}");
+        assert_empty(&conflict_copies(&w));
+        assert_converged(&w, &e);
+    }
+}

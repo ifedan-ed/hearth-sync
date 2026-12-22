@@ -1970,7 +1970,8 @@ impl<S: Store> Engine<S> {
             let Write::PutLocal(l) = w else {
                 continue;
             };
-            if !self.missing.contains_key(&l.node) {
+            // Its name taken by another, it was seen gone, not seen.
+            if !self.missing.contains_key(&l.node) || scan::is_displaced_key(&l.key) {
                 continue;
             }
             let reparented_only =

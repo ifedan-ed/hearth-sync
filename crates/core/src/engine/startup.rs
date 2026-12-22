@@ -247,6 +247,9 @@ impl<S: Store> Engine<S> {
         let mut rows: Vec<(NodeId, NameKey, NameKey)> = Vec::new();
         for c in self.store.local_children(folder)? {
             if let Some(l) = self.store.node(c)?.and_then(|r| r.local)
+                // One that lost its name to another item keeps none: the
+                // start's scan finds it or misses it (`Engine::displace`).
+                && !super::scan::is_displaced_key(&l.key)
                 && let Some(new) = crate::names::name_key(&l.name, &self.cfg.volume)
             {
                 rows.push((c, l.key, new));

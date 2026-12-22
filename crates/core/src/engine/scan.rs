@@ -58,6 +58,15 @@
 //! deleted and made again before the settle keeps its node and what was
 //! read inside it.
 //!
+//! An item whose name another took is missing like any other: `x` moved
+//! away and `y` renamed to its name, or `x` replaced by an item of the
+//! other kind. The read that finds the name taken may come before the
+//! folder `x` entered is read, so `x` keeps its picture, under a key no
+//! name can have (`displaced_key`), and is held as missing (`displace`).
+//! What took its name waits on Hearth's side for `x` to be found or
+//! confirmed gone (`Planner::check_remote_target`): until then nobody
+//! knows whether the name is freed there by a move or by a delete.
+//!
 //! What a hint's sender may rely on: the folder it names is read, also
 //! when the tree does not yet know that path (the folder was just made,
 //! renamed or moved: the deepest known folder on the path is read and
@@ -147,6 +156,19 @@ const UNREADABLE_FOLDER: &str = "this folder cannot be read";
 /// again by it when the hold ends, and at a start, whose own scan decides
 /// afresh.
 pub(super) const HELD_MISSING: &str = "gone from its folder, but not deleted on Hearth";
+
+/// The key of an item whose name another item took while it is missing
+/// (`Engine::displace`): no name has it (a name never holds NUL), and it
+/// differs from the key rows are parked under while a folder's keys are
+/// exchanged, which a start's rebuild gives their names back.
+fn displaced_key(n: NodeId) -> crate::names::NameKey {
+    crate::names::NameKey(format!("\u{0}gone{}", n.0))
+}
+
+/// Whether a key is one of `displaced_key`.
+pub(super) fn is_displaced_key(key: &crate::names::NameKey) -> bool {
+    key.0.starts_with("\u{0}gone")
+}
 
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -436,6 +458,42 @@ impl<S: Store> Engine<S> {
         });
     }
 
+    /// The item `x` (no mount's root) has lost its name here to another
+    /// item: it lets go of the name and is held as missing, its picture
+    /// and what is below it kept. Dropped at once, an item moved to a
+    /// folder read later was deleted on Hearth and sent up as a new one
+    /// (docs/decisions.md, 2026-12-06, item 6).
+    fn displace(&mut self, x: NodeId, now: i64, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if let Some(mut l) = self.store.node(x)?.and_then(|r| r.local) {
+            l.key = displaced_key(x);
+            batch.push(Write::PutLocal(l));
+            batch.push(Write::MarkDirty(x));
+            self.hash_queue.remove(&x);
+            self.note_missing(x, now);
+        }
+        Ok(())
+    }
+
+    /// Whether `n`, or a folder above it, is held as missing: its path is
+    /// then where it was, and what stands there now is not it.
+    fn is_below_a_missing_item(&self, n: NodeId) -> EngineResult<bool> {
+        if self.missing.is_empty() {
+            return Ok(false);
+        }
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if self.missing.contains_key(&c) {
+                return Ok(true);
+            }
+            cur = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+        }
+        Ok(false)
+    }
+
     /// Whether a node is some mount's root.
     fn is_mount_root(&self, n: NodeId) -> EngineResult<bool> {
         Ok(self.mount_root(n)?.is_some())
@@ -632,7 +690,9 @@ impl<S: Store> Engine<S> {
             .store
             .synced_children(dir)?
             .into_iter()
-            .filter(|n| !here.contains(n))
+            // One whose name another took, held as missing, has left too
+            // (looked at below).
+            .filter(|n| !here.contains(n) || self.missing.contains_key(n))
             .collect();
         if gone.is_empty() {
             return Ok(left);
@@ -644,9 +704,17 @@ impl<S: Store> Engine<S> {
             let Some(rec) = self.store.node(n)? else {
                 continue;
             };
-            let (Some(base), Some(r), None) = (&rec.synced, &rec.remote, &rec.local) else {
+            let (Some(base), Some(r)) = (&rec.synced, &rec.remote) else {
                 continue;
             };
+            // Pictured here under its name, or somewhere else: not gone.
+            if rec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.parent != Some(dir) || !is_displaced_key(&l.key))
+            {
+                continue;
+            }
             // Hearth holds the entry where the base has it: the item is
             // unchanged there, and only left the disk. One Hearth moved or
             // renamed meanwhile is another case, decided as before.
@@ -1178,9 +1246,9 @@ impl<S: Store> Engine<S> {
             self.leave_missing(*n, &mut batch)?;
         }
         // A name here now held by an item that moved in: the node that held
-        // it is gone from this place, and lets go of the name in this batch
-        // (if it moved somewhere not yet read, it is found there as new:
-        // the plan's fallback, which costs a transfer, never data).
+        // it is gone from this place, and lets go of the name in this
+        // batch. It may have moved somewhere not yet read, so it is held
+        // as missing (`displace`).
         let mut freed = BTreeSet::new();
         for (i, (_, key, _)) in cands.iter().enumerate() {
             let Some(x) = by_key.get(key).copied() else {
@@ -1214,10 +1282,7 @@ impl<S: Store> Engine<S> {
                 }
                 continue;
             }
-            if self.remove_local_subtree(x, &mut batch, &mut freed)? {
-                seen.insert(x);
-                self.leave_missing(x, &mut batch)?;
-            }
+            self.displace(x, now, &mut batch)?;
         }
         // Rows: nodes that move or are new take their names after every
         // node that leaves a name here has let go of it.
@@ -1236,10 +1301,14 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             if l.kind != kind {
-                // The name changed kind (3.5, retype): the old node's local
-                // picture goes now, and the new item is a new node.
-                let mut removed = BTreeSet::new();
-                if self.remove_local_subtree(n, &mut batch, &mut removed)? {
+                // The name changed kind (3.5, retype): the new item is a new
+                // node, and the old one is gone from here, held as missing
+                // like one whose name an item of its own kind took: the
+                // person may have moved it away before they made the other.
+                if self.is_mount_root(n)? {
+                    self.note_root_absent(n, &mut batch)?;
+                } else {
+                    self.displace(n, now, &mut batch)?;
                     later.push((e, key, kind));
                 }
                 continue;
@@ -2148,6 +2217,11 @@ impl<S: Store> Engine<S> {
             return Ok(());
         };
         if l.kind != Kind::File {
+            return Ok(());
+        }
+        // What stands at its path may be another item, whose bytes are not
+        // this one's. Found again, it is read then.
+        if self.is_below_a_missing_item(n)? {
             return Ok(());
         }
         let Some(path) = view::local_path(&self.store, n)? else {

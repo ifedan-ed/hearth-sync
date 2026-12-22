@@ -714,8 +714,15 @@ followed is named.
   device no longer has). Of the simulator's item 12, 23449 passes and
   23547 fails.
 - 6 (the scan's fallback takes a file pushed out of its name, in a folder
-  read first, for new). Not changed. Related and done: an item found back
-  at the name it left is that item (the entry above).
+  read first, for new). Not changed then; fixed 2026-12-22, because it was
+  more than a transfer: `mv M/x V/x; mv M/y M/x`, with `M` read before
+  `V`, dropped `x`'s picture at once, past the rule that an item is not
+  gone until it is confirmed, and `x` was deleted on Hearth, with its id,
+  versions and share links, on every device. The same when an item of the
+  other kind took the name. The item now keeps its picture under a key no
+  name can have and is held as missing (`Engine::displace`), and what took
+  its name waits for it on Hearth's side. Related and done: an item found
+  back at the name it left is that item (the entry above).
 - 7, the review notes. Gone with their mechanisms: the stale in-memory
   listing after a denied write ends (no listing is kept in memory any
   more, `is_listed` reads the store) and the put-back that restarted the
