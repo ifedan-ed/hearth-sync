@@ -67,6 +67,17 @@ Linux, Windows and macOS, the real-disk ones on Linux too; Linux red for the
 formatting of two lines only. The double move is deleted on the code before
 its rule and not with it. The simulator green.
 
+Fourth and fifth runs (GitHub 51045609618 and 51061725861; the last on
+a535c504): seed 217048 fails on the commit it was found on and passes there
+with E110's fix alone; the first cause taken for it did not change it. The
+simulator green, the named scenes and the archive as listed, seeds 0 to 199
+all passing. Linux: every test passes, red for the formatting of two places
+in the judge, changed since and nothing else. E111, met by this branch's
+longer hold, is fixed. What is older than the branch went to
+sync-engine-followups: E108, E109, E112 (seed 218215, the same on the code
+before the second reading), the rulings on the model, and the rest of the
+seeds.
+
 The unclassed seeds are read from their logs now; docs/sim-findings.md,
 "The seeds of the watcher's review", has each.
 
