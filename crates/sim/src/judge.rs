@@ -303,7 +303,10 @@ pub struct Witness {
     /// The mounts whose folder the person removed in that time. The world
     /// cannot see whether the new engine had paired it: both a mount listed
     /// `mount_root_missing` and a folder made again are right (the shrunk
-    /// seed 215285).
+    /// seed 215285). The next settled point tells: listed, the engine knew,
+    /// and the mount is one of `mounts_folder_removed` from there; not
+    /// listed, it did not (`maybe_removed_is_known`). Kept for longer, a
+    /// listing given wrongly later in the run would pass as true.
     mounts_folder_maybe_removed: BTreeSet<String>,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
@@ -831,6 +834,17 @@ impl Witness {
     /// was replaced: a power cut for that disk).
     pub fn disk_cut(&mut self) {
         self.restarted = true;
+    }
+
+    /// What the settled point tells of the mounts whose folder the device
+    /// may or may not know to be removed (`mounts_folder_maybe_removed`):
+    /// `listed` are those it lists `mount_root_missing`.
+    fn maybe_removed_is_known(&mut self, listed: &BTreeSet<String>) {
+        for m in std::mem::take(&mut self.mounts_folder_maybe_removed) {
+            if listed.contains(&m) {
+                self.mounts_folder_removed.insert(m);
+            }
+        }
     }
 
     /// The settled point is passed: what was only true "since the last
@@ -2452,7 +2466,31 @@ pub fn settled(w: &mut Witness, f: &SettledFacts<'_>) -> Vec<Found> {
         &w.bitrot_read,
     ));
     out.extend(transient_names_listed(w, f, &tree));
+    w.maybe_removed_is_known(&listed_root_missing(f));
     w.settled();
+    out
+}
+
+/// The present mounts (ids) this device lists `mount_root_missing`, each
+/// by its place on Hearth or by the listed root's own mount, as the
+/// listing's truth reads them (`listing_untrue`).
+fn listed_root_missing(f: &SettledFacts<'_>) -> BTreeSet<String> {
+    let kind = f.disk.kind();
+    let mut out = BTreeSet::new();
+    for p in &f.obs.problems {
+        if p.kind != ProblemKind::MountRootMissing {
+            continue;
+        }
+        let node = p.node.and_then(|n| f.obs.node(n));
+        let (l, r) = node_paths(node);
+        let at = r.unwrap_or_else(|| p.path.clone());
+        for m in &f.hearth.state.mounts {
+            let by_node = l.is_none() && node.is_some_and(|n| n.mount.0 == m.id);
+            if m.present && (by_node || key(kind, &m.path) == key(kind, &at)) {
+                out.insert(m.id.clone());
+            }
+        }
+    }
     out
 }
 
@@ -5194,7 +5232,9 @@ mod tests {
     /// The shrunk seed 215285: the state database is lost, and
     /// the person deletes a share's folder before the next settled point.
     /// The new engine may know of it or not: the listing is not asked for,
-    /// and is true where it is given. After the next settled point a
+    /// and is true where it is given. The next settled point tells which:
+    /// listed there, the mount is one whose folder was removed; not listed,
+    /// a listing given later is as untrue as with no removal. After it a
     /// removal is one, as ever.
     #[test]
     fn a_mounts_folder_removed_before_the_new_base_forms_may_be_known_or_not() {
@@ -5203,9 +5243,57 @@ mod tests {
         w.mount_folder_removed("m");
         assert!(w.mounts_folder_removed.is_empty() && w.may_hold_removed("m"));
         assert!(!w.may_hold_removed("other"));
+        let mut listed = w.clone();
+        listed.maybe_removed_is_known(&BTreeSet::from(["m".to_owned()]));
+        assert!(listed.mounts_folder_removed.contains("m"));
+        w.maybe_removed_is_known(&BTreeSet::new());
+        assert!(!w.may_hold_removed("m"));
         w.settled();
         w.mount_folder_removed("m");
         assert!(w.mounts_folder_removed.contains("m"));
+    }
+
+    /// The same through the settled point itself, on the listing the
+    /// second reader named (the one E111 gave wrongly): true at the settled
+    /// point after the loss, untrue at the one after that when it was not
+    /// given at the first.
+    #[test]
+    fn a_listing_given_after_the_settled_point_is_judged_afresh() {
+        let h = with_share(31);
+        let d = disk();
+        let team = mount_id(&h, "Team");
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Ext4));
+        let names = BTreeSet::new();
+        let none = obs(&[]);
+        let mut lists = obs(&[]);
+        lists.problems.push(ProblemView {
+            node: None,
+            path: "Team".to_owned(),
+            kind: ProblemKind::MountRootMissing,
+            reason: String::new(),
+            count: 1,
+        });
+        let facts = |o| SettledFacts {
+            device: "Lap",
+            disk: &d,
+            obs: o,
+            cfg: &cfg,
+            hearth: &h,
+            person_names: &names,
+        };
+        let untrue = |found: &[Found]| {
+            found
+                .iter()
+                .any(|x| x.detail.contains("MountRootMissing, which is not so"))
+        };
+        let mut w = Witness::default();
+        w.base_lost();
+        w.mount_folder_removed(&team);
+        let mut given = w.clone();
+        assert!(!untrue(&settled(&mut given, &facts(&lists))));
+        assert!(!untrue(&settled(&mut given, &facts(&lists))));
+        settled(&mut w, &facts(&none));
+        assert!(untrue(&settled(&mut w, &facts(&lists))));
     }
 
     /// R8 (plan 3.17; the delta review of 2026-12-04, B2c, its probe): the
