@@ -458,9 +458,11 @@ pub struct Link {
     e2ee_held: BTreeMap<(RemoteId, String), bool>,
     /// Of those, the folders whose refusal the engine was told before its
     /// state database was lost, and no refusal since (`forget_seen`): the
-    /// new engine knows of none. True where its send of the folder since
-    /// then was lost, so that it may send it once more, whatever it waited
-    /// for meanwhile (ruled 2026-12-22; seed 215065).
+    /// new engine knows of none. True where it may send the folder whatever
+    /// it waited for meanwhile: its first send since then, and each after
+    /// one whose answer was lost (ruled 2026-12-22; seeds 215065 and, for
+    /// the first send, 215065 in full and 217075: the reference model
+    /// allows it too).
     e2ee_unheard: BTreeMap<(RemoteId, String), bool>,
     /// The home mount was listed once already: its first listing holds no
     /// refusals, so it brings no retry.
@@ -724,7 +726,7 @@ impl Link {
     pub fn forget_seen(&mut self) {
         self.seen_etags.clear();
         self.seen_hashes.clear();
-        self.e2ee_unheard = self.e2ee_held.keys().map(|k| (k.clone(), false)).collect();
+        self.e2ee_unheard = self.e2ee_held.keys().map(|k| (k.clone(), true)).collect();
     }
 
     /// Arms a fault at the `k`-th request from now.
