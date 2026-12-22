@@ -714,8 +714,9 @@ The condition. An item is confirmed gone when either holds:
    every engine from its start): the folder the item entered may not be
    watched, or be told late. A full scan is then queued when the quiet
    period ends, `Config::confirm_scan_gap_s` (60 s) after the last one
-   made for this at the earliest, or four times what that one took where
-   that is longer (`Engine::next_confirm_scan_ns`). While it walks, the
+   made for this at the earliest, or four times what the reads of that
+   one took where that is longer, an hour at most
+   (`Engine::next_confirm_scan_ns`). While it walks, the
    operations of the journal take turns with it, half the time each
    (`Engine::operations_turn`): transfers go on; nothing new is planned
    before it ends. And the item is confirmed gone one more

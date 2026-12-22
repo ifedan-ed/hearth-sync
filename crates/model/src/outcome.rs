@@ -2955,6 +2955,7 @@ pub fn check_versions(trace: &Trace) -> Vec<Violation> {
                             ListedAt::Hearth(p)
                                 if why == "name_clash"
                                     || why == "mount_root_missing"
+                                    || why == "out_of_reach"
                                     || why.starts_with("device_refused:") =>
                             {
                                 Some(nfc_path(p))

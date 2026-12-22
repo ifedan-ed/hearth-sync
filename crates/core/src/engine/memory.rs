@@ -103,7 +103,7 @@ impl<S: Store> Engine<S> {
             only_scans_confirm: _,
             confirming_scan: _,
             next_confirm_scan_ns: _,
-            full_scan_began_ns: _,
+            full_scan_took_ns: _,
             operations_turn: _,
             operations_after_ns: _,
             full_scans_begun: _,

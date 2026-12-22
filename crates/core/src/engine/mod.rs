@@ -393,8 +393,8 @@ pub struct Engine<S: Store> {
     /// (`Config::confirm_scan_gap_s` after the last such scan's end, or
     /// four times what that scan took, whichever is longer).
     next_confirm_scan_ns: Option<i64>,
-    /// When the last full scan began.
-    full_scan_began_ns: i64,
+    /// How long the reads of the last full scan took, together.
+    full_scan_took_ns: i64,
     /// While a scan made to confirm what is missing runs, whether the next
     /// step is an operation's: the two take turns, so that transfers do
     /// not stand still for a whole walk.
@@ -726,7 +726,7 @@ impl<S: Store> Engine<S> {
             only_scans_confirm: false,
             confirming_scan: false,
             next_confirm_scan_ns: None,
-            full_scan_began_ns: 0,
+            full_scan_took_ns: 0,
             operations_turn: false,
             operations_after_ns: 0,
             missing: BTreeMap::new(),
@@ -927,12 +927,11 @@ impl<S: Store> Engine<S> {
         if self.confirming_scan {
             // Half the time each, and one step of the walk at least
             // between two operations: a slow line makes the walk twice as
-            // long at most, and its length is measured without them.
+            // long at most.
             let turn = self.operations_turn && now >= self.operations_after_ns;
             self.operations_turn = !turn;
             if turn && self.op_work(env, now)? {
                 let took = self.timeline.now(env.clock).saturating_sub(now).max(0);
-                self.full_scan_began_ns = self.full_scan_began_ns.saturating_add(took);
                 self.operations_after_ns = now.saturating_add(took.saturating_mul(2));
                 return Ok(self.worked_otherwise());
             }

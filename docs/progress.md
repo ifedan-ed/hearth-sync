@@ -21,8 +21,13 @@ Not yet compiled or run when this was written.
   `host::scan_measure` (`SCAN_FILES`, run with `--ignored --nocapture`).
 - The generated scenarios draw `watcher-miss-entered` for half of the
   `watcher-miss` faults.
-- Open: the reference model has no rule for an item held as missing, so a
-  scenario that settles with one held may fail in the model alone.
+- The reference model knows an item held as missing by a reason of its own
+  (`out_of_reach`, docs/model-needs.md).
+- First run (GitHub 51107175852, commit 31e80bbd): every unit test passes on
+  Linux but N2's, whose scene parked no folder; all others fail on the code
+  before. The simulator found the scan gap wrong: measured by the clock, it
+  grew by the time a device was asleep or offline during a walk, and
+  deletes waited for hours (eleven seeds). It counts the reads now.
 
 ## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
 

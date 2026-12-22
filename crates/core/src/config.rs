@@ -54,7 +54,8 @@ pub struct Config {
     /// made for that the next one may begin, in seconds, so that a person
     /// who keeps deleting does not have the whole tree walked without a
     /// pause. What goes missing meanwhile is confirmed together. Four
-    /// times what the last one took, where that is longer.
+    /// times what the reads of the last one took, where that is longer,
+    /// an hour at most.
     pub confirm_scan_gap_s: u64,
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).

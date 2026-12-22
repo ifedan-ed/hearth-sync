@@ -365,3 +365,40 @@ fn transfers_go_on_while_a_delete_is_confirmed() {
     assert!(w.remote.id_at(&["gone.txt"]).is_none());
     assert_converged(&w, &e);
 }
+
+/// A computer that sleeps in the middle of the walk that confirms a delete
+/// has walked no longer for it: the next delete waits its minute, not four
+/// times the night.
+#[test]
+fn a_sleep_during_the_walk_does_not_hold_the_next_delete_back() {
+    use crate::env::Clock;
+    let (mut w, mut e) = synced(
+        61_142,
+        VolumeRules::LINUX,
+        &[(&["a.txt"], b"a"), (&["b.txt"], b"b")],
+    );
+    let folders: Vec<String> = (0..40).map(|i| format!("d{i}")).collect();
+    for f in &folders {
+        w.fs.write(&["tree", f.as_str(), "f.txt"], f.as_bytes());
+    }
+    e.notify(Event::OnlyAFullScanConfirms);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.fs.remove(&["a.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let lists = |w: &World| w.fs.calls.iter().filter(|c| **c == "list_dir").count();
+    let from = lists(&w);
+    while lists(&w) - from < 10 {
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    w.clock.advance(8 * 3600 * 1_000_000_000);
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["a.txt"]).is_none());
+    w.fs.remove(&["b.txt"]);
+    e.notify(Event::FolderChanged(LocalPath::root()));
+    let began = w.clock.now_ns();
+    settle(&mut w, &mut e);
+    assert!(w.remote.id_at(&["b.txt"]).is_none());
+    let took = w.clock.now_ns() - began;
+    assert!(took < 600 * 1_000_000_000, "{} s", took / 1_000_000_000);
+}

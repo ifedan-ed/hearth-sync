@@ -1514,6 +1514,18 @@ fn list_one(
         listed.insert(mt::ListedAt::Hearth(at), code);
         return;
     }
+    // Held as missing: the device has nothing of it at its place, so it is
+    // Hearth's item that is listed. One Hearth has deleted too is on no
+    // side the model sees.
+    if p.kind == ProblemKind::Denied && p.reason.starts_with("not deleted on Hearth") {
+        if let Some(at) = remote {
+            listed.insert(mt::ListedAt::Hearth(at), "out_of_reach".into());
+        }
+        return;
+    }
+    if p.kind == ProblemKind::Denied && p.reason.starts_with("deleted on Hearth, not yet") {
+        return;
+    }
     match (local, remote) {
         // One item under two paths: the reason on the side where the
         // obstacle is, the pointer on the other.

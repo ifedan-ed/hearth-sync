@@ -25,7 +25,9 @@ After the second reading of the watcher's branch. Ruled the same day.
 - A folder skipped because the engine has it under a moving name counts as
   not read.
 - Between two scans made to confirm deletes lies the longer of 60 s and
-  four times the last scan, and the journal's operations go on during it.
+  four times the last scan (its reads alone, an hour at most: counted by
+  the clock, a computer that slept during a scan had its deletes wait for
+  days), and the journal's operations go on during it.
 - A held item's listing follows what is in the way now, and an item that
   waits for a held item's name is listed itself.
 

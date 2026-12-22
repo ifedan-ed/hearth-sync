@@ -340,9 +340,12 @@ impl<S: Store> Engine<S> {
                 // it has read every folder when the queue is next empty.
                 self.full_scans_begun += 1;
                 self.full_scan_running = Some(self.full_scans_begun);
-                self.full_scan_began_ns = self.timeline.now(env.clock);
+                self.full_scan_took_ns = 0;
             }
+            let began = self.timeline.now(env.clock);
             self.scan_folder(env, n, recursive)?;
+            let took = self.timeline.now(env.clock).saturating_sub(began);
+            self.full_scan_took_ns = self.full_scan_took_ns.saturating_add(took.max(0));
             return Ok(true);
         }
         if let Some(k) = self.full_scan_running.take() {
@@ -358,9 +361,12 @@ impl<S: Store> Engine<S> {
             self.missing_rest = None;
             if std::mem::take(&mut self.confirming_scan) {
                 // On a tree whose walk takes minutes, a minute between
-                // two would have the device walk most of the time.
-                let took = now.saturating_sub(self.full_scan_began_ns).max(0);
-                let gap = secs(self.cfg.confirm_scan_gap_s).max(took.saturating_mul(4));
+                // two would have the device walk most of the time. Only
+                // the reads count, and never more than an hour comes of
+                // them: a computer asleep in the middle of a walk had its
+                // deletes wait four times as long as it slept.
+                let walked = self.full_scan_took_ns.saturating_mul(4);
+                let gap = secs(self.cfg.confirm_scan_gap_s).max(walked.min(secs(3600)));
                 self.next_confirm_scan_ns = Some(now.saturating_add(gap));
             }
             self.forget_moves_read_by_a_full_scan(k);

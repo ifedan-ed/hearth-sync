@@ -1699,6 +1699,8 @@ pub fn check_mount_roots(trace: &Trace) -> Vec<Violation> {
 ///   part 2 deletes the item on Hearth; seeds 12350, 15233. The item is
 ///   followed through its person's later moves, and one of them to a
 ///   name outside sync ends this too: seed 3630.)
+// One pass over the trace, each of the rules above beside what it reads.
+#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();

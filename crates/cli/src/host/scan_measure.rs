@@ -158,7 +158,8 @@ fn what_a_walk_and_held_deletes_cost_on_a_large_tree() {
         }
     }
     b.engine.notify(Event::WatcherOverflow);
-    figure(&format!("the walk that ends in {gone} files held"), &b.run());
+    let what = format!("the walk that ends in {gone} files held");
+    figure(&what, &b.run());
     assert_eq!(b.hearth.files().len(), there, "nothing deleted");
     let what = format!("500 uploads with {gone} files held");
     upload(&mut b, &root, "after", &what);

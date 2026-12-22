@@ -122,6 +122,13 @@ pub enum Reason<'a> {
     /// `other_name:<path>`: the same item is at `<path>` on the other
     /// side (R10 and every other case of one item under two paths).
     OtherName(&'a str),
+    /// `out_of_reach`: a synced item gone from its place on the device
+    /// that is not taken for deleted, because it is, or may be, where the
+    /// device cannot follow it: at a name that never syncs or below one,
+    /// or in a folder the disk denies (ruled 2026-12-22: "hold it and list
+    /// it ... never delete"). Listed at Hearth's place: the device has
+    /// nothing at its own.
+    OutOfReach,
     /// A code this module does not know.
     Unknown,
 }
@@ -163,6 +170,7 @@ impl<'a> Reason<'a> {
             "recovered" => Reason::Recovered,
             "no_trash" => Reason::NoTrash,
             "swap_interrupted" => Reason::SwapInterrupted,
+            "out_of_reach" => Reason::OutOfReach,
             _ => Reason::Unknown,
         }
     }
@@ -226,6 +234,7 @@ impl<'a> Reason<'a> {
                 | Reason::MountPlaceTaken
                 | Reason::MountRootMissing
                 | Reason::MountRoot
+                | Reason::OutOfReach
         )
     }
 
@@ -1901,6 +1910,12 @@ impl History {
             .any(|((d, file), (n, ..))| d == device && is_within(file, folder) && *n >= 2)
     }
 
+    /// Whether `device`'s disk denies, or denied until lately, anything.
+    fn denies_anything(&self, device: &str) -> bool {
+        self.denied.iter().any(|(d, _)| d == device)
+            || self.denials_ended.keys().any(|(d, _)| d == device)
+    }
+
     /// Whether `device`'s disk denies access at `path` (NFC), or did until
     /// a `deny-end` the device has not yet read past (`denials_ended`).
     fn denies(&self, device: &str, path: &str) -> bool {
@@ -2687,6 +2702,7 @@ fn device_listing_is_true(
         | Reason::Recovered
         | Reason::SwapInterrupted
         | Reason::Transient
+        | Reason::OutOfReach
         | Reason::Unknown => false,
     }
 }
@@ -3279,6 +3295,22 @@ fn hearth_listing_is_true(
         // the volume compares names; and not inside something that is
         // itself outside sync (R21: that is not looked into).
         Reason::EngineName => crate::check::engine_name_top(&facts.server.tree, path, facts.volume),
+        // A synced item of this device's, and there is somewhere it may
+        // stand that the device cannot follow it to.
+        Reason::OutOfReach => {
+            let synced = facts
+                .server
+                .tree
+                .id_at(path)
+                .is_some_and(|id| facts.device.synced.path_of(id).is_some());
+            let unsyncable = all.device.iter().any(|(_, r)| {
+                matches!(
+                    r,
+                    Reason::NameClash | Reason::NameRefused(_) | Reason::ReadOnlyCreate
+                )
+            });
+            synced && (unsyncable || facts.history.denies_anything(facts.device_name))
+        }
         Reason::NameClash => hearth_item_clashes(path, all, facts),
         // A folder Hearth would not have, kept because something in it
         // is kept back.
