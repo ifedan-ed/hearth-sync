@@ -1,0 +1,27 @@
+# Review of 2026-12-22 (A0): the watcher tells the folder an item left and
+# never the one it entered. After the quiet period the item read as deleted
+# by the person: a delete on Hearth and on every device, and a new entry
+# with the next periodic scan. A file and a folder.
+hearth-sync-scenario 2
+seed 0
+device "Lap" ext4 +0
+device "Desk" ntfs +3600
+---
+fault "Lap" scans-confirm
+"Lap" mkdir "from"
+"Lap" mkdir "from/d"
+"Lap" mkdir "to"
+"Lap" create "from/a.txt" c1
+"Lap" create "from/d/b.txt" c2
+"Lap" create "to/keep.txt" c3
+settle
+fault "Lap" watcher-miss-entered
+"Lap" rename "from/a.txt" "to/a.txt"
+settle
+fault "Lap" watcher-miss-entered
+"Lap" rename "from/d" "to/d"
+settle
+expect hearth "to/a.txt" file c1
+expect hearth "to/d/b.txt" file c2
+expect never-sent "Lap" delete-file
+expect never-sent "Lap" delete-folder

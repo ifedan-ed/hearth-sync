@@ -2,6 +2,57 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: known limit, a left share's folder goes into the person's home after a lost database (E107, seed 215019)
+
+A device whose state database was lost knows its folders again only by
+comparing them with Hearth. If a share leaves before the new engine has
+paired its folder (the person had put a file of their own into it, not yet
+sent), nothing tells the engine that the folder was the share's. It takes
+the folder for the person's own.
+
+What the person sees: the share is gone, and a folder of its name with the
+file they had put in it is in their own home, on Hearth and on their other
+devices. Nothing is lost, and nobody sees the file who could not before.
+
+That is not what R6 asks (nothing in a departed share's folder goes up
+anywhere), so it is a limit, not a rule. To be built, on the to-do list:
+where a new database cannot tell where a folder at a former or present
+mount's place came from, the folder is held and listed instead of sent.
+The model keeps reporting the seed until then.
+
+## 2026-12-22: what makes an item gone, before its delete goes to Hearth (branch watch-folder-renamed-above)
+
+A wrong delete reaches every device and takes the entry's id, versions
+and share links; a late one costs a wait. So under a real watcher, whose
+hints can be late or missing without its knowing:
+
+- Only a full scan confirms, one begun after the item went missing and in
+  which every folder could be read. A folder that cannot be read holds
+  every delete on the device, each listed with that folder.
+- The scan's end is not enough: the item is held one more quiet period
+  (10 s). An item moved a second time while the scan walked, out of a
+  folder not yet read into one already read, is in no folder the scan
+  saw; the hint of that move comes within the period (5 s at the latest
+  from a watcher that is not walking) and its read finds the item.
+- Where the index shows the item's file id at another node after the scan,
+  one more scan is made, once. Never more: a hard link shows there for
+  good, and the person's delete of the other name must go.
+- Cost: a delete reaches Hearth 20 s and a scan after it was made, or up
+  to a minute more when deletes follow each other
+  (`Config::confirm_scan_gap_s`).
+
+Not covered, known and accepted: an item moved twice, the second time
+during the deciding scan, from a folder it had not read into one it had,
+where nobody tells of the second folder within those 10 s, because it has
+no watch or because the watcher is walking the tree. That item is deleted
+on Hearth, with its id, versions and share links, and goes up as a new one
+at the next scan; its bytes stay on the device and in Hearth's trash. Only
+two scans that agree would show it, at twice the walks for every group of
+deletes; and an item moved during both would still be missed.
+
+Rejected: "a hint came since the scan began, so scan again": a walk of the
+tree each time, without end on a device where something is always written.
+
 ## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
 
 When a read finds another folder standing where a share's folder was
@@ -714,8 +765,15 @@ followed is named.
   device no longer has). Of the simulator's item 12, 23449 passes and
   23547 fails.
 - 6 (the scan's fallback takes a file pushed out of its name, in a folder
-  read first, for new). Not changed. Related and done: an item found back
-  at the name it left is that item (the entry above).
+  read first, for new). Not changed then; fixed 2026-12-22, because it was
+  more than a transfer: `mv M/x V/x; mv M/y M/x`, with `M` read before
+  `V`, dropped `x`'s picture at once, past the rule that an item is not
+  gone until it is confirmed, and `x` was deleted on Hearth, with its id,
+  versions and share links, on every device. The same when an item of the
+  other kind took the name. The item now keeps its picture under a key no
+  name can have and is held as missing (`Engine::displace`), and what took
+  its name waits for it on Hearth's side. Related and done: an item found
+  back at the name it left is that item (the entry above).
 - 7, the review notes. Gone with their mechanisms: the stale in-memory
   listing after a denied write ends (no listing is kept in memory any
   more, `is_listed` reads the store) and the put-back that restarted the

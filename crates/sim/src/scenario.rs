@@ -459,6 +459,14 @@ pub enum Fault {
     WatcherOverflow,
     /// sim: the watcher misses the next change (found by the next scan).
     WatcherMiss,
+    /// sim: the watcher tells the folder the next moved item left, and
+    /// never the one it entered (that folder is not watched, or its hint
+    /// is lost).
+    WatcherMissEntered,
+    /// sim: the device's host is one with a real watcher: it tells every
+    /// engine, from now on, that only a full scan confirms an item gone
+    /// (`Event::OnlyAFullScanConfirms`), as the client's host does.
+    ScansConfirm,
     /// sim: the host reports that the network changed, and nothing else
     /// did.
     NetworkChange,
@@ -667,6 +675,7 @@ impl Fault {
             Fault::Duplicate(_) => "duplicate",
             Fault::Bitrot(_) => "bitrot",
             Fault::WatcherMiss => "watcher-miss",
+            Fault::WatcherMissEntered => "watcher-miss-entered",
             Fault::Draining(_) => "draining",
             Fault::CorruptUpload(_) => "corrupt-upload",
             Fault::ChangeDuringRead(..) => "change-during-read",
@@ -1245,6 +1254,8 @@ fn parse_op(w: &[&str], sc: &Scenario) -> Result<Op, String> {
                 ["in-use-end", p] => Fault::InUseEnd((*p).to_owned()),
                 ["watcher-overflow"] => Fault::WatcherOverflow,
                 ["watcher-miss"] => Fault::WatcherMiss,
+                ["watcher-miss-entered"] => Fault::WatcherMissEntered,
+                ["scans-confirm"] => Fault::ScansConfirm,
                 ["network-change"] => Fault::NetworkChange,
                 ["restore-under-write"] => Fault::RestoreUnderWrite,
                 ["signed-out"] => Fault::SignedOut,
@@ -1434,6 +1445,8 @@ pub fn op_text(op: &Op) -> String {
                 Fault::InUseEnd(p) => format!("fault {d} in-use-end {}", quote(p)),
                 Fault::WatcherOverflow => format!("fault {d} watcher-overflow"),
                 Fault::WatcherMiss => format!("fault {d} watcher-miss"),
+                Fault::WatcherMissEntered => format!("fault {d} watcher-miss-entered"),
+                Fault::ScansConfirm => format!("fault {d} scans-confirm"),
                 Fault::NetworkChange => format!("fault {d} network-change"),
                 Fault::RestoreUnderWrite => format!("fault {d} restore-under-write"),
                 Fault::SignedOut => format!("fault {d} signed-out"),

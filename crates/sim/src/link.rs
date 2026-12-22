@@ -456,6 +456,14 @@ pub struct Link {
     /// the item says `required`, must not let a later send on the slow
     /// timer or at a restart pass).
     e2ee_held: BTreeMap<(RemoteId, String), bool>,
+    /// Of those, the folders whose refusal the engine was told before its
+    /// state database was lost, and no refusal since (`forget_seen`): the
+    /// new engine knows of none. True where it may send the folder whatever
+    /// it waited for meanwhile: its first send since then, and each after
+    /// one whose answer was lost (ruled 2026-12-22; seeds 215065 and, for
+    /// the first send, 215065 in full and 217075: the reference model
+    /// allows it too).
+    e2ee_unheard: BTreeMap<(RemoteId, String), bool>,
     /// The home mount was listed once already: its first listing holds no
     /// refusals, so it brings no retry.
     home_listed: bool,
@@ -523,6 +531,7 @@ impl Link {
             i3: Vec::new(),
             misannounced: Vec::new(),
             e2ee_held: BTreeMap::new(),
+            e2ee_unheard: BTreeMap::new(),
             home_listed: false,
             e2ee_repeats: Vec::new(),
             pictures: false,
@@ -559,8 +568,14 @@ impl Link {
         let Request::MakeFolder { parent, name } = req else {
             return;
         };
-        if let Some(left) = self.e2ee_held.get_mut(&(parent.clone(), name.clone()))
+        let folder = (parent.clone(), name.clone());
+        let after_a_lost_answer = self
+            .e2ee_unheard
+            .get_mut(&folder)
+            .is_some_and(std::mem::take);
+        if let Some(left) = self.e2ee_held.get_mut(&folder)
             && !std::mem::take(left)
+            && !after_a_lost_answer
         {
             self.e2ee_repeats.push((
                 Some(name.clone()),
@@ -586,12 +601,20 @@ impl Link {
         let triggers = match (req, r) {
             (Request::MakeFolder { parent, name }, Ok(_)) => {
                 self.e2ee_held.remove(&(parent.clone(), name.clone()));
+                self.e2ee_unheard.remove(&(parent.clone(), name.clone()));
+                0
+            }
+            (Request::MakeFolder { parent, name }, Err(RemoteError::Lost(_))) => {
+                if let Some(lost) = self.e2ee_unheard.get_mut(&(parent.clone(), name.clone())) {
+                    *lost = true;
+                }
                 0
             }
             (Request::MakeFolder { parent, name }, Err(e))
                 if e.code() == Some(&ErrorCode::E2eeRequired) =>
             {
                 self.e2ee_held.insert((parent.clone(), name.clone()), false);
+                self.e2ee_unheard.remove(&(parent.clone(), name.clone()));
                 0
             }
             (Request::Changes { mount, .. }, Ok(Answer::Changes(page))) if *mount == home => page
@@ -703,6 +726,7 @@ impl Link {
     pub fn forget_seen(&mut self) {
         self.seen_etags.clear();
         self.seen_hashes.clear();
+        self.e2ee_unheard = self.e2ee_held.keys().map(|k| (k.clone(), true)).collect();
     }
 
     /// Arms a fault at the `k`-th request from now.
@@ -1965,6 +1989,38 @@ mod tests {
         let sent: Vec<Option<BTreeSet<String>>> = log.iter().map(|l| l.epochs.clone()).collect();
         assert_eq!(sent, [Some(BTreeSet::from([present])), None]);
         assert!(hearth.borrow().at_path("b").is_none());
+    }
+
+    /// Seed 215065, and no more than it: refused, the state database lost,
+    /// sent, the answer lost, sent again. Without the loss of the database
+    /// a lost answer allows nothing, and once the new engine has heard the
+    /// refusal a further send is found again.
+    #[test]
+    fn a_refused_folder_whose_refusal_no_engine_heard_may_be_sent_again_once() {
+        for database_lost in [true, false] {
+            let hearth = Rc::new(RefCell::new(Hearth::new(WorldTime::new(), 1, &[])));
+            let root = rid(hearth.borrow().at_path("").expect("the home root"));
+            assert!(hearth.borrow_mut().set_e2ee_required(true));
+            let mut link = Link::new(hearth, 1, "Lap", Rc::new(Cell::new(false)));
+            let send = |link: &mut Link| {
+                assert!(link.make_folder(&root, "Secret", &Epochs::none()).is_err());
+                link.take_e2ee_repeats().len()
+            };
+            assert_eq!(send(&mut link), 0, "the first send");
+            if database_lost {
+                link.forget_seen();
+            }
+            // The new engine lists home, which allows one send, and the
+            // answer to that one is lost.
+            for left in link.e2ee_held.values_mut() {
+                *left = true;
+            }
+            link.arm(NetFault::Lose, 1);
+            assert_eq!(send(&mut link), 0, "allowed by the listing");
+            let again = send(&mut link);
+            assert_eq!(again, usize::from(!database_lost), "{database_lost}");
+            assert_eq!(send(&mut link), 1, "the refusal was heard");
+        }
     }
 
     /// Contract (q), 6.6 rule 10, the judge's sabotage test: a folder

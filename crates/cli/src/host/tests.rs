@@ -923,6 +923,75 @@ fn finding_5_a_new_watcher_is_started_when_one_stops_and_when_the_root_is_back()
     rig.settle();
 }
 
+/// A file moved into a folder the watcher said it cannot watch: only the
+/// folder it left is told. It is moved on Hearth, not deleted there, and
+/// so it is with the next engine too, which starts knowing nothing.
+#[test]
+fn a_move_into_an_unwatched_folder_is_no_delete_on_hearth() {
+    let mut fs = FakeFs::new(VolumeRules::LINUX);
+    fs.write(&["W", "one.txt"], b"one");
+    fs.write(&["W", "two.txt"], b"two");
+    fs.write(&["U", "keep.txt"], b"keep");
+    let mut rig = Rig::with(fs, FakeRemote::new(), |_| {});
+    rig.settle();
+    let unwatched = LocalPath::from_strs(&["U"]);
+    rig.push(News::Watch(WatchEvent::Unwatched(unwatched)));
+    rig.settle();
+    for name in ["one.txt", "two.txt"] {
+        let id = rig.remote().id_at(&["W", name]);
+        assert!(id.is_some(), "{name} is on Hearth");
+        rig.fs().rename(&["W", name], &["U", name]);
+        let left = LocalPath::from_strs(&["W"]);
+        rig.push(News::Watch(WatchEvent::Folder(left)));
+        // Past the quiet period, and well before the next periodic scan.
+        let until = rig.script.mono.get() + Duration::from_secs(120);
+        while rig.script.mono.get() < until {
+            assert!(!rig.turn(), "the loop stopped");
+        }
+        assert_eq!(rig.remote().id_at(&["U", name]), id, "{name}: moved");
+        assert!(rig.host.start_engine(false).is_ok_and(|started| started));
+        rig.settle();
+    }
+}
+
+/// Review 2026-12-22, F2: no watcher at all (the system's limit is used
+/// up when it starts), so nobody tells of any folder. A file moved, in
+/// the middle of a full scan, from a folder not yet read into one read
+/// already is missing from the first and told by nobody in the second:
+/// the quiet rule must not take it for a delete. Every count of steps
+/// into the scan is tried, and both directions.
+#[test]
+fn review_f2_a_move_during_a_scan_with_no_watcher_is_no_delete_on_hearth() {
+    let mut bad = Vec::new();
+    for (from, to) in [("P", "Q"), ("Q", "P")] {
+        for steps in 0..12 {
+            let mut fs = FakeFs::new(VolumeRules::LINUX);
+            fs.write(&["P", "keep.txt"], b"p");
+            fs.write(&["Q", "keep.txt"], b"q");
+            fs.write(&[from, "x.txt"], b"x");
+            let mut rig = Rig::with(fs, FakeRemote::new(), |_| {});
+            rig.settle();
+            let id = rig.remote().id_at(&[from, "x.txt"]);
+            assert!(id.is_some());
+            rig.knobs.watcher_fails.set(true);
+            // The watcher stops, none can be started: a full scan begins.
+            rig.push(News::Watch(WatchEvent::Stopped));
+            for _ in 0..steps {
+                assert!(!rig.turn(), "the loop stopped");
+            }
+            rig.fs().rename(&[from, "x.txt"], &[to, "x.txt"]);
+            let until = rig.script.mono.get() + Duration::from_secs(200);
+            while rig.script.mono.get() < until {
+                assert!(!rig.turn(), "the loop stopped");
+            }
+            if rig.remote().id_at(&[to, "x.txt"]) != id {
+                bad.push((from, steps));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "deleted on Hearth and made anew: {bad:?}");
+}
+
 #[test]
 fn a_watcher_that_cannot_be_started_is_tried_again_every_minute() {
     let dir = tempfile::tempdir().unwrap();

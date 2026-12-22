@@ -1,0 +1,20 @@
+# found: on 34626854 (seed 215286, shrunk), E111:
+# on NFS (no birth times) the person deletes the only item of a share and puts a file there. With the delete still to be confirmed the share's folder was read as one the person had made: listed `mount_root_missing` and `mount_place_taken`, and the share stopped syncing on that device.
+# fixed: a child held as missing is not looked for in the folder (`Engine::folder_known_here`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 215286
+hearth batch
+device "Lap" apfs +19800
+device "Desk" nfs -18000
+mount "Team" trash=no versions=yes perms=5 at-start=yes kind=share
+---
+web mkdir "n1.pdf"
+settle
+"Lap" retype "n1.pdf" c3
+"Lap" rename "n1.pdf" "Team/n2.md"
+"Lap" rename "Team/n2.md" "Team/a>b"
+settle
+"Desk" delete "Team/a>b"
+"Desk" create "Team/n4.txt" c4

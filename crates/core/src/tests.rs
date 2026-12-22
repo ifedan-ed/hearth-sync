@@ -104,6 +104,7 @@ mod rv8_replay;
 mod rv9;
 mod unconverged;
 mod unread_adoption;
+mod unwatched_folders;
 mod volume_probe;
 
 use std::collections::{BTreeMap, BTreeSet};

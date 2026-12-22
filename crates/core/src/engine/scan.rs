@@ -35,7 +35,27 @@
 //! the read's answer stands and the two rules above decide as ever.
 //!
 //! When the index shows such a node (a pairing that the reads missed),
-//! the quiet rule does not decide: a full scan is queued and decides.
+//! the quiet rule does not decide: a full scan is queued and decides. The
+//! same for every missing item under a host with a real watcher
+//! (`Event::OnlyAFullScanConfirms`): the folder the item entered may not
+//! be watched, or its hint may be late. Confirmed by the clock, such a
+//! move was a delete on Hearth and a new entry hours later. Such scans
+//! keep `Config::confirm_scan_gap_s` between them. Nor does the scan's end
+//! confirm at once there: an item moved again while the scan walked, from
+//! a folder it had yet to read into one it had read, is in no folder it
+//! saw. The item is held one more quiet period, in which the hints of that
+//! second move come and are read (`Missing::scanned_ns`); and where the
+//! index shows its file id at another node, one more scan is made, once
+//! (`Missing::asked_again`; once, because a second name of the same file,
+//! a hard link, shows there for good).
+//!
+//! Neither rule confirms anything while a folder could not be read
+//! (`Engine::unread`): the item may stand in that very folder, and a scan
+//! that could not list it has not read every folder. The unread folders
+//! are read once more on the item's account, and while one still cannot
+//! be, the item is held, listed with the folder that is in the way
+//! (`hold_missing`). A delete that waits for a folder's rights is worth
+//! less than one that is wrong.
 //! Whichever way an item stops being missing (found, moved, confirmed
 //! gone), it is marked dirty, which wakes what the planner left waiting
 //! for it, the item itself included (E38).
@@ -44,6 +64,15 @@
 //! (and is marked dirty, which wakes what waited for it), so a folder
 //! deleted and made again before the settle keeps its node and what was
 //! read inside it.
+//!
+//! An item whose name another took is missing like any other: `x` moved
+//! away and `y` renamed to its name, or `x` replaced by an item of the
+//! other kind. The read that finds the name taken may come before the
+//! folder `x` entered is read, so `x` keeps its picture, under a key no
+//! name can have (`displaced_key`), and is held as missing (`displace`).
+//! What took its name waits on Hearth's side for `x` to be found or
+//! confirmed gone (`Planner::check_remote_target`): until then nobody
+//! knows whether the name is freed there by a move or by a delete.
 //!
 //! What a hint's sender may rely on: the folder it names is read, also
 //! when the tree does not yet know that path (the folder was just made,
@@ -129,6 +158,25 @@ use crate::view;
 /// succeeds, across a start.
 const UNREADABLE_FOLDER: &str = "this folder cannot be read";
 
+/// How the listing of an item begins that is gone from its folder and not
+/// confirmed gone because a folder cannot be read (`hold_missing`). Known
+/// again by it when the hold ends, and at a start, whose own scan decides
+/// afresh.
+pub(super) const HELD_MISSING: &str = "gone from its folder, but not deleted on Hearth";
+
+/// The key of an item whose name another item took while it is missing
+/// (`Engine::displace`): no name has it (a name never holds NUL), and it
+/// differs from the key rows are parked under while a folder's keys are
+/// exchanged, which a start's rebuild gives their names back.
+fn displaced_key(n: NodeId) -> crate::names::NameKey {
+    crate::names::NameKey(format!("\u{0}gone{}", n.0))
+}
+
+/// Whether a key is one of `displaced_key`.
+pub(super) fn is_displaced_key(key: &crate::names::NameKey) -> bool {
+    key.0.starts_with("\u{0}gone")
+}
+
 /// An item a read found gone from its folder, not yet confirmed gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Missing {
@@ -144,6 +192,16 @@ pub(super) struct Missing {
     /// cannot be made, or does not find the item, is never asked for
     /// again at every settle.
     pub(super) entered_read: bool,
+    /// Whether the folders that could not be read have been queued for
+    /// another read on this item's account (`hold_missing`): once per
+    /// note, then their own timers and hints go on.
+    pub(super) unread_tried: bool,
+    /// When the first full scan that began after it went missing, and read
+    /// every folder, ended without finding it.
+    pub(super) scanned_ns: Option<i64>,
+    /// Whether another scan has been asked for because the index showed
+    /// its file id at another node after the first (`settle_missing`).
+    pub(super) asked_again: bool,
 }
 
 /// What `held_at_its_moves_target` says of an item read missing.
@@ -244,7 +302,19 @@ impl<S: Store> Engine<S> {
             return Ok(true);
         }
         if let Some(k) = self.full_scan_running.take() {
-            self.full_scans_done = k;
+            // A scan that left a folder unread has not read every folder:
+            // it confirms nothing gone.
+            let now = self.timeline.now(env.clock);
+            if !self.some_folder_is_unread()? {
+                self.full_scans_done = k;
+                for m in self.missing.values_mut().filter(|m| m.scans_begun < k) {
+                    m.scanned_ns.get_or_insert(now);
+                }
+            }
+            if std::mem::take(&mut self.confirming_scan) {
+                let gap = secs(self.cfg.confirm_scan_gap_s);
+                self.next_confirm_scan_ns = Some(now.saturating_add(gap));
+            }
             self.forget_moves_read_by_a_full_scan(k);
         }
         if let Some(&n) = self.hash_queue.iter().next() {
@@ -261,13 +331,109 @@ impl<S: Store> Engine<S> {
         self.settle_missing(env)
     }
 
-    /// When the first missing item's quiet period ends, for the host's
-    /// timer (`Idle { wake_at }`).
-    pub(super) fn next_missing_confirm_ns(&self) -> Option<i64> {
+    /// When the next missing item can be settled, for the host's timer
+    /// (`Idle { wake_at }`): its quiet period ends, and, where only a scan
+    /// confirms, the next one may begin, or the quiet period after the one
+    /// that missed it ends. Of the times still ahead: one
+    /// that passed belongs to an item held (`hold_missing`), and must not
+    /// hide the time of one that is not.
+    pub(super) fn next_missing_confirm_ns(&self, now: i64) -> Option<i64> {
+        let scan = self
+            .next_confirm_scan_ns
+            .filter(|_| self.only_scans_confirm)
+            .unwrap_or(i64::MIN);
+        let quiet = secs(self.cfg.missing_confirm_s);
         self.missing
             .values()
-            .map(|m| m.since_ns.saturating_add(secs(self.cfg.missing_confirm_s)))
+            .map(|m| match m.scanned_ns {
+                Some(ended) if self.only_scans_confirm => ended.saturating_add(quiet),
+                _ => m.since_ns.saturating_add(quiet).max(scan),
+            })
+            .filter(|t| *t > now)
             .min()
+    }
+
+    /// Whether a folder pictured on the disk could not be read and still
+    /// waits to be. A note of one whose picture has gone since says nothing
+    /// any more, and ends here: nothing would read it again.
+    fn some_folder_is_unread(&mut self) -> EngineResult<bool> {
+        let mut over = Vec::new();
+        for &dir in self.unread.keys() {
+            if self.store.node(dir)?.is_none_or(|r| r.local.is_none()) {
+                over.push(dir);
+            }
+        }
+        for dir in over {
+            self.unread.remove(&dir);
+        }
+        Ok(!self.unread.is_empty())
+    }
+
+    /// Whether every missing item is held for a folder that cannot be read
+    /// and listed so: nothing about them changes until a read of that
+    /// folder, so the engine rests as if none were missing.
+    pub(super) fn missing_is_held(&self) -> EngineResult<bool> {
+        if self.missing.is_empty() || self.unread.is_empty() {
+            return Ok(false);
+        }
+        for n in self.missing.keys() {
+            if !self.is_listed(*n)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The items due to be settled, while a folder cannot be read: none is
+    /// confirmed gone. The unread folders are read once more first (the
+    /// refusal may have passed: too many open files, an error of the
+    /// disk); then each item is listed with the folder in the way, unless
+    /// it is listed for a reason of its own. True when something was
+    /// queued or listed.
+    fn hold_missing(&mut self, due: &[NodeId], now: i64) -> EngineResult<bool> {
+        let mut again = false;
+        for n in due {
+            if let Some(m) = self.missing.get_mut(n) {
+                again |= !std::mem::replace(&mut m.unread_tried, true);
+            }
+        }
+        if again {
+            for (&dir, &recursive) in &self.unread {
+                self.scan_queue
+                    .entry(dir)
+                    .and_modify(|r| *r |= recursive)
+                    .or_insert(recursive);
+            }
+            return Ok(true);
+        }
+        let Some(&dir) = self.unread.keys().next() else {
+            return Ok(false);
+        };
+        let at = view::local_path(&self.store, dir)?.map_or_default(|p| p.display());
+        let why = format!("{HELD_MISSING}: it may be in {at:?}, which cannot be read");
+        let mut batch = Vec::new();
+        for n in due {
+            if !self.is_listed(*n)? {
+                let subject = Subject::Node(*n);
+                batch.push(self.problem_write(subject, ProblemKind::Denied, why.clone(), now)?);
+            }
+        }
+        let listed = !batch.is_empty();
+        self.commit(batch)?;
+        Ok(listed)
+    }
+
+    /// Ends the listing of an item held as missing (`hold_missing`), if
+    /// that is what it is listed for.
+    pub(super) fn end_hold(&self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if self
+            .store
+            .problem(&Subject::Node(n))?
+            .is_some_and(|p| p.reason.starts_with(HELD_MISSING))
+        {
+            batch.push(Write::DelProblem(Subject::Node(n)));
+        }
+        Ok(())
     }
 
     /// Whether `dir` is, or is below, a folder at the top of home that is
@@ -308,7 +474,54 @@ impl<S: Store> Engine<S> {
             since_ns: now,
             scans_begun,
             entered_read: false,
+            unread_tried: false,
+            scanned_ns: None,
+            asked_again: false,
         });
+    }
+
+    /// The item `x` (no mount's root) has lost its name here to another
+    /// item: it lets go of the name and is held as missing, its picture
+    /// and what is below it kept. Whatever it was listed for ends: its
+    /// path is the other item's now, and a listing there would be read as
+    /// that one's (the simulator's seed 185: a folder listed for the
+    /// encryption policy, replaced by a file). Found again, it is decided
+    /// afresh. Dropped at once, an item moved to a
+    /// folder read later was deleted on Hearth and sent up as a new one
+    /// (docs/decisions.md, 2026-12-06, item 6).
+    fn displace(&mut self, x: NodeId, now: i64, batch: &mut Vec<Write>) -> EngineResult<()> {
+        if let Some(mut l) = self.store.node(x)?.and_then(|r| r.local) {
+            l.key = displaced_key(x);
+            batch.push(Write::PutLocal(l));
+            batch.push(Write::MarkDirty(x));
+            if self.is_listed(x)? {
+                batch.push(Write::DelProblem(Subject::Node(x)));
+            }
+            self.plan_listed.remove(&x);
+            self.hash_queue.remove(&x);
+            self.note_missing(x, now);
+        }
+        Ok(())
+    }
+
+    /// Whether `n`, or a folder above it, is held as missing: its path is
+    /// then where it was, and what stands there now is not it.
+    fn is_below_a_missing_item(&self, n: NodeId) -> EngineResult<bool> {
+        if self.missing.is_empty() {
+            return Ok(false);
+        }
+        let mut cur = Some(n);
+        while let Some(c) = cur {
+            if self.missing.contains_key(&c) {
+                return Ok(true);
+            }
+            cur = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+        }
+        Ok(false)
     }
 
     /// Whether a node is some mount's root.
@@ -453,7 +666,13 @@ impl<S: Store> Engine<S> {
         // Read gone and not found since: the scans' note, which a start
         // takes back from the mount's listing (`start_recover`).
         let seen_missing = self.absent_roots.contains(&l.node);
-        let known = self.known_children(l.node)?;
+        // A child held as missing was found gone from this folder by a read
+        // that took it for the known one: it is no child to look for. Left
+        // in, the only file of a share deleted, and another put there
+        // before the delete was confirmed, made the share's folder read as
+        // one the person had made (the simulator's seed 215286).
+        let mut known = self.known_children(l.node)?;
+        known.retain(|k| !self.missing.contains_key(&k.node));
         if known.is_empty() {
             return Ok(!seen_missing);
         }
@@ -507,7 +726,9 @@ impl<S: Store> Engine<S> {
             .store
             .synced_children(dir)?
             .into_iter()
-            .filter(|n| !here.contains(n))
+            // One whose name another took, held as missing, has left too
+            // (looked at below).
+            .filter(|n| !here.contains(n) || self.missing.contains_key(n))
             .collect();
         if gone.is_empty() {
             return Ok(left);
@@ -519,9 +740,17 @@ impl<S: Store> Engine<S> {
             let Some(rec) = self.store.node(n)? else {
                 continue;
             };
-            let (Some(base), Some(r), None) = (&rec.synced, &rec.remote, &rec.local) else {
+            let (Some(base), Some(r)) = (&rec.synced, &rec.remote) else {
                 continue;
             };
+            // Pictured here under its name, or somewhere else: not gone.
+            if rec
+                .local
+                .as_ref()
+                .is_some_and(|l| l.parent != Some(dir) || !is_displaced_key(&l.key))
+            {
+                continue;
+            }
             // Hearth holds the entry where the base has it: the item is
             // unchanged there, and only left the disk. One Hearth moved or
             // renamed meanwhile is another case, decided as before.
@@ -643,6 +872,13 @@ impl<S: Store> Engine<S> {
             if let (Some(l), Ok(Some(m))) = (&dir_rec.local, here)
                 && (m.kind != EntryKind::Folder || !self.folder_known_here(env, l, &p, &m)?)
             {
+                // One the disk had refused the read of is not waited for
+                // here any more: it is not here. Its note kept, the folder
+                // above and this one queued each other without end where
+                // it is held as missing (`displace`; E101's loop), and no
+                // delete on the device was ever confirmed. Found again, it
+                // is read through.
+                self.unread.remove(&dir);
                 if let Some(up) = l.parent {
                     self.scan_queue.entry(up).or_insert(false);
                 }
@@ -1053,9 +1289,9 @@ impl<S: Store> Engine<S> {
             self.leave_missing(*n, &mut batch)?;
         }
         // A name here now held by an item that moved in: the node that held
-        // it is gone from this place, and lets go of the name in this batch
-        // (if it moved somewhere not yet read, it is found there as new:
-        // the plan's fallback, which costs a transfer, never data).
+        // it is gone from this place, and lets go of the name in this
+        // batch. It may have moved somewhere not yet read, so it is held
+        // as missing (`displace`).
         let mut freed = BTreeSet::new();
         for (i, (_, key, _)) in cands.iter().enumerate() {
             let Some(x) = by_key.get(key).copied() else {
@@ -1089,10 +1325,7 @@ impl<S: Store> Engine<S> {
                 }
                 continue;
             }
-            if self.remove_local_subtree(x, &mut batch, &mut freed)? {
-                seen.insert(x);
-                self.leave_missing(x, &mut batch)?;
-            }
+            self.displace(x, now, &mut batch)?;
         }
         // Rows: nodes that move or are new take their names after every
         // node that leaves a name here has let go of it.
@@ -1111,10 +1344,14 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             if l.kind != kind {
-                // The name changed kind (3.5, retype): the old node's local
-                // picture goes now, and the new item is a new node.
-                let mut removed = BTreeSet::new();
-                if self.remove_local_subtree(n, &mut batch, &mut removed)? {
+                // The name changed kind (3.5, retype): the new item is a new
+                // node, and the old one is gone from here, held as missing
+                // like one whose name an item of its own kind took: the
+                // person may have moved it away before they made the other.
+                if self.is_mount_root(n)? {
+                    self.note_root_absent(n, &mut batch)?;
+                } else {
+                    self.displace(n, now, &mut batch)?;
                     later.push((e, key, kind));
                 }
                 continue;
@@ -1742,11 +1979,26 @@ impl<S: Store> Engine<S> {
         let due: Vec<(NodeId, bool)> = self
             .missing
             .iter()
-            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun))
-            .filter(|&(n, scanned)| {
-                scanned || now >= self.missing[&n].since_ns.saturating_add(quiet)
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
+            .filter(|(_, scanned, m)| {
+                // One quiet period from the scan's end, where hints can be
+                // late, else from the moment it went missing or not at all.
+                let from = match m.scanned_ns {
+                    Some(ended) if self.only_scans_confirm => ended,
+                    _ if *scanned => return true,
+                    _ => m.since_ns,
+                };
+                now >= from.saturating_add(quiet)
             })
+            .map(|(n, scanned, _)| (n, scanned))
             .collect();
+        if due.is_empty() {
+            return Ok(false);
+        }
+        if self.some_folder_is_unread()? {
+            let due: Vec<NodeId> = due.into_iter().map(|(n, _)| n).collect();
+            return self.hold_missing(&due, now);
+        }
         for (n, scanned) in due {
             match self.held_at_its_moves_target(env, n)? {
                 HeldAtTarget::ReadNow(folder) => {
@@ -1757,8 +2009,12 @@ impl<S: Store> Engine<S> {
                 HeldAtTarget::No => {}
             }
             if scanned {
-                gone.push(n);
-            } else if self.held_elsewhere(n)? {
+                if self.only_scans_confirm && self.asks_for_another_scan(n)? {
+                    undecided = true;
+                } else {
+                    gone.push(n);
+                }
+            } else if self.only_scans_confirm || self.held_elsewhere(n)? {
                 undecided = true;
             } else {
                 gone.push(n);
@@ -1768,11 +2024,21 @@ impl<S: Store> Engine<S> {
         for folder in entered {
             self.scan_queue.entry(folder).or_insert(false);
         }
+        if undecided
+            && self.only_scans_confirm
+            && self.next_confirm_scan_ns.is_some_and(|t| now < t)
+        {
+            // The last such scan has only just ended: the items wait
+            // (`next_missing_confirm_ns` wakes for them), with whatever
+            // else goes missing meanwhile.
+            undecided = false;
+        }
         if undecided {
             // Settling runs only with the queue empty, so no full scan is
             // under way: this one begins after every such item went
             // missing, and decides it when it ends.
             self.queue_full_scan();
+            self.confirming_scan = true;
         }
         if gone.is_empty() {
             return Ok(undecided || reads);
@@ -1797,6 +2063,23 @@ impl<S: Store> Engine<S> {
         Ok(true)
     }
 
+    /// Whether an item a full scan did not find is to have one more: the
+    /// index shows its file id at another node. A read that took the item
+    /// for a new one while it went back and forth leaves such a node, and
+    /// the next scan, finding that node's place empty too, pairs the item
+    /// where it stands. Once for each time it goes missing.
+    fn asks_for_another_scan(&mut self, n: NodeId) -> EngineResult<bool> {
+        if self.missing.get(&n).is_none_or(|m| m.asked_again) || !self.held_elsewhere(n)? {
+            return Ok(false);
+        }
+        if let Some(m) = self.missing.get_mut(&n) {
+            m.asked_again = true;
+            m.scanned_ns = None;
+            m.scans_begun = self.full_scans_begun;
+        }
+        Ok(true)
+    }
+
     /// An item stops being missing, not yet confirmed: whatever the
     /// planner left waiting for it meanwhile, the item itself included
     /// (`Planner::unconfirmed_on_the_way`), is planned again by its dirty
@@ -1807,6 +2090,7 @@ impl<S: Store> Engine<S> {
     fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
         if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
             batch.push(Write::MarkDirty(n));
+            self.end_hold(n, batch)?;
         }
         Ok(())
     }
@@ -2001,10 +2285,19 @@ impl<S: Store> Engine<S> {
     /// after the read (3.3), else it is tried again, and listed as still
     /// being written after a few tries.
     fn hash_file(&mut self, env: &mut Env<'_>, n: NodeId) -> EngineResult<()> {
+        // With no file of it on the disk there is nothing to read, and the
+        // refusal of its read, if one was noted, is over.
         let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+            self.refused_reads.remove(&n);
             return Ok(());
         };
         if l.kind != Kind::File {
+            self.refused_reads.remove(&n);
+            return Ok(());
+        }
+        // What stands at its path may be another item, whose bytes are not
+        // this one's. Found again, it is read then.
+        if self.is_below_a_missing_item(n)? {
             return Ok(());
         }
         let Some(path) = view::local_path(&self.store, n)? else {
@@ -2246,20 +2539,51 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             if p.kind != ProblemKind::Denied
-                || self.refused_reads.contains(&n)
                 || self.unread.contains_key(&n)
+                || self.missing.contains_key(&n)
             {
                 continue;
             }
-            let Some(place) = self.denied_place(&mounts, n)? else {
+            // Left to its read only while there is a file to read.
+            if self.refused_reads.contains(&n)
+                && self.store.node(n)?.is_some_and(|r| r.local.is_some())
+            {
+                continue;
+            }
+            let open = if let Some(place) = self.denied_place(&mounts, n)? {
+                place_open(self.outside(env)?, &place)
+            } else if let Some(place) = self.denied_new_folder(n)? {
+                place_seen(self.outside(env)?, &place)
+            } else {
                 continue;
             };
-            if place_open(self.outside(env)?, &place) {
+            if open {
                 batch.push(Write::DelProblem(Subject::Node(n)));
                 batch.push(Write::MarkDirty(n));
             }
         }
         self.commit(batch)
+    }
+
+    /// The place of a new folder of the person's that is listed `denied`:
+    /// not on Hearth and with no base, its making there was given up
+    /// because the disk refused the look at it. (A new file's refused read
+    /// has a note of its own, `refused_reads`.) No other timer comes for
+    /// it, and it can hold up the folder it is in: Hearth had put a file
+    /// in that folder's place, the folder stayed for the listed one in it,
+    /// and the listed one waited for the folder, both listed for good after
+    /// the denial had ended (the simulator's seed 217048).
+    fn denied_new_folder(&self, n: NodeId) -> EngineResult<Option<(LocalPath, LocalPath)>> {
+        let new = self.store.node(n)?.is_some_and(|r| {
+            r.remote.is_none()
+                && r.synced.is_none()
+                && r.local.is_some_and(|l| l.kind == Kind::Folder)
+        });
+        if !new {
+            return Ok(None);
+        }
+        let path = view::local_path(&self.store, n)?;
+        Ok(path.and_then(|p| p.parent().map(|folder| (folder, p))))
     }
 
     /// Where the write waiting for `n` acts on the disk: the folder and the
@@ -2526,6 +2850,12 @@ pub(super) fn read_hash(
         h.update(&bytes);
     }
     Ok(h.finish())
+}
+
+/// Whether the disk lets the engine see the item at a place again: all
+/// that sending it to Hearth needs (`denied_new_folder`).
+fn place_seen(env: &mut Env<'_>, (folder, path): &(LocalPath, LocalPath)) -> bool {
+    env.fs.list_dir(folder).is_ok() && matches!(env.fs.stat(path), Ok(Some(_)))
 }
 
 /// E39's and E47's look at a refused write's place, on the disk alone: the

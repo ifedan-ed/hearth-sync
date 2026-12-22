@@ -1,0 +1,17 @@
+# found: on e3264aa (seed 215285, the model's scenarios, shrunk), the simulator's own fault:
+# Lap's database is lost, and the person deletes the share's folder before the new engine has paired it. It is made again, as after any loss (R13); the world's judge held the removal to be known.
+# fixed: after a loss, until the next settled point, the judge takes either answer. (The full seed fails for another reason, E108.)
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 215285
+device "Lap" apfs +19800
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=team
+---
+web create "Team/f5.txt" c2
+web delete "d10/level-701/level-759/level-568/level-526/level-159/level-314"
+web rename "d10/level-701/level-759" "d11"
+"Lap" rename "d10/level-701/level-759" "d12"
+fault "Lap" db-deleted
+admin share-leave "Team"
+"Lap" delete "Team"

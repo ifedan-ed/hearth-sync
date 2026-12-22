@@ -12547,6 +12547,50 @@ settle
 settle
 "#;
 
+/// Seed 215065, and no more than it (ruled 2026-12-22): a folder refused
+/// `e2ee_required`, the device's database lost, its create sent and the
+/// answer lost, and sent again: the device had heard of no refusal. The
+/// same without the loss of the database is reported, and so is a send
+/// after the new engine heard the refusal.
+#[test]
+fn seed_215065_a_refusal_no_engine_heard_allows_the_send_again() {
+    let t = run(
+        &Scenario::parse(E2EE_DEEP).expect("the scenario"),
+        Mutant::None,
+    );
+    let refusal = *e2ee_refusals(&t).first().expect("the refusal");
+    let mut lost = t.steps[refusal].clone();
+    if let Event::Engine {
+        action: hearth_sync_model::trace::EngineAction::Request(r),
+        ..
+    } = &mut lost.event
+    {
+        r.outcome = hearth_sync_model::trace::Outcome::Failed;
+    }
+    let mut gone = t.steps[refusal].clone();
+    gone.event = Event::Fault {
+        device: "Lap".into(),
+        fault: hearth_sync_model::scenario::FaultOp::DbDeleted,
+    };
+    let refused = t.steps[refusal].clone();
+    let after = |more: &[&hearth_sync_model::trace::Step]| {
+        let mut wrong = t.clone();
+        let more = more.iter().map(|s| (*s).clone());
+        let at = refusal + 1;
+        drop(wrong.steps.splice(at..at, more));
+        count_reported(
+            &wrong,
+            Guarantee::I7,
+            "retried only once on each policy item",
+        )
+    };
+    assert_eq!(after(&[&gone, &lost, &refused]), 0, "never heard");
+    assert_eq!(after(&[&gone, &lost, &lost, &refused]), 0, "lost twice");
+    assert_eq!(after(&[&gone, &lost, &refused, &refused]), 1, "heard");
+    assert_eq!(after(&[&gone, &refused, &lost]), 1, "heard, then lost");
+    assert_eq!(after(&[&lost]), 1, "no database lost");
+}
+
 /// The fourth review's finding 3, probes E and E2 (contract (q), 6.6 rule
 /// 10: "Nothing else retries these items"): an act of the person inside
 /// the refused folder leaves the same folder, refused, and allows no

@@ -961,6 +961,10 @@ impl<S: Store> Host<S> {
         // A new engine starts as every engine does: it checks the root,
         // recovers its journal and scans everything.
         self.news_since_step = true;
+        // Whatever the watcher says or does not say, and whether one runs
+        // at all: it can be late, or miss a folder unknown to itself, so
+        // no delete goes to Hearth on its silence.
+        self.notify(Event::OnlyAFullScanConfirms);
         Ok(true)
     }
 

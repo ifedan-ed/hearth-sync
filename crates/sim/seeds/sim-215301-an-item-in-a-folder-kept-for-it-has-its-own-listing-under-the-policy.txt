@@ -1,0 +1,13 @@
+# found: on e3264aa (seed 215301, the model's scenarios, shrunk), the simulator's own fault:
+# with the encryption policy on, Hearth deletes `d2`, which stays on Lap for an item whose name Hearth refuses. The item's own listing is due (R44); the world's judge took `d2` for a folder the policy refuses, listed once.
+# fixed: the judge leaves out a folder listed `holds_listed`.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 215301
+device "Lap" ext4 +19800
+---
+web mkdir "d2"
+admin e2ee-required on
+"Lap" mkdir "d2/.htaccess"
+web delete "d2"

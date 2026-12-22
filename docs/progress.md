@@ -2,6 +2,209 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
+
+The second reader's verdict on d9ad5a9b: merge, with two things put right
+first. Not yet compiled or run when this was written.
+
+- The world's judge kept for the rest of a run that a share's folder "may
+  be known as removed" after a lost database, so a listing given wrongly
+  later passed as true. The next settled point now tells which it is
+  (`Witness::maybe_removed_is_known`; its test
+  `a_listing_given_after_the_settled_point_is_judged_afresh`).
+- 215065 and 217075 were called fixed and still failed in full: the judge's
+  part is here now (the first send by an engine that lost its database).
+- The seed ranges on the branch's GitHub copy were printed and could not
+  fail the job. They are held to lists now (docs/sim-findings.md).
+
+## 2026-12-22: the second reading's findings (branch watch-folder-renamed-above)
+
+A second reader read the entry below. Every finding held; F1 to F7 are
+done, with the reader's scenes and more. Not yet compiled or run when this
+was written: the runs are the coordinator's to start.
+
+- F1, F2, F4 (engine and host). No delete goes to Hearth on the watcher's
+  silence, nor on a scan that could not read everything.
+  `Event::PartlyUnwatched` became `Event::OnlyAFullScanConfirms`, told by
+  the client's host to every engine from its start, watcher or no watcher:
+  a missing item is confirmed gone only by a full scan begun after it went
+  missing. Such scans keep `Config::confirm_scan_gap_s` (60 s) from the end
+  of one to the start of the next. While any folder cannot be read, nothing
+  is confirmed gone by either rule: the item is held and listed `denied`,
+  naming the folder. The change-time comparison proposed below is not
+  built (ruled 2026-12-22).
+- F5 (engine, its own commit): an item whose name another took is held as
+  missing, not deleted (docs/decisions.md, 2026-12-06, item 6).
+- F3, F6, F7 (watcher): the note of a new folder brought by an exchange is
+  kept; "not a folder" or "a link" met on a stale path inside a walk is
+  looked at again (the entry below said this of every stale path; inside a
+  walk it was not so); a folder moved out no longer lifts the 500 ms limit
+  of one read. F7 has no test, accepted so (ruled 2026-12-22): it needs
+  events faster than they are read for half a second, which no test can
+  promise.
+- Simulator: `fault watcher-miss-entered`, `fault scans-confirm`, a named
+  scene, and the workflow sim-trace.yml.
+
+What to expect of the simulator: the hold for an unread folder and F5
+change what every engine does, with or without the event, so runs with a
+denied folder or a name taken again may end otherwise. Each difference is
+to be classed. The reference model's rule for an item gone while a folder
+cannot be read is its author's to write; it is not touched here. The
+generated sets run with `scans-confirm` from the commit after those of the
+findings (ruled 2026-12-22: the tests run the way the client runs); what
+that changes is to be classed from its first run.
+
+Known limit: an item moved twice during the very scan that decides it,
+each time into a folder the scan has already read, is not found by it,
+and was then deleted on Hearth. Closed as far as the watcher tells of the
+second move within 10 s (docs/decisions.md, 2026-12-22, which names what is
+left open): the item is held one more quiet period after the deciding scan.
+
+First run (GitHub 50992885801): the scenes fail on the code before, the
+watcher's (F3), four of the engine's (F1, F5) and the host's (F2). Against
+that code the simulator differs in two seeds of the 1,000 compared (0 to
+199 against their list, 20400 to 20799 and 216000 to 216399 before and
+after): 20498 (two copies of one losing version, I9) passes now, by F5;
+185 failed, a fault of F5's first form, fixed: an item whose name another
+took kept its listing, which stood at the other's path. Looking for its
+neighbours by reading found a worse one, fixed with it: such a folder,
+unreadable, and the folder above queued each other without end. The
+reference model did not disagree about an item held for an unread folder
+in any of them, so nothing was changed in it.
+
+Second run (GitHub 51002245926): the simulator green, the named scenes and
+the archive as listed with and without `scans-confirm`; of 1,400 seeds
+three end otherwise with it (20701 and 217075 pass, 217048 fails, to be
+traced).
+
+Third run (GitHub 51014291038, commit 2f1c10b4): every unit test passes on
+Linux, Windows and macOS, the real-disk ones on Linux too; Linux red for the
+formatting of two lines only. The double move is deleted on the code before
+its rule and not with it. The simulator green.
+
+Fourth and fifth runs (GitHub 51045609618 and 51061725861; the last on
+a535c504): seed 217048 fails on the commit it was found on and passes there
+with E110's fix alone; the first cause taken for it did not change it. The
+simulator green, the named scenes and the archive as listed, seeds 0 to 199
+all passing. Linux: every test passes, red for the formatting of two places
+in the judge, changed since and nothing else. E111, met by this branch's
+longer hold, is fixed. What is older than the branch went to
+sync-engine-followups: E108, E109, E112 (seed 218215, the same on the code
+before the second reading), the rulings on the model, and the rest of the
+seeds.
+
+The unclassed seeds are read from their logs now; docs/sim-findings.md,
+"The seeds of the watcher's review", has each.
+
+## 2026-12-22: the watcher's other gaps (branch watch-folder-renamed-above)
+
+An independent reading of the fix below found that a folder could still
+be left without a watch, or watched under another folder's row, and what
+that costs: a move into such a folder is a delete on Hearth (the entry
+below, corrected). All in crates/fs/src/linux/watch.rs.
+
+The cause under all of them: the watcher looked at the disk in the middle
+of a read of the queue, with paths computed from rows older than the
+disk. Now events only change the rows and note the places they name; the
+places are looked at when the queue has been read, and a folder is taken
+for the one at a place only if the folder above it (`..`) is the one the
+row names. What that closes, each with its test (linux/tests.rs through
+the public watcher, the others in watch.rs on its state):
+
+- a place is looked at before it is given up for its age;
+- "not a folder" and "a link" on the way are looked at again like
+  "nothing there" (a file or a link at the old name above; for a folder
+  met inside a walk only since the entry above);
+- a refusal met on a stale path is not told as `Unwatched`;
+- a place ends with its folder's removal or departure, is looked at again
+  at most once in `Timing::quiet`, and 10,000 are kept at most (more: one
+  walk of the tree);
+- another tree at the old name (`live` to `old`, `staging` to `live`),
+  and folders made in turn under one working name;
+- a folder that takes the name of one moved out of the root in the same
+  read keeps its watches; two folders exchanged are each at the other's
+  place;
+- every folder watched after the start is hinted, at any depth;
+- a row that twice does not agree with the disk ends in what lost events
+  end in: everything watched afresh, `Overflow`;
+- every six hours, as often as the engine scans everything, the tree is
+  walked and the watches put right (`Timing::recheck`); before, a folder
+  missed stayed without a watch until the client started again.
+
+The engine's part: `Event::PartlyUnwatched` (new; a change of the core's
+public type, for whoever owns a host). The host sends it when the watcher
+says `Limit` or `Unwatched`, and to every engine it starts while that
+holds. From then on the quiet rule confirms nothing gone: a full scan
+decides (`Engine::settle_missing`), so a file moved into a folder that
+cannot be watched is found there and moved on Hearth. Only such devices
+pay for it, with a full scan for each group of deletes. The simulator
+never sends the event: its runs are unchanged.
+
+Proof (GitHub, run 50962775494, with branch windows-lint-identity): Linux
+green; the seven tests that also build on the code before (six of the
+watcher, one of the host) fail there. The simulator with its model: seeds
+20400 to 20799 and 215000 to 215399 end the same before and after, with
+the same failures. Eight of those are in no list and are not classed: 20427
+(a folder deleted on Hearth that nobody took away, I8), 20498, 20701,
+215019, 215065, 215073, 215285, 215301. Windows: the lints pass; one test
+failed, of a crate not changed here
+(`r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token`: it takes
+the order in which two overlapping requests arrive for granted). macOS:
+the lints pass, the tests had not ended when this was written.
+
+Open then, closed by the entry above in another way: a folder that is
+unwatched without the watcher knowing. Proposed, not built, because it changes the disk calls of every run with a delete
+(every armed fault moves, so the simulator's lists are to be classed
+again) and needs its own review: before the quiet rule confirms an item
+gone, compare each known folder's change and modification times with
+those of its last read, kept in memory, and read the ones that differ,
+once for each missing item. A folder an item entered has new times.
+
+## 2026-12-22: the soak's failure, a new folder unwatched (branch watch-folder-renamed-above)
+
+The 7-day soak (engine 09f758b) failed in round 143, 2026-12-20 21:38
+(test machine time), a day before its end: "not settled after 900 s",
+both devices `up_to_date` with nothing in flight, and device a without
+six files that device b holds on its disk. b's state database does not
+know them either: b never saw them.
+
+What b did (acts.log): at 21:19:39.899 two folders were made in
+`.../item-200704/item-200718`, and at 21:19:39.900 `item-200704` was
+renamed. Files were written into the two folders from 21:19:45 on.
+
+The cause is in the Linux watcher (crates/fs/src/linux/watch.rs). The
+kernel tells the creation before the rename. The watcher computed the
+new folder's path from its tree as it was before the rename, found
+nothing there (ENOENT, then taken as "nothing to watch") and placed no
+watch. Its parent's hint was told under the new path, so the engine
+read the empty folders and sent them; the files made in them later were
+never hinted and would have waited for the six-hourly full scan. In the
+soak that was a stuck upload. It can be worse (corrected after the
+review, entry above): a synced file moved from a watched folder into the
+unwatched one is read as gone from the first and never told in the
+second, so after `missing_confirm_s` (10 s) the engine deletes it on
+Hearth, and with it on every other device; the next full scan sends it
+up again as a new entry. The bytes are kept (on this disk, and in
+Hearth's trash), the entry's id, versions and share links are not.
+
+The fix: a folder not found at its path (ENOENT only) is kept by
+(parent watch, name) and looked for again after each later read of the
+queue, under its parent's present path, for `Timing::max_delay`; found,
+it is watched with what it holds and hinted. The same for a folder below
+a new tree that a walk missed. An overflow clears the list (the walk
+from the root covers it). Regression test:
+`a_folder_made_just_before_a_folder_above_it_is_renamed_is_watched`
+(crates/fs/src/linux/tests.rs), which holds the watcher's thread so the
+creation and the rename are read in one batch.
+
+Not covered: the stale path leading to another folder that exists (a
+folder renamed away and another made at its old name before the events
+are read) watches that folder under the wrong row; older than this
+change, not seen in the soak.
+
+Contract: unchanged (CONTRACT as on main). Needs the second reader
+before it merges.
+
 ## 2026-12-17: the hand-off page (docs only)
 
 docs/handoff-2026-12-17.md, for the engine's new owner: how the engine

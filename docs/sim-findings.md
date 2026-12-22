@@ -25,6 +25,87 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The seeds of the watcher's review, classed from their logs (2026-12-22)
+
+From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
+217000 to 217399. None is caused by the changes of that branch but 185.
+Until 2026-12-22 the runs of these ranges, on the branch's GitHub copy,
+only printed the seeds that failed: they could not fail the job, so its
+green said nothing of them. Now each range is held to a list
+(`crates/sim/quick-expected-20400.txt`, `crates/sim/quick-expected-215000.txt`
+for 215000 to 218399): a seed that fails and is not listed, or fails
+otherwise than listed, fails the job, and so does a listed one that passes.
+
+- The simulator's own, fixed and archived: 20427 and 216395 (a folder the
+  person deletes under the name the device had given it since the last
+  settled point, following Hearth, read as nobody's delete); 215301 (the
+  own listing of an item for which a deleted folder stays, read as untrue
+  because of the encryption policy); 215285 as shrunk (a
+  share's folder removed just after a device lost its database, which it
+  may know of or not).
+- E111 (215286; fixed, archived; the branch's own): on a volume without
+  birth times a share's folder is known by what is in it. The person
+  deletes its only file and puts another there; with the delete still to
+  be confirmed, which takes longer than it did, the folder read as one the
+  person had made, and the share stopped syncing on that device.
+- 185: the device's, fixed the same day. A folder listed for the
+  encryption policy was replaced by a file, and the listing stood at the
+  file for as long as the folder was looked for.
+- 20498 (one losing version kept as two copies) passes since an item whose
+  name another took is looked for before it is taken for deleted.
+- Both judges', fixed and archived (ruled 2026-12-22): 215065, and 217075
+  with the same finding. A folder refused `e2ee_required`, then the
+  device's database lost; the new engine sends the folder, the answer is
+  lost, and it sends it again. It had heard of no refusal. Exactly that
+  history allows the send; after a refusal the device did hear, or with no
+  database lost, a send again is still found. With that alone both seeds
+  still failed in full, for the world's judge (I7): it let the allowance
+  end at the new engine's first long wait. Its first send after the loss
+  is allowed too, as the reference model had it; the next run of the
+  ranges is to show both seeds passing, and they are in no list.
+- E107 (215019, the model alone; archived `open`): the person puts a file
+  into a share's folder, the device's database is lost, and the share
+  leaves before the file went up. The folder and the file then go up into
+  the person's own home. Nothing is lost and nobody new sees it. The model
+  is right to object, and keeps objecting. A known limit for now
+  (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
+- M38, for a ruling, the model alone: 20701 and 217183. A person renames a
+  folder inside home while another device moves it into a share. The first
+  device's move names home's epoch only, and Hearth makes it. The
+  contract's change (m) allows that ("or the write is made"); the model
+  asks for both epochs. For a file the changed etag refuses such a move;
+  a folder's condition did not, so the later move wins, and the folder is
+  back in home with nobody told. Nothing is lost.
+- M39, for a ruling, the model alone: 216075. Hearth moves a file out of a
+  share into a folder whose name the device cannot hold, under a name that
+  is also ignored (`.DS_Store`). The device takes its copy away; the model
+  expects it kept and listed. Hearth holds the file.
+- E108 (216383, 215285 in full; to be traced): a device that lost its
+  database lists its own share's folder `mount_place_taken`, though what
+  is in it is what Hearth holds. The share does not sync on that device
+  until the person moves the folder. Nothing is lost or sent.
+- E109 (217366, the model alone; 216205 and 215273 read alike, no log): a
+  device is stopped between putting Hearth's new version of a file in
+  place and recording it. When Hearth changes the file again, the device
+  takes the version it had put there for the person's edit and keeps it as
+  a conflict copy, which goes up. A copy too many, nothing lost.
+- E110 (217048; fixed, archived; older than the branch, met by the timing
+  of `scans-confirm` on one commit): the disk denies a folder while a new
+  folder the person made in it is on its way to Hearth, and Hearth puts a
+  file in the outer folder's place. After the denial had ended the new
+  folder stayed listed `denied`, the outer one stayed for it
+  (`holds_listed`), and Hearth's file waited for the name, until something
+  changed there. Nothing was lost. (A first cause, found by reading and
+  fixed as well, was not this seed's: a refused read noted for a file that
+  is gone kept the slow look from the item.)
+- E112 (218215): the person moves a synced folder into a folder of their
+  own that is listed `mount_place_taken`, and Hearth's delete of a file in
+  it and rename of it are carried out there. Only the synced, unedited copy
+  of what a person deleted on Hearth goes. Ruled 2026-12-22: the listed
+  folder is to be left alone; built on sync-engine-followups.
+- Not classed for good: M40 (215073), M41 (218031), M42 (218199), read so
+  far as the simulator's or the model's own.
+
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
 
 - E103, seed 159033 (the run itself fails: one device stops; on main

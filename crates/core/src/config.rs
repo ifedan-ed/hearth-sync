@@ -49,6 +49,12 @@ pub struct Config {
     /// went missing confirms it sooner (docs/core-design.md, "Missing,
     /// not yet confirmed").
     pub missing_confirm_s: u64,
+    /// Where only a full scan confirms a missing item gone
+    /// (`Event::OnlyAFullScanConfirms`): how long after the end of a scan
+    /// made for that the next one may begin, in seconds, so that a person
+    /// who keeps deleting does not have the whole tree walked without a
+    /// pause. What goes missing meanwhile is confirmed together.
+    pub confirm_scan_gap_s: u64,
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).
     pub problem_retry_s: u64,
@@ -125,6 +131,7 @@ impl Config {
             backoff_cap_ms: 300_000,
             rescan_interval_s: 6 * 3600,
             missing_confirm_s: 10,
+            confirm_scan_gap_s: 60,
             problem_retry_s: 3600,
             space_check_s: 60,
             hash_attempts: 5,

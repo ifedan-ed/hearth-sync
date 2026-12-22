@@ -231,6 +231,7 @@ fn the_watcher_hints_folders_by_their_present_path() {
         quiet: Duration::from_millis(50),
         max_delay: Duration::from_millis(500),
         root_check: Duration::from_millis(200),
+        ..Timing::PLAN
     };
     let w = Watcher::start(
         &root,
@@ -320,6 +321,7 @@ fn the_watcher_hints_a_tree_that_is_moved_in_whole() {
         quiet: Duration::from_millis(50),
         max_delay: Duration::from_millis(500),
         root_check: Duration::from_millis(200),
+        ..Timing::PLAN
     };
     let w = Watcher::start(
         &root,
@@ -355,6 +357,7 @@ fn a_hint_names_the_folder_where_it_is_when_told_not_where_it_was() {
         quiet: Duration::from_millis(400),
         max_delay: Duration::from_secs(2),
         root_check: Duration::from_millis(200),
+        ..Timing::PLAN
     };
     let w = Watcher::start(
         &root,
@@ -593,6 +596,7 @@ fn fast() -> Timing {
         quiet: Duration::from_millis(50),
         max_delay: Duration::from_millis(500),
         root_check: Duration::from_millis(200),
+        ..Timing::PLAN
     }
 }
 
@@ -680,6 +684,323 @@ fn finding_4_changes_right_after_an_overflow_is_told_are_hinted() {
         "folders changed after the overflow was told"
     );
     drop(w);
+}
+
+/// The soak of 2026-12-14 failed in round 143 (2026-12-20): two folders
+/// were made in a folder and, a millisecond later, a folder above it was
+/// renamed. The kernel tells the creations first; the watcher looked for
+/// the new folders under the path from before the rename, found nothing
+/// and gave them no watch. The files made in them afterwards were never
+/// hinted, and reached Hearth only with the six-hourly full scan.
+#[test]
+fn a_folder_made_just_before_a_folder_above_it_is_renamed_is_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::fs::create_dir_all(root.join("held")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    // The watcher's thread is held at its first hint until the test lets
+    // it go, so that the creation and the rename are read together, as
+    // they were in the soak.
+    let (release, held) = mpsc::channel::<()>();
+    let mut first = true;
+    let w = Watcher::start(
+        &root,
+        fast(),
+        Box::new(move |e| {
+            if std::mem::take(&mut first) {
+                let _ = held.recv();
+            }
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    std::fs::write(root.join("held/first"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    std::fs::create_dir_all(root.join("a/b/new/deeper")).unwrap();
+    std::fs::rename(root.join("a"), root.join("c")).unwrap();
+    release.send(()).unwrap();
+    assert!(hints(&rx, &WatchEvent::Folder(p(&["c", "b"]))));
+    // Whatever the batch itself told is taken first: only a watch on the
+    // new folders can tell what is made in them from now on.
+    told_within(&rx, Duration::from_millis(600));
+    std::fs::write(root.join("c/b/new/f"), b"x").unwrap();
+    assert!(
+        hints(&rx, &WatchEvent::Folder(p(&["c", "b", "new"]))),
+        "a file made in the new folder was not hinted"
+    );
+    std::fs::write(root.join("c/b/new/deeper/f"), b"x").unwrap();
+    assert!(
+        hints(&rx, &WatchEvent::Folder(p(&["c", "b", "new", "deeper"]))),
+        "a file made in the folder below the new one was not hinted"
+    );
+    drop(w);
+}
+
+/// A watcher whose thread is held at its first hint until `release` is
+/// told, so that everything done meanwhile is read as one batch: the
+/// events in their order, the disk as the last of them left it.
+struct Held {
+    watcher: Watcher,
+    rx: mpsc::Receiver<WatchEvent>,
+    release: mpsc::Sender<()>,
+}
+
+impl Held {
+    /// Watches `root` and brings the thread to its hold.
+    fn start(root: &Path) -> Held {
+        std::fs::create_dir_all(root.join("held")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (release, held) = mpsc::channel::<()>();
+        let mut first = true;
+        let watcher = Watcher::start(
+            root,
+            fast(),
+            Box::new(move |e| {
+                if std::mem::take(&mut first) {
+                    let _ = held.recv();
+                }
+                let _ = tx.send(e);
+            }),
+        )
+        .unwrap();
+        std::fs::write(root.join("held/first"), b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        Held {
+            watcher,
+            rx,
+            release,
+        }
+    }
+
+    /// Lets the batch be read, and takes everything it told.
+    fn read_the_batch(&self) -> Vec<WatchEvent> {
+        self.release.send(()).unwrap();
+        told_within(&self.rx, Duration::from_millis(900))
+    }
+
+    /// Whether a file made in `folder` now is hinted there: only a watch
+    /// on that very folder, under its present path, tells it.
+    fn hears(&self, root: &Path, folder: &[&str]) -> bool {
+        let at = folder.iter().fold(root.to_path_buf(), |d, n| d.join(n));
+        std::fs::write(at.join("made-later"), b"x").unwrap();
+        hints(&self.rx, &WatchEvent::Folder(p(folder)))
+    }
+}
+
+/// A folder made and the folder above it renamed, with something that is
+/// not a folder at the old name since: the stale path says "not a folder"
+/// or "a link", not "nothing there", and the new folder was given up.
+#[test]
+fn a_new_folder_is_watched_when_a_file_or_a_link_took_the_old_name_above_it() {
+    for link in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        let held = Held::start(&root);
+        std::fs::create_dir(root.join("a/b/new")).unwrap();
+        std::fs::rename(root.join("a"), root.join("c")).unwrap();
+        if link {
+            std::os::unix::fs::symlink("held", root.join("a")).unwrap();
+        } else {
+            std::fs::write(root.join("a"), b"x").unwrap();
+        }
+        held.read_the_batch();
+        assert!(held.hears(&root, &["c", "b", "new"]), "link: {link}");
+        drop(held.watcher);
+    }
+}
+
+/// A folder made, the folder above it renamed, and another tree put at
+/// the old name (a site switched to its next version): the stale path led
+/// to the other tree's folder of that name, which was then watched as the
+/// new one, and the new one not at all.
+#[test]
+fn a_new_folder_is_watched_when_another_tree_took_the_old_name_above_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("live/b")).unwrap();
+    std::fs::create_dir_all(root.join("staging/b/new")).unwrap();
+    let held = Held::start(&root);
+    std::fs::create_dir(root.join("live/b/new")).unwrap();
+    std::fs::rename(root.join("live"), root.join("old")).unwrap();
+    std::fs::rename(root.join("staging"), root.join("live")).unwrap();
+    let told = held.read_the_batch();
+    assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
+    assert!(held.hears(&root, &["old", "b", "new"]));
+    assert!(held.hears(&root, &["live", "b", "new"]));
+    drop(held.watcher);
+}
+
+/// A folder made under a working name, renamed, and the next one made
+/// under the working name: the second was found at the first one's event
+/// and watched as the first.
+#[test]
+fn folders_made_in_turn_under_one_working_name_are_all_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let held = Held::start(&root);
+    std::fs::create_dir(root.join("tmp")).unwrap();
+    std::fs::rename(root.join("tmp"), root.join("final1")).unwrap();
+    std::fs::create_dir(root.join("tmp")).unwrap();
+    std::fs::rename(root.join("tmp"), root.join("final2")).unwrap();
+    std::fs::create_dir(root.join("tmp")).unwrap();
+    let told = held.read_the_batch();
+    assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
+    for name in ["final1", "final2", "tmp"] {
+        assert!(held.hears(&root, &[name]), "{name}");
+    }
+    drop(held.watcher);
+}
+
+/// A folder moved out of the root while another arrived at its name: the
+/// one that left was looked up by the name afterwards, and the one that
+/// had arrived lost its watches in its place.
+#[test]
+fn a_folder_that_takes_the_name_of_one_moved_out_stays_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("d/in-d")).unwrap();
+    std::fs::create_dir_all(root.join("other/in-other")).unwrap();
+    let held = Held::start(&root);
+    std::fs::rename(root.join("d"), d.path().join("out")).unwrap();
+    std::fs::rename(root.join("other"), root.join("d")).unwrap();
+    let told = held.read_the_batch();
+    assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
+    assert!(held.hears(&root, &["d"]));
+    assert!(held.hears(&root, &["d", "in-other"]));
+    // Nothing is told of the one outside.
+    std::fs::write(d.path().join("out/in-d/f"), b"x").unwrap();
+    let told = told_within(&held.rx, Duration::from_millis(300));
+    assert_eq!(told, Vec::new());
+    drop(held.watcher);
+}
+
+/// Two folders exchanged in one call are told as two renames, the first
+/// onto the second's name.
+#[test]
+fn two_folders_exchanged_are_each_watched_at_the_others_place() {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(root.join("a/in-a")).unwrap();
+    std::fs::create_dir_all(root.join("b/in-b")).unwrap();
+    let held = Held::start(&root);
+    renameat_with(
+        CWD,
+        root.join("a"),
+        CWD,
+        root.join("b"),
+        RenameFlags::EXCHANGE,
+    )
+    .unwrap();
+    let told = held.read_the_batch();
+    assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
+    assert!(held.hears(&root, &["a", "in-b"]));
+    assert!(held.hears(&root, &["b", "in-a"]));
+    drop(held.watcher);
+}
+
+/// Review 2026-12-22, F3: a folder just made (no watch yet) exchanged with
+/// another. The exchange's second half says "a folder left `b`", which
+/// drops the note to look at `b`; the new folder standing there then has
+/// no watch, no place to look at, and nothing is told of it.
+#[test]
+fn review_f3_a_new_folder_exchanged_with_another_is_watched() {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    for other_is_new in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        if !other_is_new {
+            std::fs::create_dir_all(root.join("b/in-b")).unwrap();
+        }
+        let held = Held::start(&root);
+        std::fs::create_dir_all(root.join("a/in-a")).unwrap();
+        std::fs::create_dir_all(root.join("b/in-b")).unwrap();
+        renameat_with(
+            CWD,
+            root.join("a"),
+            CWD,
+            root.join("b"),
+            RenameFlags::EXCHANGE,
+        )
+        .unwrap();
+        held.read_the_batch();
+        assert!(held.hears(&root, &["a", "in-b"]), "{other_is_new}");
+        assert!(held.hears(&root, &["b", "in-a"]), "{other_is_new}");
+        drop(held.watcher);
+    }
+}
+
+/// The regular check (`Timing::recheck`) through the running watcher, on a
+/// tree large enough that folders are made, renamed and removed while it
+/// walks, again and again: afterwards every folder is heard under its
+/// present path, and nothing is told as unwatched.
+#[test]
+fn folders_changed_while_the_regular_check_walks_stay_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    for i in 0..1500 {
+        std::fs::create_dir_all(root.join(format!("big/d{i}"))).unwrap();
+    }
+    std::fs::create_dir_all(root.join("moving/home")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let timing = Timing {
+        recheck: Duration::from_millis(20),
+        ..fast()
+    };
+    let w = Watcher::start(
+        &root,
+        timing,
+        Box::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    let at = |p: String| root.join("moving").join(p);
+    for i in 0..300 {
+        std::fs::create_dir_all(at(format!("home/n{i}/sub"))).unwrap();
+        std::fs::rename(at("home".into()), at(format!("away{i}"))).unwrap();
+        std::fs::create_dir_all(at("home/work".into())).unwrap();
+        std::fs::rename(at(format!("away{i}/n{i}")), at(format!("home/kept{i}"))).unwrap();
+        std::fs::remove_dir_all(at(format!("away{i}"))).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let told = told_within(&rx, Duration::from_millis(1500));
+    assert!(
+        !told
+            .iter()
+            .any(|e| matches!(e, WatchEvent::Unwatched(_) | WatchEvent::Stopped)),
+        "{told:?}"
+    );
+    for folder in [
+        &["moving", "home", "work"][..],
+        &["moving", "home", "kept299", "sub"],
+        &["big", "d1499"],
+    ] {
+        let at = folder.iter().fold(root.clone(), |d, n| d.join(n));
+        std::fs::write(at.join("later"), b"x").unwrap();
+        assert!(hints(&rx, &WatchEvent::Folder(p(folder))), "{folder:?}");
+    }
+    drop(w);
+}
+
+/// What a tree held when it was first watched may be news at any depth:
+/// only its top folder was hinted.
+#[test]
+fn every_folder_of_a_tree_that_appeared_is_hinted() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let held = Held::start(&root);
+    std::fs::create_dir_all(root.join("n/m/k")).unwrap();
+    let told = held.read_the_batch();
+    for folder in [&["n"][..], &["n", "m"], &["n", "m", "k"]] {
+        assert!(told.contains(&WatchEvent::Folder(p(folder))), "{told:?}");
+    }
+    drop(held.watcher);
 }
 
 /// Finding 5 of the review of 2026-11-27: when the root went away the
