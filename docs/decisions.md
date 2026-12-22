@@ -26,7 +26,8 @@ After the second reading of the watcher's branch. Ruled the same day.
   through for the missing items instead. Counted as not read, as first
   ruled, it could wait for a deleted item to give up a name while that
   item's delete waited for the folder, both for good. A confirming scan is
-  not begun while such a folder is about to go on.
+  not begun while such a folder is about to go on, by a move that can run
+  now: one held for a missing folder waits for that very scan.
 - When a hold ends, the scan that missed the item proves nothing: it was
   where no scan sees. A new full scan decides (the third reading, G1).
 - While the confirming scan walks, files' transfers go on and nothing else:

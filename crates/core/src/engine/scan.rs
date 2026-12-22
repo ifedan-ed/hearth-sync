@@ -645,23 +645,17 @@ impl<S: Store> Engine<S> {
     }
 
     /// Whether a folder the engine is moving is to go on at the next steps:
-    /// one under a moving name with an operation that can run now, or that
-    /// waits to be planned; or one whose own move has been begun. Not one
-    /// that waits for something else, which may be the very item a scan is
-    /// to confirm.
+    /// a move on the disk can run now that was begun already, or any while
+    /// a folder stands under a moving name (the moves of one swap free the
+    /// way for each other). Asked of `ready_ops`, which leaves out what is
+    /// held: a move in or into a missing folder waits for the very scan
+    /// that would wait for it here (the review of the soak's engine, S1:
+    /// every delete then waited for the next rescan, hours later).
     fn a_folder_is_about_to_move(&self, now: i64) -> EngineResult<bool> {
-        for &dir in &self.parked {
-            let just_before = dir.0.checked_sub(1).map(NodeId);
-            let planned_next = self.store.dirty(just_before, 1)?.first() == Some(&dir);
-            let ops = self.store.ops_of_node(dir)?;
-            if planned_next || ops.iter().any(|o| o.runnable_at(now)) {
-                return Ok(true);
-            }
-        }
-        Ok(self.store.ops()?.iter().any(|o| {
+        let some_parked = !self.parked.is_empty();
+        Ok(self.ready_ops(now)?.iter().any(|o| {
             o.kind == crate::tree::OpKind::MoveLocal
-                && o.state != crate::tree::OpState::Planned
-                && o.runnable_at(now)
+                && (some_parked || o.state != crate::tree::OpState::Planned)
         }))
     }
 
