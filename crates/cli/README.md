@@ -12,6 +12,14 @@ you sign in and press Allow; on a machine without a browser, `connect
 --code` prints the page's address and a short code to type there
 instead. The client never sees your password. `run` syncs until stopped.
 
+Some files are never synced, because programs and systems make them for
+themselves: `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.tmp`, and Office's
+and LibreOffice's lock files (`~$...`, `.~lock...#`). One made in the
+folder stays on this device only. One that is on Hearth stays on Hearth
+and is not kept here: a file somebody renames to such a name on Hearth
+leaves this device, and Hearth has it. To have it here again, give it
+another name on Hearth.
+
 | Command | What it does |
 | --- | --- |
 | `connect SERVER FOLDER --token-store file` | Connects this device (`--name` for its name, `--code` to approve with a typed code, `--exclude PATH` for folders not to sync, `--events` for a desktop app: the sign-in as JSON lines, no browser opened) |

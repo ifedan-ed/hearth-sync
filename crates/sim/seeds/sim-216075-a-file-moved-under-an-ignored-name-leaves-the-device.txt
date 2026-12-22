@@ -1,0 +1,14 @@
+# found: on 2f1c10b4 (seed 216075, shrunk), the reference model's own fault:
+# Hearth moves a synced file into a folder Desk cannot hold, under the ignored name `.DS_Store`. Desk takes its copy away; Hearth holds the file.
+# fixed: ruled 2026-12-22, an ignored name is outside sync wherever it is; the model expected the copy kept and listed.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 216075
+device "Desk" ntfs +46800
+mount "Team" trash=yes versions=yes perms=1 at-start=yes kind=share
+---
+web create "Team/f4.txt" c3
+web create "COM\u{b9}" c4
+admin backend-retype "COM\u{b9}" c5
+web rename "Team/f4.txt" "COM\u{b9}/.DS_Store"

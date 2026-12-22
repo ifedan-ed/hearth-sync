@@ -947,6 +947,12 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
                 if !synced.is_some_and(|e| e.contains(id)) || !unheld(path) {
                     continue;
                 }
+                // Under an ignored name it is outside sync wherever it is:
+                // the device keeps no copy, and Hearth holds the file (R21;
+                // ruled 2026-12-22, seed 216075).
+                if ignored_path(server, path) {
+                    continue;
+                }
                 let held = d
                     .tree
                     .entries
@@ -1674,7 +1680,12 @@ pub fn check_mount_roots(trace: &Trace) -> Vec<Violation> {
 /// every write Hearth carried out:
 /// - a move whose source and target are in two mounts of the primary
 ///   store names both mounts' epochs, where the device sends epochs at
-///   all (contract (l));
+///   all (contract (l)). The source is where the device held the entry as
+///   synced when it sent the move: an entry another device or the web has
+///   moved into a further mount meanwhile is moved from there by a request
+///   whose plan never read that mount. The contract's change (m) has it
+///   judged by its ordinary conditions, "or the write is made", and the
+///   later move wins (ruled 2026-12-22; seeds 20701 and 217183);
 /// - a move by id to or from external storage is reported: there it is a
 ///   copy and a delete;
 /// - an entry the device's person moved across two mounts of the primary
@@ -1759,6 +1770,12 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
                 if a == b || nfc_path(&w.path) == a {
                     continue;
                 }
+                // The mount the device's plan moved it from.
+                let planned_from = before
+                    .device(device)
+                    .and_then(|d| d.synced.path_of(w.entry?))
+                    .and_then(|row| mount(row))
+                    .map_or_else(|| va.epoch.clone(), |(_, v)| v.epoch);
                 if crate::scenario::is_external_kind(&va.kind)
                     || crate::scenario::is_external_kind(&vb.kind)
                 {
@@ -1771,7 +1788,7 @@ pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
                         format!("a move by id from mount {a:?} ({}) to {b:?} ({})", va.kind, vb.kind),
                     ));
                 } else if let Some(epochs) = &w.epochs
-                    && !(epochs.contains(&va.epoch) && epochs.contains(&vb.epoch))
+                    && !(epochs.contains(&planned_from) && epochs.contains(&vb.epoch))
                 {
                     out.push(violation(
                         Guarantee::I3,

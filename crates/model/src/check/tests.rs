@@ -3191,6 +3191,48 @@ fn m_412_epoch_only_for_a_stale_epoch_the_write_named() {
     );
 }
 
+/// Contract change (m), ruled 2026-12-22 (seeds 20701 and 217183): the web
+/// moved an entry into a share; a device that still holds it as synced in
+/// home renames it in home, naming home's epoch alone, and Hearth makes the
+/// move. Its plan never read the share. A device that holds it as synced in
+/// the share did read it, and is to name both.
+#[test]
+fn m_a_move_planned_inside_home_names_home_alone_wherever_the_entry_went() {
+    for synced_in_the_share in [false, true] {
+        let start = World {
+            hearth: vec![("Team", "", 9), ("Team/f", "c1", 1)],
+            disk: vec![("Team", ""), ("g", "c1")],
+            synced: vec![
+                ("Team", "", 9),
+                (if synced_in_the_share { "Team/f" } else { "f" }, "c1", 1),
+            ],
+            team: Some((true, true)),
+            epoch: "e1",
+            team_epoch: Some("t1"),
+            ..World::default()
+        };
+        let moved = World {
+            hearth: vec![("Team", "", 9), ("g", "c1", 1)],
+            synced: vec![("Team", "", 9), ("g", "c1", 1)],
+            ..start.clone()
+        };
+        let sent = RequestKind::Write(Write {
+            op: WriteOp::Move("g".into()),
+            path: "Team/f".into(),
+            entry: Some(1),
+            condition: Some(version("c1")),
+            before: Some("c1".into()),
+            epochs: Some(["e1".to_string()].into()),
+        });
+        let t = trace(&start, vec![(sends(sent), moved)]);
+        if synced_in_the_share {
+            one(&t, Guarantee::I3, "carries both mounts' epochs");
+        } else {
+            clean(&t, Guarantee::I3);
+        }
+    }
+}
+
 /// The review of 2026-11-28, finding 8: only the answer to a mass-change
 /// pause approves a plan of deletes and overwrites. The same sixty
 /// deletes after a confirmed root pause (R5) are unasked.

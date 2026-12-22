@@ -1,0 +1,42 @@
+# found: on 2f1c10b4 (seed 217183, shrunk), the reference model's own fault:
+# Phone-1 moves `d1` into the share Club, and Desk, which has not heard, renames it to `d10` in home, naming home's epoch alone. Hearth makes the move; the later one wins.
+# fixed: ruled 2026-12-22, the contract's change (m) allows it; the model asks for both epochs only of a device that held the entry in the other mount.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 217183
+device "Lap" ntfs +46800
+device "Desk" ntfs +46800
+device "Phone-1" ext4 +0
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "Team (2)/f4.txt" c3
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+"Phone-1" rename "d1" "Club/d9"
+"Desk" rename "d1" "d10"

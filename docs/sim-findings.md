@@ -54,21 +54,24 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   the person's own home. Nothing is lost and nobody new sees it. The model
   is right to object, and keeps objecting. A known limit for now
   (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
-- For a ruling, the model alone: 20701 and 217183. A person renames a
+- The model's, fixed and archived (ruled 2026-12-22): 20701 and 217183. A person renames a
   folder inside home while another device moves it into a share. The first
   device's move names home's epoch only, and Hearth makes it. The
   contract's change (m) allows that ("or the write is made"); the model
   asks for both epochs. For a file the changed etag refuses such a move;
   a folder's condition did not, so the later move wins, and the folder is
   back in home with nobody told. Nothing is lost.
-- For a ruling, the model alone: 216075. Hearth moves a file out of a
+- The model's, fixed and archived (ruled 2026-12-22: the device keeps no
+  copy under an ignored name): 216075. Hearth moves a file out of a
   share into a folder whose name the device cannot hold, under a name that
   is also ignored (`.DS_Store`). The device takes its copy away; the model
   expects it kept and listed. Hearth holds the file.
-- E108 (216383, 215285 in full; to be traced): a device that lost its
-  database lists its own share's folder `mount_place_taken`, though what
-  is in it is what Hearth holds. The share does not sync on that device
-  until the person moves the folder. Nothing is lost or sent.
+- E108 (216383, 215285 in full; fixed, archived): a device loses its
+  database while its synced folder is away; the folder comes back and the
+  person confirms it. The device listed its own share's folder
+  `mount_place_taken`, though what was in it was what Hearth held, and the
+  share did not sync there until the person moved the folder. Nothing was
+  lost or sent. The same loss with the folder there was always right.
 - E109 (217366, the model alone; 216205 and 215273 read alike, no log): a
   device is stopped between putting Hearth's new version of a file in
   place and recording it. When Hearth changes the file again, the device
