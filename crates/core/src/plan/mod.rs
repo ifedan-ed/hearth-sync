@@ -186,6 +186,61 @@ pub enum Decision {
     Problem(ProblemKind, String),
 }
 
+/// The folder of the person's, left alone at a mount's place, that holds
+/// back a step of `kind` for `rec` (E112, ruled 2026-12-22): a step that
+/// follows Hearth by moving, replacing, taking away or making something on
+/// the disk, inside such a folder or into it. `taken` says whether a node
+/// is listed `mount_place_taken`. The nearest such folder above the item,
+/// never the item itself; else the nearest above the place it goes to.
+///
+/// One step is not held back: the replace of a file whose content Hearth
+/// has not had. It keeps that content as a conflict copy, which goes up
+/// (the rulings of 2026-12-04: an unsent edit never waits behind a hold).
+pub(crate) fn held_by_a_folder_left_alone(
+    store: &dyn Store,
+    rec: &NodeRecord,
+    kind: OpKind,
+    target_parent: Option<NodeId>,
+    taken: impl Fn(NodeId) -> StoreResult<bool>,
+) -> StoreResult<Option<NodeId>> {
+    let follows_hearth = matches!(
+        kind,
+        OpKind::Download
+            | OpKind::MkdirLocal
+            | OpKind::MoveLocal
+            | OpKind::DeleteLocal
+            | OpKind::RemoveLocalFolder
+    );
+    if !follows_hearth || (kind == OpKind::Download && holds_unsent_content(rec)) {
+        return Ok(None);
+    }
+    let here = rec.local.as_ref().and_then(|l| l.parent);
+    for from in [here, target_parent] {
+        let mut cur = from;
+        // Capped like the planner's other walks up.
+        for _ in 0..10_000 {
+            let Some(p) = cur else {
+                break;
+            };
+            if taken(p)? {
+                return Ok(Some(p));
+            }
+            cur = store.node(p)?.and_then(|r| r.local).and_then(|l| l.parent);
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the device holds a file of this item with a content that is
+/// neither its base's nor the one Hearth has now.
+fn holds_unsent_content(rec: &NodeRecord) -> bool {
+    rec.local.as_ref().is_some_and(|l| {
+        let base = rec.synced.as_ref().and_then(|s| s.hash);
+        let hearths = rec.remote.as_ref().and_then(|r| r.hash);
+        l.kind == Kind::File && (l.hash.is_none() || (l.hash != base && l.hash != hearths))
+    })
+}
+
 /// A side of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
@@ -707,13 +762,52 @@ impl<'a> Planner<'a> {
 
     /// The decision for one node.
     ///
+    /// Inside a folder of the person's listed `mount_place_taken` nothing
+    /// of Hearth's is done on the disk while it is listed (ruled
+    /// 2026-12-22, E112; `held_by_a_folder_left_alone`): the listing says
+    /// the folder is left as it is. An item there that Hearth added,
+    /// changed, moved or deleted waits for that folder, whose listing
+    /// covers it and wakes it when it ends: the person moved the folder
+    /// away, or the share's place is free. An item moved out of it is
+    /// decided again by its move. An unsent edit does not wait: where
+    /// Hearth moved the file, its content step goes first
+    /// (`content_at_the_entry`), and then only the move waits.
+    ///
     /// # Errors
     ///
     /// The store's, from its reads (`Io`, `Corrupt`).
+    pub fn plan(&self, n: NodeId) -> StoreResult<Decision> {
+        let decision = self.decide(n)?;
+        let Decision::Op(op) = &decision else {
+            return Ok(decision);
+        };
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(decision);
+        };
+        let taken = |p: NodeId| Ok(self.problems.get(&p) == Some(&ProblemKind::MountPlaceTaken));
+        let top = held_by_a_folder_left_alone(self.store, &rec, op.kind, op.target_parent, taken)?;
+        let Some(top) = top else {
+            return Ok(decision);
+        };
+        if op.kind == OpKind::MoveLocal
+            && holds_unsent_content(&rec)
+            && let (Some(s), Some(mount)) = (&rec.synced, self.mounts.get(&rec.mount))
+        {
+            let cell = match self.remote_file_change(&rec, s)? {
+                FileChange::Edit | FileChange::Both => FileCell::AAtLocalPlace,
+                _ => FileCell::MoveAndUpload,
+            };
+            let l_hash = rec.local.as_ref().and_then(|l| l.hash);
+            return Ok(self.content_at_the_entry(&rec, mount, cell, l_hash));
+        }
+        Ok(Decision::Wait(Some(top)))
+    }
+
+    /// `plan` before what holds inside a folder left alone.
     // The filters before the table (mount, exclusion, R21, retype), in the
     // order they must apply.
     #[allow(clippy::too_many_lines)]
-    pub fn plan(&self, n: NodeId) -> StoreResult<Decision> {
+    fn decide(&self, n: NodeId) -> StoreResult<Decision> {
         // A node's note is of its own decision: one left by the planning
         // of another node of this pass (asking where this one goes, as a
         // holder of that one's name) is not. Taken for this node's own, it

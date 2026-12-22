@@ -2,6 +2,28 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: a folder listed as left alone is left alone (E112, branch sync-engine-followups)
+
+A folder of the person's at a share's place is listed `mount_place_taken`.
+What the person moves into it keeps its entries on Hearth, and Hearth's
+changes to them used to be carried out inside the folder. Now, while it is
+listed, nothing is moved, replaced, taken away or added in it for Hearth.
+Such a change waits, covered by the folder's one listing, until the person moves
+the folder or the item out, or the share's place is free; then it is
+carried out as any other.
+
+- The device may hold a file somebody deleted on Hearth, or an older
+  version of one, for as long as the folder is listed.
+- This reverses one sentence of the ruling of 2026-12-04 on a folder
+  Hearth deleted whose name a mount then took ("The unedited rest of the
+  folder leaves by the ordinary rows"): the rest stays while the folder is
+  listed. The reference model still accepts either.
+- An edit made there does not wait (the rulings of 2026-12-04): it goes
+  onto its entry, wherever Hearth has moved that. Where both sides edited,
+  Hearth's version comes down and the device's stands beside its entry as
+  a conflict copy, as ruled then: the one thing still done in the folder,
+  because holding it would hold the person's unsent edit.
+
 ## 2026-12-22: known limit, a left share's folder goes into the person's home after a lost database (E107, seed 215019)
 
 A device whose state database was lost knows its folders again only by

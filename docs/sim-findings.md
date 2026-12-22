@@ -90,17 +90,14 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   changed there. Nothing was lost. (A first cause, found by reading and
   fixed as well, was not this seed's: a refused read noted for a file that
   is gone kept the slow look from the item.)
-- E112 (218215; open, older than the branch: the code before it does the
-  same at the same steps). The person moves a synced folder into a folder
-  of their own that stands at a share's place and is listed
-  `mount_place_taken`. Hearth's changes to what is in it are still applied
-  there: a file somebody deleted on Hearth is taken away inside the listed
-  folder, a folder somebody renamed goes to its new place. The listing
-  promises that the folder is left as it is, so this is to be decided: hold
-  what is in it, or say so in the listing. What goes is only ever the
-  synced, unedited copy of an entry a person deleted; Hearth keeps its
-  content in the trash, where the mount keeps one, until somebody empties
-  it. A file edited here stays (`e112_...`).
+- E112 (218215; fixed, archived; older than the branch). The person moves
+  a synced folder into a folder of their own that stands at a share's
+  place and is listed `mount_place_taken`. Hearth's changes to what was in
+  it were still carried out there: a file somebody deleted on Hearth went,
+  a folder somebody renamed left, though the listing says the folder is
+  left as it is. Ruled 2026-12-22: they wait until the person moves the
+  folder, or the item in it, away, or the share's place is free. Only the
+  synced, unedited copy of what a person had deleted ever went.
 - 215273 (the model alone; open, no loss): an upload arrives at Hearth and
   its answer is lost; the web edits the file before the device has heard;
   the device keeps its own version beside it as a conflict copy, though

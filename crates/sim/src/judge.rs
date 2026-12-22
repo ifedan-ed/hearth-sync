@@ -2797,8 +2797,14 @@ fn listings(
                 // Followed by Hearth's entry, not by the path alone (review
                 // P11): only Hearth's side is left out, and only while the
                 // entry at that path is the item's own.
-                if listed_kind == ProblemKind::E2eeRequired
-                    && let Some(top) = l.as_ref()
+                // The same of an item moved into the person's folder at a
+                // mount's place (the held-folder ruling of 2026-12-03, and
+                // of 2026-12-22, E112): it waits with that folder, and so
+                // does what Hearth does to it.
+                if matches!(
+                    listed_kind,
+                    ProblemKind::E2eeRequired | ProblemKind::MountPlaceTaken
+                ) && let Some(top) = l.as_ref()
                 {
                     let inside = format!("{top}/");
                     for n in &f.obs.nodes {
