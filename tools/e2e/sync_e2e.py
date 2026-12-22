@@ -754,6 +754,7 @@ class Run:
         # and how often it did each of its acts.
         self.write_later = []
         self.reused = {}
+        self.held = {}
         # With --faults-in-groups: how many faults of each kind were made
         # with a grouped request under way.
         self.faults_in_groups = {}
@@ -994,6 +995,85 @@ class Run:
                 if os.path.islink(path):
                     os.unlink(path)
                     self.act(device, "remove link", os.path.relpath(path, device.root))
+
+    def out_of_reach(self, device, other, top):
+        """A file taken for a while to where the device's client cannot
+        follow it, and out again: into a folder whose name is not UTF-8, or
+        is that of the folder beside it in the other accent form (neither
+        ever syncs), or into a folder that cannot be read. Meanwhile it is
+        gone from its place, and a client that takes that for a delete
+        removes it on Hearth and on `other`: so `other`, which had it,
+        must have it still when it comes out. One at a time on a device, in
+        a top folder of its own, so that nothing else moves it."""
+        if device.name in self.held:
+            if self.rng.random() < 0.3:
+                self.back_in_reach(device)
+            return
+        files, _ = self.expected.under(top)
+        if len(files) < 8:
+            self.write(device, os.path.join(top, self.name(), self.name() + ".dat"))
+            return
+        src = self.rng.choice(files)
+        digest = self.expected.tree()[0][src]
+        if self.digest_at(other, src) != digest:
+            return
+        how = self.rng.choice(["not-utf8", "other-accent", "unreadable"])
+        self.serial += 1
+        root = os.fsencode(device.root)
+        dst = src
+        if how == "unreadable":
+            into = os.path.join(top, "closed-%d" % self.serial)
+            self.write(device, os.path.join(into, "keep.dat"))
+            dst = os.path.join(into, "moved-%d.dat" % self.serial)
+            self.rename(device, src, dst)
+            place = os.path.join(root, os.fsencode(into))
+            os.chmod(place, 0)
+            self.act(device, "take the rights from", into)
+        else:
+            if how == "not-utf8":
+                name = b"held-\xff-%d" % self.serial
+            else:
+                beside = os.path.join(top, "caf\u00e9-%d" % self.serial)
+                self.write(device, os.path.join(beside, "keep.dat"))
+                name = ("cafe\u0301-%d" % self.serial).encode()
+            place = os.path.join(root, os.fsencode(top), name)
+            os.mkdir(place)
+            os.rename(os.path.join(root, os.fsencode(src)), os.path.join(place, b"x"))
+            self.act(device, "out of reach (%s)" % how, src, repr(name))
+        self.held[device.name] = (how, other, src, dst, digest, place)
+
+    def digest_at(self, device, rel):
+        """The content a device has at a path, or None."""
+        try:
+            return file_sha(os.path.join(device.root, rel))
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def back_in_reach(self, device):
+        """The end of what `out_of_reach` did on this device, if it did."""
+        if device.name not in self.held:
+            return
+        how, other, src, dst, digest, place = self.held.pop(device.name)
+        if digest not in (self.digest_at(other, src), self.digest_at(other, dst)):
+            raise Failure("%s was out of %s's reach (%s) and is gone from %s, where nobody deleted it"
+                          % (src, device.name, how, other.name))
+        to = None
+        if self.rng.random() < 0.7:
+            to = os.path.join(src.split(os.sep)[0], self.name(), self.name() + ".dat")
+            self.mkdir(device, os.path.dirname(to))
+        if how == "unreadable":
+            os.chmod(place, 0o755)
+            self.act(device, "give the rights back to", os.fsdecode(place))
+            if to:
+                self.rename(device, dst, to)
+        else:
+            to = to or src
+            os.rename(os.path.join(place, b"x"), os.path.join(os.fsencode(device.root), os.fsencode(to)))
+            os.rmdir(place)
+            self.act(device, "in reach again", src, to)
+            if to != src:
+                self.expected.moved(src, to)
+        self.reused[how] = self.reused.get(how, 0) + 1
 
     # -- checks --
 
@@ -1341,7 +1421,8 @@ class Run:
         """Continuous random changes on both devices (b on a second machine
         with --peer-image) for `--soak-hours`, with cuts of either line,
         kills of a and reboots of b at random, and names used again at
-        once (`reuse_names`); every `--soak-period`
+        once (`reuse_names`) and files taken out of a client's reach for a
+        while (`out_of_reach`); every `--soak-period`
         seconds both settle and are compared with the script's record, and
         each device's memory, file handles and database size are written
         to soak.csv in the run's folder. Any violation ends the soak
@@ -1352,6 +1433,8 @@ class Run:
         csv.write("time,round,a_rss_mib,a_fds,a_db_bytes,b_rss_mib,b_fds,b_db_bytes,faults\n")
         self.mkdir(a, "soak-a")
         self.mkdir(b, "soak-b")
+        self.mkdir(a, "held-a")
+        self.mkdir(b, "held-b")
         log("soak: %.1f hours of changes on both machines, compared every %d s; seed %d" % (
             self.args.soak_hours, period, self.args.seed))
         rounds = 0
@@ -1365,6 +1448,8 @@ class Run:
                     self.reuse_names(a, "soak-a")
                 if self.rng.random() < 0.5:
                     self.reuse_names(b, "soak-b")
+                self.out_of_reach(a, b, "held-a")
+                self.out_of_reach(b, a, "held-b")
                 r = self.rng.random()
                 if r < 0.04:
                     self.rng.choice([relay_a, relay_b]).cut(self.rng.uniform(3, 60))
@@ -1380,6 +1465,8 @@ class Run:
                     b.start()
                     faults.append("reboot-b")
                 time.sleep(self.rng.uniform(5, 60))
+            self.back_in_reach(a)
+            self.back_in_reach(b)
             self.remove_links(a, "soak-a")
             self.remove_links(b, "soak-b")
             self.settle([a, b], timeout=self.args.settle_timeout)
@@ -1388,7 +1475,7 @@ class Run:
             csv.write("%s,%d,%d,%d,%d,%d,%d,%d,%s\n" % (
                 time.strftime("%Y-%m-%dT%H:%M:%S"), rounds, *ha, *hb, "+".join(faults) or "-"))
             log("soak: round %d equal to the script's record (%d files); a %s, b %s; faults %s; "
-                "names used again %s" % (
+                "names used again and files out of reach %s" % (
                     rounds, len(self.expected.files), ha, hb, faults or "none", self.reused))
         log("soak: passed: %d rounds over %.0f hours" % (rounds, self.args.soak_hours))
 

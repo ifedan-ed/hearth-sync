@@ -23,6 +23,8 @@ goes through a program named by `--mail-command`.
 - sync_e2e.py: the soak uses folder names again at once (`reuse_names`),
   the acts that a watcher going by paths loses folders over
   (branch watch-folder-renamed-above).
+- sync_e2e.py: files taken out of the client's reach for a while
+  (`out_of_reach`), after the third reading of branch sync-engine-followups.
 - tools/e2e/soak_tools_test.py, run by CI.
 
 Not run yet: a soak with the new acts. A short round (HOURS 0.5) in a

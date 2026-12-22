@@ -57,6 +57,11 @@ another taking its name, a link or a file left where a folder was; and
 writes into what was made there only later, so a folder the client does
 not watch shows at the next comparison.
 
+And it takes files out of a client's reach for a while
+(`Run.out_of_reach`): into a folder whose name is not UTF-8 or is another's
+in the other accent form, or into one that cannot be read, and then back or
+to another folder. The other machine must not lose them meanwhile.
+
 `soak-watch.py` runs every hour on a machine that is always on and reads
 that status over ssh. It mails once, through the program it is given
 (`--mail-command`), when the soak fails (with the first lines of the

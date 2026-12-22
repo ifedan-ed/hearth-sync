@@ -365,6 +365,59 @@ class Names(unittest.TestCase):
                               if os.path.islink(os.path.join(b, n))], [])
 
 
+class Reach(unittest.TestCase):
+    """`out_of_reach`: the record holds at every end, and a file that a
+    client deleted on the other machine meanwhile is noticed."""
+
+    def run_of(self, seed):
+        spec = importlib.util.spec_from_file_location("sync_e2e", os.path.join(HERE, "sync_e2e.py"))
+        e2e = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(e2e)
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        run = e2e.Run.__new__(e2e.Run)
+        run.args = argparse.Namespace(seed=seed)
+        run.rng, run.work, run.serial = random.Random(seed), tmp, 0
+        run.written, run.expected = e2e.Written(), e2e.Expected()
+        run.write_later, run.reused, run.held = [], {}, {}
+        run.acts, run.acts_lock = open(os.path.join(tmp, "acts.log"), "w"), threading.Lock()
+        self.addCleanup(run.acts.close)
+        run.size = lambda: run.rng.randrange(1, 200)
+        a, b = (argparse.Namespace(name=n, root=os.path.join(tmp, n)) for n in "ab")
+        os.mkdir(a.root)
+        run.mkdir(a, "held")
+        return e2e, run, a, b
+
+    @staticmethod
+    def synced(run, a, b):
+        """What a client does while nothing is out of reach."""
+        if not run.held:
+            shutil.rmtree(b.root, ignore_errors=True)
+            shutil.copytree(a.root, b.root)
+
+    def test_the_record_holds_and_every_kind_is_used(self):
+        for seed in range(4):
+            e2e, run, a, b = self.run_of(seed)
+            for _ in range(300):
+                self.synced(run, a, b)
+                run.out_of_reach(a, b, "held")
+            run.back_in_reach(a)
+            self.assertEqual(e2e.snapshot(a.root), run.expected.tree(), "seed %d" % seed)
+            self.assertEqual(set(run.reused), {"not-utf8", "other-accent", "unreadable"})
+            for base, dirs, names in os.walk(os.fsencode(a.root)):
+                for n in dirs + names:
+                    n.decode()
+
+    def test_a_file_lost_on_the_other_machine_is_noticed(self):
+        e2e, run, a, b = self.run_of(1)
+        while not run.held:
+            self.synced(run, a, b)
+            run.out_of_reach(a, b, "held")
+        os.remove(os.path.join(b.root, run.held["a"][2]))
+        with self.assertRaises(e2e.Failure):
+            run.back_in_reach(a)
+
+
 SLEEP = time.sleep
 
 if __name__ == "__main__":
