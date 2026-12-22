@@ -4083,6 +4083,30 @@ fn listing_untrue(
     }
 }
 
+/// What another side moved into the folder `entry`, which the person of
+/// device `me` deleted at `gone`, from elsewhere: it survives whole, with
+/// what this device added to it. Work's edit, made while the file was in
+/// another folder, went up as a conflict copy beside it after Desk had moved
+/// that folder into the one Work's person then deleted (seed 219218).
+fn moved_in_by_another_side(
+    w: &Witness,
+    hearth: &Hearth,
+    me: &str,
+    entry: u64,
+    gone: &str,
+) -> BTreeSet<u64> {
+    let inside: BTreeSet<u64> = hearth.subtree(entry).into_iter().collect();
+    let by_others = |id: &u64| {
+        let who = hearth.touched.get(id);
+        who.is_some_and(|who| who.iter().any(|d| d != me))
+    };
+    w.settled_exact
+        .iter()
+        .filter(|(at, id)| inside.contains(id) && by_others(id) && !within(at, gone))
+        .flat_map(|(_, id)| hearth.subtree(*id))
+        .collect()
+}
+
 /// The plan's 3.5, F, with R8 (the lead's rule after E45): a folder this
 /// device's person deleted since the last settled point (a delete, a
 /// retype, a rename into an ignored name: R21) disappears from Hearth as
@@ -4178,19 +4202,7 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
                 }
             }
         }
-        // What another side moved into the folder survives whole, with
-        // what this device added to it: Work's edit, made while the file
-        // was in another folder, went up as a conflict copy beside it
-        // after Desk had moved that folder into the one Work's person then
-        // deleted (seed 219218).
-        for (at, id) in &w.settled_exact {
-            if by_others(*id) && !within(at, gone) {
-                let below = hearth.subtree(*id);
-                if hearth.subtree(entry).contains(id) {
-                    keep.extend(below);
-                }
-            }
-        }
+        keep.extend(moved_in_by_another_side(w, hearth, me, entry, gone));
         // R21 part 3: what this device did not hold as synced, with all
         // below it, and the folders up to the deleted one.
         let below = hearth.subtree(entry);
