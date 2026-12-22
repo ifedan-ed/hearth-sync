@@ -2013,7 +2013,7 @@ mod tests {
             for left in link.e2ee_held.values_mut() {
                 *left = true;
             }
-            link.arm(NetFault::LoseAnswer, 1);
+            link.arm(NetFault::Lose, 1);
             assert_eq!(send(&mut link), 0, "allowed by the listing");
             let again = send(&mut link);
             assert_eq!(again, usize::from(!database_lost), "{database_lost}");
