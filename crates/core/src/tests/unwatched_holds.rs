@@ -150,14 +150,15 @@ fn n1_hearths_delete_of_a_held_item_is_taken_once_it_is_found() {
     assert_converged(&w, &e);
 }
 
-/// The name on the device of the folder whose base is `was` at the root.
-fn node_named(e: &Engine<MemStore>, was: &str) -> Option<String> {
-    let nodes = e.observe().expect("observable").nodes;
-    let folder = nodes.iter().find(|n| {
-        let base = n.synced.as_ref();
-        base.is_some_and(|s| s.name == was && s.kind == crate::ids::Kind::Folder)
-    })?;
-    folder.local_path.as_ref().map(LocalPath::display)
+/// The name of a folder at the root that stands under one of the engine's
+/// moving names, if one does.
+fn parked_folder(w: &World) -> Option<String> {
+    let files = w.fs.files();
+    let mut tops = files
+        .iter()
+        .filter(|f| f.path.0.len() > 1)
+        .map(|f| f.path.0[0].display());
+    tops.find(|n| crate::names::is_moving_name(n))
 }
 
 /// N2: two folders trade names on Hearth, and the device follows by way
@@ -189,15 +190,14 @@ fn n2_a_folder_skipped_under_a_moving_name_counts_as_unread() {
         let mut parked = None;
         for _ in 0..BOUND {
             let _ = step_or_wake(&mut w, &mut e);
-            parked = ["A", "B"]
-                .into_iter()
-                .filter_map(|f| node_named(&e, f))
-                .find(|n| crate::names::is_moving_name(n));
+            parked = parked_folder(&w);
             if parked.is_some() {
                 break;
             }
         }
-        let parked = parked.expect("one of them is parked on the way");
+        let Some(parked) = parked else {
+            panic!("neither was parked: {:?}", w.fs.user_files().keys());
+        };
         assert!(w.fs.exists(&[parked.as_str()]));
         w.fs.rename(&["W", "x.txt"], &[parked.as_str(), "x.txt"]);
         // The folder it left is read, and then everything.

@@ -86,6 +86,18 @@ fn folder(root: &Path, i: usize) -> std::path::PathBuf {
     root.join(format!("part{}/folder{i}", i / 100))
 }
 
+/// 500 new files in a new folder, hinted as a watcher would.
+fn upload(b: &mut Bench, root: &Path, name: &str, what: &str) {
+    fs::create_dir(root.join(name)).unwrap();
+    for k in 0..500 {
+        fs::write(root.join(format!("{name}/n{k}.txt")), format!("{name} {k}")).unwrap();
+    }
+    for hint in [LocalPath::root(), LocalPath::from_strs(&[name])] {
+        b.engine.notify(Event::FolderChanged(hint));
+    }
+    figure(what, &b.run());
+}
+
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn what_a_walk_and_held_deletes_cost_on_a_large_tree() {
@@ -126,6 +138,10 @@ fn what_a_walk_and_held_deletes_cost_on_a_large_tree() {
     figure("one delete, with the walk that confirms it", &b.run());
     assert_eq!(b.hearth.files().len(), files - 1);
 
+    upload(&mut b, &root, "before", "500 uploads with nothing held");
+    let there = files - 1 + 500;
+    assert_eq!(b.hearth.files().len(), there);
+
     // Held: a folder nobody may read, and a tenth of the files gone.
     let closed = root.join("closed");
     fs::create_dir(&closed).unwrap();
@@ -136,20 +152,16 @@ fn what_a_walk_and_held_deletes_cost_on_a_large_tree() {
     }
     let mut gone = 0;
     for i in 0..files / 100 {
-        fs::remove_dir_all(folder(&root, i)).unwrap();
-        gone += 1;
+        for entry in fs::read_dir(folder(&root, i)).unwrap() {
+            fs::remove_file(entry.unwrap().path()).unwrap();
+            gone += 1;
+        }
     }
     b.engine.notify(Event::WatcherOverflow);
-    figure(&format!("the walk that ends in {gone} folders held"), &b.run());
-    assert_eq!(b.hearth.files().len(), files - 1, "nothing deleted");
-    fs::create_dir(root.join("more")).unwrap();
-    for k in 0..500 {
-        fs::write(root.join(format!("more/n{k}.txt")), format!("new {k}")).unwrap();
-    }
-    b.engine.notify(Event::FolderChanged(LocalPath::root()));
-    b.engine
-        .notify(Event::FolderChanged(LocalPath::from_strs(&["more"])));
-    figure(&format!("500 uploads with {gone} folders held"), &b.run());
-    assert_eq!(b.hearth.files().len(), files - 1 + 500);
+    figure(&format!("the walk that ends in {gone} files held"), &b.run());
+    assert_eq!(b.hearth.files().len(), there, "nothing deleted");
+    let what = format!("500 uploads with {gone} files held");
+    upload(&mut b, &root, "after", &what);
+    assert_eq!(b.hearth.files().len(), there + 500);
     fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
 }
