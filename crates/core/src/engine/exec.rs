@@ -837,7 +837,7 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return Ok(false);
         };
-        let taken = |p: NodeId| {
+        let taken = |p: NodeId| -> crate::store::StoreResult<bool> {
             let listed = self.store.problem(&Subject::Node(p))?;
             Ok(listed.is_some_and(|x| x.kind == ProblemKind::MountPlaceTaken))
         };

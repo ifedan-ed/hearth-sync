@@ -152,7 +152,11 @@ deleted there and what is new in it is created: the person's change,
 exactly); a mount's folder this device synced is never taken by rule 2
 (E70), so the mount is listed `mount_root_missing`, the new folder is
 the person's own, listed `mount_place_taken`, and nothing is sent into
-or removed from the mount (the lead's ruling of 2026-12-02).
+or removed from the mount (the lead's ruling of 2026-12-02). While a
+folder is listed so, it is left as it is: what Hearth changes, moves,
+deletes or adds in what the person moved into it is not carried out there
+until the listing ends or the item leaves the folder; an unsent edit still
+goes up (`Planner::plan`; E112, ruled 2026-12-22).
 
 A volume without birth times (or a picture stored before birth times
 were kept: either reading without one). One rule, no guess:

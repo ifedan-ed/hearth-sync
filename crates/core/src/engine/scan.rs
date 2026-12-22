@@ -548,10 +548,10 @@ impl<S: Store> Engine<S> {
                 "it is not in its folder"
             };
             let why = format!("{HELD_MISSING}: {what}; {in_the_way}");
-            let stands = match self.store.problem(&Subject::Node(n))? {
-                None => false,
-                Some(p) => p.reason == why || !p.reason.starts_with(HELD_MISSING),
-            };
+            let stands = self
+                .store
+                .problem(&Subject::Node(n))?
+                .is_some_and(|p| p.reason == why || !p.reason.starts_with(HELD_MISSING));
             if !stands {
                 batch.push(self.problem_write(Subject::Node(n), ProblemKind::Denied, why, now)?);
                 for w in self.store.waiters_on(n)? {
@@ -606,8 +606,13 @@ impl<S: Store> Engine<S> {
         }
         while let Some(at) = todo.pop() {
             let fs = &mut self.outside(env)?.fs;
-            let Ok(Some(meta)) = fs.stat(&at) else {
-                continue;
+            let meta = match fs.stat(&at) {
+                Ok(Some(meta)) => meta,
+                Ok(None) | Err(FsError::NotFound | FsError::NotAFolder) => continue,
+                Err(_) => {
+                    out.closed = Some(at);
+                    continue;
+                }
             };
             let kind = match meta.kind {
                 EntryKind::File => Kind::File,
