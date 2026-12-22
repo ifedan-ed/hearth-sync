@@ -39,7 +39,21 @@ what the client runs: to be turned on for them once these differences are
 classed.
 
 Known limit: an item moved twice during the very scan that decides it,
-each time into a folder the scan has already read, is not found by it.
+each time into a folder the scan has already read, is not found by it,
+and is then deleted on Hearth. Proposed 2026-12-22, not built: when the
+deciding scan ends, wait one more quiet period (`missing_confirm_s`, 10 s)
+before confirming, the item still held. The watcher's hints of the second
+move come in that time (5 s at the latest, unless it is walking) and are
+read as any hint is, and the read finds the item. And ask the store's
+index (`held_elsewhere`) for a scanned item too, as is done for one the
+quiet rule decides. Cost: 10 s more before a delete reaches Hearth, one
+index lookup for each missing item, no other read of the disk; it ends
+whatever the person does meanwhile. The other form, "a hint came since the
+scan began, so scan again", costs a walk of the whole tree each time and
+never ends on a device where something is always being written. Not
+covered by either: the second folder is not watched, or its hint is later
+still. Only a second scan that agrees with the first would show that, at
+twice the walks for every group of deletes.
 
 Seed 20427 and the seven others: not touched until their logs are read
 (sim-trace.yml).
