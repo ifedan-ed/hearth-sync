@@ -4102,7 +4102,7 @@ fn moved_in_by_another_side(
     };
     w.settled_exact
         .iter()
-        .filter(|(at, id)| inside.contains(id) && by_others(id) && !within(at, gone))
+        .filter(|&(at, id)| inside.contains(id) && by_others(id) && !within(at, gone))
         .flat_map(|(_, id)| hearth.subtree(*id))
         .collect()
 }
