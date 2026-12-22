@@ -374,6 +374,11 @@ struct Device {
     store_cut: Option<u32>,
     /// The watcher misses the next change.
     watcher_miss: bool,
+    /// The watcher misses the folder the next moved item enters.
+    watcher_miss_entered: bool,
+    /// The host tells every engine that only a full scan confirms an item
+    /// gone (`Fault::ScansConfirm`).
+    scans_confirm: bool,
     /// Until this world time a change the watcher missed may be waiting
     /// for the periodic scan, or an item a closed file blocked for the
     /// engine's slow retry (`files_closed`): settling lets the time pass
@@ -513,6 +518,7 @@ impl Device {
             engine.store_mut().fail_writes_after(Some(n as usize));
         }
         self.engine = Some(engine);
+        self.host_speaks_for_its_watcher();
         self.quiet = false;
         self.waited = false;
         self.paused = None;
@@ -522,6 +528,16 @@ impl Device {
 }
 
 impl Device {
+    /// What a host with a real watcher tells every engine it starts
+    /// (`Fault::ScansConfirm`), before the engine's first step.
+    fn host_speaks_for_its_watcher(&mut self) {
+        if self.scans_confirm
+            && let Some(e) = self.engine.as_mut()
+        {
+            e.notify(Event::OnlyAFullScanConfirms);
+        }
+    }
+
     /// Another program closed files it held open on this device, at world
     /// time `now_ns` (the scenario's `in-use-end`, or a settle lifting
     /// every `in-use`). Nothing tells the engine a file was closed: it
@@ -778,6 +794,8 @@ impl<'r> World<'r> {
                     retry_at: None,
                     store_cut: None,
                     watcher_miss: false,
+                    watcher_miss_entered: false,
+                    scans_confirm: false,
                     missed_until: None,
                     confirm_pending: false,
                     root_came_back: false,
@@ -2190,6 +2208,7 @@ impl<'r> World<'r> {
         // The disk and the link share the watch: it watches the new store.
         dev.disk.boundary.attach(&mut store);
         dev.engine = Some(Engine::new(store, dev.cfg.clone()).expect("valid settings"));
+        dev.host_speaks_for_its_watcher();
         dev.store_cut = None;
         dev.link.forget_seen();
         dev.paused = None;
@@ -3136,6 +3155,15 @@ impl<'r> World<'r> {
                 *dev.fired.entry("watcher-miss").or_default() += 1;
                 dev.missed_until = Some(now_ns.saturating_add(rescan_ns));
             } else if let Some(e) = dev.engine.as_mut() {
+                // A move touches the place left and the place entered, in
+                // this order (`person_on_device`).
+                let mut touched = touched;
+                if dev.watcher_miss_entered && touched.len() == 2 {
+                    dev.watcher_miss_entered = false;
+                    *dev.fired.entry("watcher-miss-entered").or_default() += 1;
+                    dev.missed_until = Some(now_ns.saturating_add(rescan_ns));
+                    touched.truncate(1);
+                }
                 // A host drops what its watcher says of the engine's own
                 // folder (docs/core-design.md, "What a host must do").
                 let own = |p: &LocalPath| p.0.first().is_some_and(|n| n.0 == b".hearthsync");
@@ -3551,6 +3579,11 @@ impl<'r> World<'r> {
                 }
             }
             Fault::WatcherMiss => dev.watcher_miss = true,
+            Fault::WatcherMissEntered => dev.watcher_miss_entered = true,
+            Fault::ScansConfirm => {
+                dev.scans_confirm = true;
+                dev.host_speaks_for_its_watcher();
+            }
             Fault::NetworkChange => {
                 // R25: a settled engine told only that the network
                 // changed starts a new wait and does nothing else. Its
