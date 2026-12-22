@@ -145,6 +145,12 @@ pub struct RunConfig {
     /// it untrue (review N25); a generated scenario's acts are drawn
     /// blindly and one that finds nothing to act on is only logged.
     pub require_acts: bool,
+    /// Whether every device's host tells its engines, from the start,
+    /// that only a full scan confirms an item gone, as the client's host
+    /// does (`Event::OnlyAFullScanConfirms`). A generated scenario runs
+    /// the engine the way the client runs it (ruled 2026-12-22); a named
+    /// one says so itself where it means it (`fault scans-confirm`).
+    pub scans_confirm: bool,
     /// See `Sabotage`.
     pub sabotage: Option<Sabotage>,
     /// Whether the log of a run the model judged carries what the model's
@@ -164,6 +170,7 @@ impl RunConfig {
             max_interleave: 12,
             require_faults: true,
             require_acts: true,
+            scans_confirm: false,
             sabotage: None,
             model_trace: false,
         }
@@ -176,6 +183,7 @@ impl RunConfig {
         RunConfig {
             require_faults: false,
             require_acts: false,
+            scans_confirm: true,
             ..RunConfig::named()
         }
     }
@@ -748,7 +756,8 @@ impl<'r> World<'r> {
         let hearth = Rc::new(RefCell::new(Hearth::new(time.clone(), sc.seed, &sc.mounts)));
         hearth.borrow_mut().blocks = sc.blocks;
         hearth.borrow_mut().batch = sc.batch;
-        let devices = (7000u64..)
+        let scans_confirm = cfg.scans_confirm;
+        let mut devices: Vec<Device> = (7000u64..)
             .zip(&sc.devices)
             .map(|(volume_id, spec)| {
                 let dead = Rc::new(Cell::new(false));
@@ -795,7 +804,7 @@ impl<'r> World<'r> {
                     store_cut: None,
                     watcher_miss: false,
                     watcher_miss_entered: false,
-                    scans_confirm: false,
+                    scans_confirm,
                     missed_until: None,
                     confirm_pending: false,
                     root_came_back: false,
@@ -831,6 +840,9 @@ impl<'r> World<'r> {
                 }
             })
             .collect();
+        for dev in &mut devices {
+            dev.host_speaks_for_its_watcher();
+        }
         let mut w = World {
             hearth,
             time,

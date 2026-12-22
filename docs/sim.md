@@ -895,7 +895,11 @@ The content a race saves is `c90000` for the scenario's first race,
 
 In a named scenario every act must be carried out: one that finds
 nothing to act on is a finding `scenario[Run]` at that act (review N25).
-A generated scenario's acts are drawn blindly and only logged.
+A generated scenario's acts are drawn blindly and only logged. It also
+runs the engine the way the client does: every device's host tells its
+engines that only a full scan confirms an item gone
+(`RunConfig::scans_confirm`); a named scenario says so itself
+(`fault "<device>" scans-confirm`).
 
 An `expect` line is checked against the world at that point of the run
 (no engine step is taken before it); one that does not hold is a finding

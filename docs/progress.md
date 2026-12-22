@@ -35,9 +35,9 @@ change what every engine does, with or without the event, so runs with a
 denied folder or a name taken again may end otherwise. Each difference is
 to be classed. The reference model's rule for an item gone while a folder
 cannot be read is its author's to write; it is not touched here. The
-generated sets still run an engine without `scans-confirm`, which is not
-what the client runs: to be turned on for them once these differences are
-classed.
+generated sets run with `scans-confirm` from the commit after those of the
+findings (ruled 2026-12-22: the tests run the way the client runs); what
+that changes is to be classed from its first run.
 
 Known limit: an item moved twice during the very scan that decides it,
 each time into a folder the scan has already read, is not found by it,
