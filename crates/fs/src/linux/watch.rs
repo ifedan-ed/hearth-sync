@@ -24,7 +24,11 @@
 //!   folder's watches keep working under the new path without being
 //!   added again.
 //! - `by_name` is the reverse index of `nodes` (parent, name) -> watch,
-//!   kept in step with it by `insert` and `unlink_row` only.
+//!   kept in step with it by `insert` and `unlink_row`. Only within one
+//!   read of the queue may a watch have a row and no entry here: its
+//!   folder is told to have left the place, or another to have taken it,
+//!   and where it went is still to be read (`Moves`). At the end of the
+//!   read such a watch is dropped with everything below it.
 //! - A hint not yet told is kept by watch, not by path, and its path is
 //!   computed at the moment it is told: a folder renamed or moved in the
 //!   quiet period before its hint is hinted under its present path. A
@@ -56,9 +60,9 @@
 //! - A place where nothing was found, or where something other than its row
 //!   says is found, is kept and looked at again, at most once in
 //!   `Timing::quiet`. Nothing found for `Timing::max_delay`: the folder is
-//!   gone (its parent was hinted at its event). A row that twice does not agree
-//!   with the disk: the rows cannot be trusted, and the watcher does what
-//!   it does after lost events. Of places that nothing was found at,
+//!   gone (its parent was hinted at its event). A row that twice does not
+//!   agree with the disk: the rows cannot be trusted, and the watcher does
+//!   what it does after lost events. Of places that nothing was found at,
 //!   `PLACES_KEPT` are kept; more, and the same is done.
 //! - What a folder held when its watch was placed may be news to the
 //!   engine at any depth (it may have read the folder before the watch was
@@ -170,7 +174,7 @@ impl Timing {
         quiet: Duration::from_millis(500),
         max_delay: Duration::from_secs(5),
         root_check: Duration::from_secs(5),
-        recheck: Duration::from_secs(6 * 3600),
+        recheck: Duration::from_hours(6),
     };
 }
 
