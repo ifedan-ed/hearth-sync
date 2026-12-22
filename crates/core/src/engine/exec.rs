@@ -3341,7 +3341,28 @@ impl<S: Store> Engine<S> {
                 }
                 a
             }
-            (None, None) => return fail(Fail::replan().rescan(l.parent)),
+            (None, None) => {
+                // Resumed after a cut between the replaced file's removal
+                // (`download_take_away`, which examined it first) and the
+                // record: nothing is left to examine. With the file the
+                // journal names at the target, only the record is missing,
+                // and it is written from a look at it. Planned again, the
+                // device held Hearth's content with the base of the one
+                // before; a change of Hearth's meanwhile made the engine's
+                // own download the person's edit, kept as a conflict copy
+                // and sent (E109, the simulator's seed 217366).
+                let at_target = match self.outside(env)?.fs.stat(&target) {
+                    Ok(m) => m.map(|m| m.file_id),
+                    Err(e) => return fail(Fail::fs(&e)),
+                };
+                if at_target.is_none() || at_target != t.new_file_id {
+                    return fail(Fail::replan().rescan(l.parent));
+                }
+                return match self.download_done_writes(env, &op, rec, &l, &target)? {
+                    Ok(w) => Ok(Outcome::Done(w)),
+                    Err(e) => fail(Fail::fs(&e)),
+                };
+            }
             (Some(om), _) if Some(om.file_id) == t.new_file_id => {
                 // The download itself is under the temporary name: the
                 // swap is not there (finding 2). The journal is never

@@ -72,9 +72,9 @@ From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
   `mount_place_taken`, though what was in it was what Hearth held, and the
   share did not sync there until the person moved the folder. Nothing was
   lost or sent. The same loss with the folder there was always right.
-- E109 (217366, the model alone; 216205 and 215273 read alike, no log): a
-  device is stopped between putting Hearth's new version of a file in
-  place and recording it. When Hearth changes the file again, the device
+- E109 (217366, the model alone; fixed. 216205 and 215273 read alike, no
+  log): a device is stopped between putting Hearth's new version of a file
+  in place and recording it. When Hearth changes the file again, the device
   takes the version it had put there for the person's edit and keeps it as
   a conflict copy, which goes up. A copy too many, nothing lost.
 - 217048 (only with `scans-confirm`, on one commit): a `denied` listing
