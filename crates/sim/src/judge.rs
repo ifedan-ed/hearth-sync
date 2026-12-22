@@ -297,9 +297,14 @@ pub struct Witness {
     /// the world's to say any more.
     history_lost: bool,
     /// Whether that loss was since the last settled point: the new engine
-    /// may not have paired anything yet, so a removal by the person is not
-    /// known to be one (`base_lost`; seed 215285).
+    /// may not have paired anything yet, so a removal by the person may
+    /// not be known to be one (`base_lost`).
     base_unformed: bool,
+    /// The mounts whose folder the person removed in that time. The world
+    /// cannot see whether the new engine had paired it: both a mount listed
+    /// `mount_root_missing` and a folder made again are right (seeds
+    /// 215286 and the shrunk 215285).
+    mounts_folder_maybe_removed: BTreeSet<String>,
     /// The paths (NFC) a person's act on this device put an item at since
     /// the last settled point: a creation, a new folder, a copy's or a
     /// rename's target, a retype.
@@ -520,6 +525,7 @@ impl Witness {
         self.settled_items.clear();
         self.settled_ids.clear();
         self.settled_exact.clear();
+        self.mounts_folder_maybe_removed.clear();
         self.mounts_folder_removed.clear();
         self.mount_folders.clear();
         self.made_again.clear();
@@ -713,6 +719,7 @@ impl Witness {
         self.told_present = present.into_iter().collect();
         let told = &self.told_present;
         self.mounts_folder_removed.retain(|m| told.contains(m));
+        self.mounts_folder_maybe_removed.retain(|m| told.contains(m));
     }
 
     /// Whether the mount was present by the last answer to `mounts` the
@@ -743,9 +750,17 @@ impl Witness {
     /// the folder with the mount finds no folder there, and makes it.
     pub fn mount_folder_removed(&mut self, mount: &str) {
         if self.base_unformed {
+            self.mounts_folder_maybe_removed.insert(mount.to_owned());
             return;
         }
         self.mounts_folder_removed.insert(mount.to_owned());
+    }
+
+    /// Whether the device knows, or may know, that its person removed this
+    /// mount's folder (`mount_folder_removed`).
+    fn may_hold_removed(&self, mount: &str) -> bool {
+        self.mounts_folder_removed.contains(mount)
+            || self.mounts_folder_maybe_removed.contains(mount)
     }
 
     /// A person's act on the device took away the folder at `gone` while
@@ -1428,7 +1443,7 @@ fn i3(w: &Witness, f: &StepFacts<'_>, on_disk: &BTreeSet<Hash>, out: &mut Vec<Fo
             if let Some(m) = f.hearth_now.state.mounts.iter().find(|m| {
                 m.present
                     && !m.path.is_empty()
-                    && w.mounts_folder_removed.contains(&m.id)
+                    && w.may_hold_removed(&m.id)
                     && within(&r.path, &m.path)
                     && !made_again_under_its_number(w, f.disk, m)
             }) {
@@ -3790,7 +3805,7 @@ fn listing_untrue(
                     m.present
                         && (key(kind, &m.path) == key(kind, at)
                             || (l.is_none() && node.is_some_and(|n| n.mount.0 == m.id)))
-                        && w.mounts_folder_removed.contains(&m.id)
+                        && w.may_hold_removed(&m.id)
                 }),
                 "no present mount is at that place whose folder the device's person deleted or retyped since its history began",
             )
@@ -3842,7 +3857,7 @@ fn listing_untrue(
             let removed = f.hearth.state.mounts.iter().any(|m| {
                 m.present
                     && key(kind, &m.path) == key(kind, &any_path)
-                    && w.mounts_folder_removed.contains(&m.id)
+                    && w.may_hold_removed(&m.id)
             });
             // A file of the person's at a mount's place is theirs as a
             // folder with something in it is (the lead on
@@ -5178,15 +5193,18 @@ mod tests {
         assert_eq!(judge(78), ["I8"]);
     }
 
-    /// Seed 215285: the state database is lost, and the person deletes a
-    /// share's folder before the new engine has paired it: no removal the
-    /// device could know of. After the next settled point it is one.
+    /// The shrunk seed 215285 and 215286: the state database is lost, and
+    /// the person deletes a share's folder before the next settled point.
+    /// The new engine may know of it or not: the listing is not asked for,
+    /// and is true where it is given. After the next settled point a
+    /// removal is one, as ever.
     #[test]
-    fn a_mounts_folder_removed_before_the_new_base_forms_is_no_known_removal() {
+    fn a_mounts_folder_removed_before_the_new_base_forms_may_be_known_or_not() {
         let mut w = Witness::default();
         w.base_lost();
         w.mount_folder_removed("m");
-        assert!(w.mounts_folder_removed.is_empty());
+        assert!(w.mounts_folder_removed.is_empty() && w.may_hold_removed("m"));
+        assert!(!w.may_hold_removed("other"));
         w.settled();
         w.mount_folder_removed("m");
         assert!(w.mounts_folder_removed.contains("m"));

@@ -1,6 +1,6 @@
 # found: on e3264aa (seed 215285, the model's scenarios, shrunk), the simulator's own fault:
 # Lap's database is lost, and the person deletes the share's folder before the new engine has paired it. It is made again, as after any loss (R13); the world's judge held the removal to be known.
-# fixed: the judge records no such removal until the next settled point after a loss.
+# fixed: after a loss, until the next settled point, the judge takes either answer. (The full seed fails for another reason, E108.)
 # outcome: pass
 # status: fixed
 hearth-sync-scenario 2
