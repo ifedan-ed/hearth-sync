@@ -734,6 +734,11 @@ words, which the model does not know:
                                             into it there; a settle ends it
                                             unused
     fault "<device>" watcher-overflow|watcher-miss
+    fault "<device>" watcher-miss-entered   the next moved item: the folder it
+                                            left is told, the one it entered not
+    fault "<device>" scans-confirm          from here on the host tells every
+                                            engine that only a full scan confirms
+                                            an item gone, as the client's does
     fault "<device>" network-change         the host says the network changed
     fault "<device>" signed-out|revoked|client-refused|account-disabled|api-unsupported
     fault "<device>" served                 Hearth serves the device again
@@ -890,7 +895,11 @@ The content a race saves is `c90000` for the scenario's first race,
 
 In a named scenario every act must be carried out: one that finds
 nothing to act on is a finding `scenario[Run]` at that act (review N25).
-A generated scenario's acts are drawn blindly and only logged.
+A generated scenario's acts are drawn blindly and only logged. It also
+runs the engine the way the client does: every device's host tells its
+engines that only a full scan confirms an item gone
+(`RunConfig::scans_confirm`); a named scenario says so itself
+(`fault "<device>" scans-confirm`).
 
 An `expect` line is checked against the world at that point of the run
 (no engine step is taken before it); one that does not hold is a finding
@@ -999,6 +1008,9 @@ the order first found and the path of the first, for example
   20400 to 20799 of review 2026-12-01 P1, with the findings its seeds
   were classed under (`quick --model --first 20400 --count 400 --expect
   crates/sim/quick-expected-20400.txt`); not run in CI.
+- `crates/sim/quick-expected-215000.txt`: the same for the ranges 215000 to
+  218399 of the watcher's review (2026-12-22), run in parts by
+  sim-final.yml.
 - `crates/sim/seeds/*.txt`: an archived seed says `# status: open` with
   its `# outcome:`, or `# status: fixed`; the archive test fails on any
   other result. `# status: unreached` (with an `# unreached:` line) is a
@@ -1143,7 +1155,7 @@ should know:
   | `admin restore-by-hand` | `admin restore` | `Event::Admin(Restore)` where it is made, the epochs unchanged |
   | the guard's finding of a restore by hand (at a request or a restart, when it renews the epochs) | - | `SimEvent::RestoreFound`, the model's `Event::Admin(RestoreFound)` with Hearth as the finding left it; at a request it lands inside that device's engine step, the device shown as the step found it (the lead's ruling on MQ11) |
   | `fault restore-under-write` | the same | `Event::Fault(RestoreUnderWrite)` when armed; when it takes effect `Event::Admin(Restore)`, with Hearth as the restore left it, just before the request it landed under |
-  | `fault duplicate`, `watcher-overflow`, `watcher-miss` | left out | no event |
+  | `fault duplicate`, `watcher-overflow`, `watcher-miss`, `watcher-miss-entered`, `scans-confirm` | left out | no event |
   | `fault reboot <s>` | left out | `EngineAction::Died` where the reboot stops the process (its restart is a new life: hello and the feed are a start-up's, R25); the time off shows as time passing without the device's `on_time` |
   | `fault reuse-number` | left out | no event: a reused number is the disk's own doing |
   | a device on NFS | the model's `nfs` (model-fix 3f54258): judged as any other, its checker accepting the readings the plan's limits leave open | judged |

@@ -1,0 +1,59 @@
+# What a few generated seeds did, step by step: for a failure of the
+# simulator that is to be understood before anything is changed for it
+# (AGENTS.md: a failure is classed, never listed to make a build green).
+# Each seed's scenario and the last lines of its log are printed and kept
+# as an artifact; a second job shrinks each. A seed that fails does not
+# fail the job: the log is what is asked for.
+#
+# Started by hand, or by a branch named `sim-trace-<commit>` (a copy made
+# by the coordinator's mirror route, as for sim-final.yml), which has no
+# inputs and takes the defaults written here.
+name: sim-trace
+
+on:
+  push:
+    branches: ["sim-trace-*"]
+  workflow_dispatch:
+    inputs:
+      seeds:
+        description: the seeds, separated by spaces
+        default: "20427 20498 20701 215019 215065 215073 215285 215301"
+      tail:
+        description: how many lines of each log
+        default: "600"
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  SEEDS: ${{ inputs.seeds || '20427 20498 20701 215019 215065 215073 215285 215301' }}
+  TAIL: ${{ inputs.tail || '600' }}
+
+jobs:
+  trace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Each seed's log
+        run: |
+          ulimit -c 0
+          mkdir -p out
+          cargo build -q --release --locked -p hearth-sync-sim --features model
+          for s in $SEEDS; do
+            # A seed names one scenario of each generator, the simulator's
+            # and the model's; a set takes one of the two. Both here.
+            target/release/hearth-sim seeds --model --tail "$TAIL" "$s" > "out/$s-sim.txt" 2>&1 || true
+            target/release/hearth-sim seeds --model --from-model --tail "$TAIL" "$s" > "out/$s-model.txt" 2>&1 || true
+            head -3 "out/$s-sim.txt" "out/$s-model.txt"
+          done
+      - name: Each seed shrunk
+        run: |
+          ulimit -c 0
+          for s in $SEEDS; do
+            target/release/hearth-sim quick --model --first "$s" --count 1 --shrink 300 --print-shrunk > "out/$s-shrunk.txt" 2>&1 || true
+            cat "out/$s-shrunk.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sim-traces
+          path: out/

@@ -1,0 +1,15 @@
+# found: on e3264aa (seed 215065, the model's scenarios, shrunk), both judges' own fault:
+# a folder is refused e2ee_required, Lap's database is lost, the new engine sends the folder after its first listing, the answer is lost, and it sends it again. It had heard of no refusal; the judges counted the one from before the loss.
+# fixed: ruled 2026-12-22, that history alone allows the send (`Link::e2ee_unheard`, the model's `check_e2ee_refusals`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 215065
+device "Lap" ext4 +0
+---
+web create "f12.txt" c10
+admin e2ee-required on
+"Lap" mkdir "d15"
+settle
+fault "Lap" db-deleted
+fault "Lap" lose-answer 1

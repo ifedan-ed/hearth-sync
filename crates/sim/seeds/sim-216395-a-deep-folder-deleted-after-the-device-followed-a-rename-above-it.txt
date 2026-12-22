@@ -1,0 +1,34 @@
+# found: on e3264aa (seed 216395, the model's scenarios, shrunk), the simulator's own fault:
+# as 20427, with the rename in a folder above the one the person deletes.
+# fixed: as 20427.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 216395
+device "Lap" ext4 -18000
+device "Desk" ext4 +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web mkdir "d3"
+web create "f7.txt" c4
+settle
+"Desk" rename "d2" "d9"
+"Lap" delete "d2"
+web mkdir "d10"
+web mkdir "d10/level-547"
+web mkdir "d10/level-547/level-155"
+web mkdir "d10/level-547/level-155/level-171"
+web mkdir "d10/level-547/level-155/level-171/level-624"
+web mkdir "d10/level-547/level-155/level-171/level-624/level-655"
+web mkdir "d10/level-547/level-155/level-171/level-624/level-655/level-438"
+web mkdir "d10/level-547/level-155/level-171/level-624/level-655/level-438/level-385"
+web mkdir "d10/level-547/level-155/level-171/level-624/level-655/level-438/level-385/p15"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+web rename "d10" "d11"
+web rename "d11/level-547/level-155/level-171/level-624/level-655/level-438/level-385" "d12"
+"Desk" rename "d11/level-547/level-155/level-171/level-624/level-655/level-438/level-385" "d11/level-547/level-155/level-171/d13"
+"Lap" delete "d11/level-547/level-155/level-171/level-624/level-655/level-438/level-385"

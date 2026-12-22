@@ -1,0 +1,14 @@
+# The ranges of the watcher's review (2026-12-22), docs/sim-findings.md:
+# 215000 to 215399, 216000 to 216399, 217000 to 217399, 218000 to 218399.
+# Run each with `quick --model --first N --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt`.
+seed-215019 E107 I10 unsyncable items listed and untouched[Model] @"Team"
+seed-215073 M40 scenario[Run]+runner rule[Model]+I8 equal after convergence[Model]
+seed-215273 E109 I7 convergence and quiescence[Model] @"f3 (conflict Lap, 2026-11-25 17.04.42).txt"
+seed-215285 E108 I10[World]+I10 unsyncable items listed and untouched[Model] @"Team"
+seed-216075 M39 I8 equal after convergence[Model] @"COM\u{b9}/.DS_Store"
+seed-216383 E108 I10 unsyncable items listed and untouched[Model] @"Team"
+seed-217183 M38 I3 no remote write without a seen condition[Model] @"Club/d8"
+seed-217366 E109 I7 convergence and quiescence[Model] @"Team/n1.jpg/n3 (conflict Work, 2026-11-25 14.03.22).pdf"
+seed-218031 M41 I10 unsyncable items listed and untouched[Model] @"d7/level-329/f14.txt"
+seed-218199 M42 R52[World] @".hearthsync/f12.txt"
+seed-218215 E112 I10 unsyncable items listed and untouched[Model] @"Team/d8/f4.txt"

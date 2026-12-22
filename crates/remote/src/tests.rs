@@ -1478,8 +1478,14 @@ fn r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token() {
     assert_eq!(a.changed, Vec::<MountId>::new());
     let waits = server.to("/api/v1/sync/wait");
     assert_eq!(waits.len(), 2);
-    assert_eq!(bearer(&waits[0]), TOKEN);
-    assert_eq!(bearer(&waits[1]), TOKEN_2);
+    // Each token asked once. Not in which order they arrived: the first
+    // wait was given up before its request need have left, on a thread of
+    // its own, so on a busy machine the second can reach the server first
+    // (seen on Windows, 2026-12-22).
+    for token in [TOKEN, TOKEN_2] {
+        let asked = waits.iter().filter(|w| bearer(w) == token).count();
+        assert_eq!(asked, 1, "{token}");
+    }
     assert_eq!(server.to("/api/v1/sync/device/token/rotate").len(), 1);
 }
 

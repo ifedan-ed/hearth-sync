@@ -247,6 +247,9 @@ impl<S: Store> Engine<S> {
         let mut rows: Vec<(NodeId, NameKey, NameKey)> = Vec::new();
         for c in self.store.local_children(folder)? {
             if let Some(l) = self.store.node(c)?.and_then(|r| r.local)
+                // One that lost its name to another item keeps none: the
+                // start's scan finds it or misses it (`Engine::displace`).
+                && !super::scan::is_displaced_key(&l.key)
                 && let Some(new) = crate::names::name_key(&l.name, &self.cfg.volume)
             {
                 rows.push((c, l.key, new));
@@ -675,48 +678,7 @@ impl<S: Store> Engine<S> {
                 batch.push(Write::MarkDirty(op.node));
             }
         }
-        // Every listed item is planned again at a start: what the engine
-        // kept in memory about why it waits (the node holding its name, an
-        // owner's full quota) is gone, and the plan finds it again. Not an
-        // item listed for a lock, a full quota or a scan Hearth could not
-        // make (R46's slow retry): its write went out and was refused,
-        // nothing Hearth can tell says the refusal is over, and planning it
-        // now would send the same write again with no news between (E23;
-        // review 2026-11-29 delta, F3). It waits, durably listed, for the
-        // slow timer's period from this start, or for a change of the item
-        // on either side, as it did before the start.
-        for p in self.store.problems()? {
-            if let crate::tree::Subject::Node(n) = p.subject {
-                if p.kind == crate::tree::ProblemKind::NameClash {
-                    self.clash_not_decided.insert(n);
-                }
-                // A mount's folder read gone and not found since: the
-                // scans' note of it (`absent_roots`) is memory, and comes
-                // back from its listing, so that a folder made at the
-                // place while the engine was stopped is judged as one made
-                // after the folder was seen missing (`folder_known_here`).
-                // Without it, a start took a share's folder made again
-                // empty for the share's, emptied, and deleted its files on
-                // Hearth. Whatever the folder's base: a restore of Hearth
-                // drops the base with the rest of what the device held of
-                // the mount (6.8), but not the device's knowledge that the
-                // person removed its folder, which the running engine
-                // keeps (the ruling of 2026-12-02, point 1; the
-                // simulator's seed 24037: kept by the running engine, gone
-                // after a start, the mount no longer listed). What ends
-                // the hold takes the listing with it: a replaced root
-                // confirmed (`confirm_replaced_root`, E56), a lost
-                // database.
-                if p.kind == crate::tree::ProblemKind::MountRootMissing
-                    && self.store.node(n)?.is_some()
-                {
-                    self.absent_roots.insert(n);
-                }
-                if !p.kind.waits_for_the_slow_retry() && self.store.node(n)?.is_some() {
-                    batch.push(Write::MarkDirty(n));
-                }
-            }
-        }
+        self.listed_items_at_start(&mut batch)?;
         self.commit(batch)?;
         // Files in the temp folder that no operation names are taken in
         // once the mounts are known (`adopt_orphan_temps`).
@@ -745,6 +707,58 @@ impl<S: Store> Engine<S> {
         let due = self.slow_retries_due(now, false)?;
         self.commit(due)?;
         Ok(true)
+    }
+
+    /// Every listed item is planned again at a start: what the engine
+    /// kept in memory about why it waits (the node holding its name, an
+    /// owner's full quota) is gone, and the plan finds it again. Not an
+    /// item listed for a lock, a full quota or a scan Hearth could not
+    /// make (R46's slow retry): its write went out and was refused,
+    /// nothing Hearth can tell says the refusal is over, and planning it
+    /// now would send the same write again with no news between (E23;
+    /// review 2026-11-29 delta, F3). It waits, durably listed, for the
+    /// slow timer's period from this start, or for a change of the item
+    /// on either side, as it did before the start.
+    fn listed_items_at_start(&mut self, batch: &mut Vec<Write>) -> EngineResult<()> {
+        for p in self.store.problems()? {
+            if let crate::tree::Subject::Node(n) = p.subject {
+                if p.kind == crate::tree::ProblemKind::NameClash {
+                    self.clash_not_decided.insert(n);
+                }
+                // Held as missing by the run before (`hold_missing`), which
+                // is memory: this start's scan finds it, or misses it and
+                // decides afresh.
+                if p.reason.starts_with(super::scan::HELD_MISSING) {
+                    batch.push(Write::DelProblem(p.subject.clone()));
+                }
+                // A mount's folder read gone and not found since: the
+                // scans' note of it (`absent_roots`) is memory, and comes
+                // back from its listing, so that a folder made at the
+                // place while the engine was stopped is judged as one made
+                // after the folder was seen missing (`folder_known_here`).
+                // Without it, a start took a share's folder made again
+                // empty for the share's, emptied, and deleted its files on
+                // Hearth. Whatever the folder's base: a restore of Hearth
+                // drops the base with the rest of what the device held of
+                // the mount (6.8), but not the device's knowledge that the
+                // person removed its folder, which the running engine
+                // keeps (the ruling of 2026-12-02, point 1; the
+                // simulator's seed 24037: kept by the running engine, gone
+                // after a start, the mount no longer listed). What ends
+                // the hold takes the listing with it: a replaced root
+                // confirmed (`confirm_replaced_root`, E56), a lost
+                // database.
+                if p.kind == crate::tree::ProblemKind::MountRootMissing
+                    && self.store.node(n)?.is_some()
+                {
+                    self.absent_roots.insert(n);
+                }
+                if !p.kind.waits_for_the_slow_retry() && self.store.node(n)?.is_some() {
+                    batch.push(Write::MarkDirty(n));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// R24 (d): every download caught between its swap and its check is

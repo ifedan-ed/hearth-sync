@@ -86,6 +86,10 @@ jobs:
             named --model --expect crates/sim/scenarios/known-failures.txt --write-expected out/named-expected.txt \
             then quick --model --shrink 0 --expect crates/sim/quick-expected.txt --write-expected out/quick-expected.txt \
             then quick --model --first 20400 --count 400 --shrink 0 --expect crates/sim/quick-expected-20400.txt --write-expected out/quick-expected-20400.txt \
+            then quick --model --first 215000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
+            then quick --model --first 216000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
+            then quick --model --first 217000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
+            then quick --model --first 218000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
             then quick --model --first "$FRESH_FIRST" --count "$FRESH_COUNT" --shrink 300 --print-shrunk --archive out/fresh-seeds --commit "${{ github.sha }}" --write-expected out/fresh-expected.txt \
             then determinism --count 50 --model \
             then archive --model \

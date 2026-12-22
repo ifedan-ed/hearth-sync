@@ -4593,6 +4593,16 @@ impl<'a> Planner<'a> {
                 }
                 continue;
             }
+            // The holder is missing on the disk, not yet confirmed gone
+            // (or in a folder that is): whether it leaves the name by a
+            // move, by a delete, or not at all is not known yet. Its
+            // picture says it is still there, and this item, which stands
+            // at that very place, would step aside for it.
+            if !self.unconfirmed.is_empty()
+                && let Some(m) = view::local_ancestor_in(self.store, o, self.unconfirmed)?
+            {
+                return Ok(Target::Wait(Some(m)));
+            }
             if o_remote_only && me_local_only {
                 return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
             }

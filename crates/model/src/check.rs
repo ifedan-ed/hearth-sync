@@ -1163,6 +1163,12 @@ fn taken_places<'f>(facts: &Facts<'f>) -> Vec<(String, &'f String)> {
 /// before its cursor reaches: a lost database, a restore, an expired
 /// cursor), and at no other time: not on the slow timer (6.7).
 ///
+/// A device whose state database was lost has heard of no refusal until
+/// one is answered to it again (ruled 2026-12-22): its create whose answer
+/// was lost ([`Outcome::Failed`]) uses up no retry. Only that history:
+/// refused, the database lost, sent, the answer lost, sent again. After a
+/// refusal it did hear, a lost answer allows nothing.
+///
 /// - I7, at every create a device sends at a path Hearth refused it
 ///   `e2ee_required`: it is a retry one of those items allows, at most
 ///   one per item, unless its person acted at the folder or above it
@@ -1181,6 +1187,9 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
     // has allowed since; and every one refused in the run, to be listed
     // while it stays.
     let mut refused: BTreeMap<(String, String), usize> = BTreeMap::new();
+    // Of those, the ones refused before the device lost its database and
+    // not answered so since.
+    let mut unheard: BTreeSet<(String, String)> = BTreeSet::new();
     let mut ever: BTreeSet<(String, String)> = BTreeSet::new();
     let mut policy_on = false;
     for (i, step) in trace.steps.iter().enumerate() {
@@ -1206,6 +1215,13 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
                     *allowed += 1;
                 }
             }
+        }
+        if let Event::Fault {
+            device,
+            fault: FaultOp::DbDeleted,
+        } = &step.event
+        {
+            unheard.extend(refused.keys().filter(|(dev, _)| dev == device).cloned());
         }
         if matches!(step.event, Event::Settled) && policy_on {
             out.extend(unlisted_refused_folders(i, &step.after, &ever));
@@ -1252,7 +1268,7 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
                     "a create refused e2ee_required is retried only once on each policy item of the feed or listing of home (contracts (p), (q), 6.6 rule 10)".into(),
                     format!("sent again: {:?}", w.op),
                 ));
-            } else {
+            } else if !(r.outcome == Outcome::Failed && unheard.contains(&key)) {
                 *allowed -= 1;
             }
             if matches!(r.outcome, Outcome::Done | Outcome::AnswerLost) {
@@ -1269,6 +1285,7 @@ pub fn check_e2ee_refusals(trace: &Trace) -> Vec<Violation> {
         }
         if r.outcome == Outcome::Refused(403, "e2ee_required".into()) {
             ever.insert(key.clone());
+            unheard.remove(&key);
             refused.entry(key).or_insert(0);
         }
     }

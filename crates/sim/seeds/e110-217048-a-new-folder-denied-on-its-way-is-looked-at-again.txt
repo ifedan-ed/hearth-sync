@@ -1,0 +1,28 @@
+# found: on e3264aa (seed 217048, shrunk), E110:
+# Lap is denied the folder n1.md while a new folder in it is on its way to Hearth, and another device makes n1.md a file. After the denial had ended the new folder stayed listed `denied`, n1.md stayed for it, and Hearth's file waited for the name, for good.
+# fixed: the slow look at denied writes looks at a new folder's place too (`Engine::denied_new_folder`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 217048
+hearth blocks
+hearth batch
+device "Lap" nfs -18000
+device "Desk" apfs -18000
+device "Work" ntfs -18000
+device "Old" ext4 +0
+---
+web mkdir "n1.md"
+web create "n1.md/n2.txt" c1
+settle
+fault "Lap" offline
+fault "Old" offline
+web edit "n1.md/n2.txt" c0
+"Desk" create "con.txt" c2
+web copy "n1.md/n2.txt" ".HTACCESS/*.tmp"
+fault "Desk" corrupt 2
+fault "Work" online
+"Lap" mkdir "n1.md/n5.md"
+fault "Lap" deny "n1.md"
+"Work" retype "n1.md" c9
+"Old" edit "a*b/Com1.log" c12

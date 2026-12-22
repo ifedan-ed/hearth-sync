@@ -110,6 +110,8 @@ fn model_faults(f: &Fault) -> Vec<Fault> {
         // sees; what the engine does about it shows in its own steps.
         Fault::WatcherOverflow
         | Fault::WatcherMiss
+        | Fault::WatcherMissEntered
+        | Fault::ScansConfirm
         | Fault::Race(..)
         | Fault::Place(..)
         | Fault::PlaceAtCopy(..)

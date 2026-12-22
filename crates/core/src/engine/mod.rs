@@ -185,6 +185,13 @@ pub enum Event {
     /// The watcher lost events (overflow, restart without a resume
     /// point): everything is scanned.
     WatcherOverflow,
+    /// The hints come from a real disk's watcher, which can be late, or
+    /// miss a folder without knowing it: silence about a folder proves
+    /// nothing. From now on, for as long as this engine runs, nothing
+    /// missing is confirmed gone by the quiet rule; only a full scan begun
+    /// after it went missing does that (`Engine::settle_missing`). A host
+    /// tells it to every engine it starts, before anything else.
+    OnlyAFullScanConfirms,
     /// The event stream or a push says Hearth has news.
     RemoteHint,
     /// The network came back or changed: every request that backs off is
@@ -376,6 +383,15 @@ pub struct Engine<S: Store> {
     // The disk's side.
     scan_queue: BTreeMap<NodeId, bool>,
     full_scan_wanted: bool,
+    /// Whether only a full scan confirms a missing item gone
+    /// (`Event::OnlyAFullScanConfirms`).
+    only_scans_confirm: bool,
+    /// Whether the full scan queued or under way was asked for to confirm
+    /// what is missing.
+    confirming_scan: bool,
+    /// Before this, no other full scan is begun to confirm what is missing
+    /// (`Config::confirm_scan_gap_s` after the last such scan's end).
+    next_confirm_scan_ns: Option<i64>,
     /// Items a read found gone from their folder, not yet confirmed gone
     /// (`scan::Missing` says when they are).
     missing: BTreeMap<NodeId, scan::Missing>,
@@ -692,6 +708,9 @@ impl<S: Store> Engine<S> {
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
+            only_scans_confirm: false,
+            confirming_scan: false,
+            next_confirm_scan_ns: None,
             missing: BTreeMap::new(),
             full_scans_begun: 0,
             full_scan_running: None,
@@ -776,6 +795,7 @@ impl<S: Store> Engine<S> {
         match event {
             Event::FolderChanged(path) => self.hint_folder(&path),
             Event::WatcherOverflow => self.queue_full_scan(),
+            Event::OnlyAFullScanConfirms => self.only_scans_confirm = true,
             Event::RemoteHint => {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
@@ -1463,7 +1483,14 @@ impl<S: Store> Engine<S> {
         // for a new item beside its own node (review 2026-11-29, finding 1:
         // a file put back at its name while a read had missed it).
         let placed = self.placed_nodes(&batch)?;
-        self.apply_batch(batch)?;
+        // Seen at its place, it is not held any more either. Ahead of the
+        // batch's own writes: one of them may list it for something else.
+        let mut ends = Vec::new();
+        for n in &placed {
+            self.end_hold(*n, &mut ends)?;
+        }
+        ends.append(&mut batch);
+        self.apply_batch(ends)?;
         self.ids.changed = false;
         self.refused_stored = refused;
         for n in placed {
@@ -1771,7 +1798,7 @@ impl<S: Store> Engine<S> {
         take(self.next_problem_retry_ns);
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
-        take(self.next_missing_confirm_ns());
+        take(self.next_missing_confirm_ns(now));
         take(self.remote_retry_at);
         take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {
@@ -1943,7 +1970,8 @@ impl<S: Store> Engine<S> {
             let Write::PutLocal(l) = w else {
                 continue;
             };
-            if !self.missing.contains_key(&l.node) {
+            // Its name taken by another, it was seen gone, not seen.
+            if !self.missing.contains_key(&l.node) || scan::is_displaced_key(&l.key) {
                 continue;
             }
             let reparented_only =
