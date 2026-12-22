@@ -261,6 +261,10 @@ struct Moves {
     /// folders exchanged are told as two renames, the first onto the
     /// second's place: the second is still to be told as leaving it.
     displaced: BTreeMap<PlaceKey, i32>,
+    /// The places a folder arrived at. A folder told to have left one of
+    /// them may be the other half of an exchange, whose first half brought
+    /// the one that stands there now.
+    arrived: BTreeSet<PlaceKey>,
 }
 
 struct State {
@@ -634,8 +638,11 @@ impl State {
         rel: &LocalPath,
     ) -> Result<(i32, OwnedFd), NotWatched> {
         let (fd, id) = self.open_in(parent, rel).map_err(|why| match why {
-            // Refused on a stale path is no refusal of this folder.
-            NotWatched::Failed(_) if !self.parent_is_above(parent, rel) => NotWatched::Elsewhere,
+            // Refused on a stale path is no refusal of this folder, and
+            // what is no folder there says nothing of it either.
+            NotWatched::Failed(_) | NotWatched::Nothing if !self.parent_is_above(parent, rel) => {
+                NotWatched::Elsewhere
+            }
             why => why,
         })?;
         let through = format!("/proc/self/fd/{}", fd.as_raw_fd());
@@ -708,7 +715,8 @@ impl State {
                 Err(why) => {
                     match (why, parent) {
                         // Listed as a folder and not one now, or a mount
-                        // point: nothing of the root's is there.
+                        // point: nothing of the root's is there. (On a
+                        // stale path it is `Elsewhere`: `add`.)
                         (NotWatched::Nothing, _) => {}
                         (NotWatched::Limit | NotWatched::Failed(_), _) | (_, None) => {
                             self.tell_not_watched(why, &rel);
@@ -743,12 +751,16 @@ impl State {
     /// The queue is read to its end, unless events come faster than they
     /// are read for `READ_AT_MOST`: the folders made meanwhile are then
     /// watched before the rest is read. The end of a buffer is the only
-    /// place to stop (what is in it is read from the kernel already).
+    /// place to stop (what is in it is read from the kernel already). A
+    /// folder told to have left has one more buffer to be told to arrive
+    /// in: the kernel tells the two together, so one not told by then went
+    /// out of the root, and must not keep this read from ending.
     fn read_events(&mut self, buf: &mut [MaybeUninit<u8>]) -> Flow {
         let mut moves = Moves::default();
         let mut overflow = false;
         let mut lost = false;
         let mut to_the_end = false;
+        let mut waited = false;
         let begun = Instant::now();
         {
             let Ok(ino) = self.ino.try_clone() else {
@@ -756,11 +768,11 @@ impl State {
             };
             let mut reader = inotify::Reader::new(&ino, buf);
             loop {
-                if reader.is_buffer_empty()
-                    && moves.left.is_empty()
-                    && begun.elapsed() > READ_AT_MOST
-                {
-                    break;
+                if reader.is_buffer_empty() && begun.elapsed() > READ_AT_MOST {
+                    if waited || moves.left.is_empty() {
+                        break;
+                    }
+                    waited = true;
                 }
                 let ev = match reader.next() {
                     Ok(ev) => ev,
@@ -891,10 +903,19 @@ impl State {
         }
         let place = (wd, name);
         if mask.contains(ReadFlags::MOVED_FROM) {
-            // Nothing is to be looked for where a folder left. Its row
-            // keeps its place until the arrival is read, but the place no
-            // longer leads to it.
-            self.places.remove(&place);
+            // Nothing is to be looked for where a folder left, unless
+            // another arrived there in this read: after an exchange that
+            // one stands there still, and where it had no watch yet the
+            // note is all that leads to it. (Told apart from a folder that
+            // arrived and went on, which costs a few looks at nothing, the
+            // two cannot be.) The row of the one that left keeps its place
+            // until its arrival is read, but the place no longer leads to
+            // it.
+            if moves.arrived.contains(&place) {
+                self.note_place(place.0, place.1.clone());
+            } else {
+                self.places.remove(&place);
+            }
             let here = self.by_name.remove(&place);
             let displaced = moves.displaced.remove(&place);
             if let Some(d) = displaced.filter(|d| self.nodes.contains_key(d)) {
@@ -927,6 +948,7 @@ impl State {
             } else if let Some(taken) = self.by_name.remove(&place) {
                 moves.displaced.insert(place.clone(), taken);
             }
+            moves.arrived.insert(place.clone());
             self.note_place(place.0, place.1);
         } else if mask.contains(ReadFlags::CREATE) {
             self.note_place(place.0, place.1);
@@ -1187,6 +1209,32 @@ mod tests {
             assert!(watch_at(&state, &["old", "b", "new"]).is_some());
             assert!(state.places.is_empty());
         }
+    }
+
+    /// What is not a folder on a stale path is no answer about the folder
+    /// looked for: inside a walk it would otherwise be passed over with no
+    /// place noted.
+    #[test]
+    fn what_is_no_folder_on_a_stale_path_is_looked_at_again() {
+        let d = tempfile::tempdir().unwrap();
+        let at = |p: &str| d.path().join(p);
+        std::fs::create_dir_all(at("live/b/new")).unwrap();
+        std::fs::create_dir_all(at("other/b")).unwrap();
+        let (mut state, _told) = watching(d.path(), Duration::from_secs(60));
+        let b = watch_at(&state, &["live", "b"]);
+        std::fs::rename(at("live"), at("old")).unwrap();
+        std::fs::rename(at("other"), at("live")).unwrap();
+        std::fs::write(at("live/b/new"), b"a file").unwrap();
+        let rel = LocalPath::from_strs(&["live", "b", "new"]);
+        let stale = state.add(b, b"new".to_vec(), &rel).err();
+        assert_eq!(stale, Some(NotWatched::Elsewhere));
+        // On the present path it is what it says: a link is no folder.
+        std::os::unix::fs::symlink("b", at("old/link")).unwrap();
+        let root = watch_at(&state, &[]);
+        std::fs::write(at("plain"), b"x").unwrap();
+        let plain = LocalPath::from_strs(&["plain"]);
+        let found = state.add(root, b"plain".to_vec(), &plain).err();
+        assert_eq!(found, Some(NotWatched::Nothing));
     }
 
     /// A folder told as removed or moved away is not looked for.

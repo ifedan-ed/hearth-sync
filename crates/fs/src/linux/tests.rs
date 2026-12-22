@@ -902,6 +902,91 @@ fn two_folders_exchanged_are_each_watched_at_the_others_place() {
     drop(held.watcher);
 }
 
+/// Review 2026-12-22, F3: a folder just made (no watch yet) exchanged with
+/// another. The exchange's second half says "a folder left `b`", which
+/// drops the note to look at `b`; the new folder standing there then has
+/// no watch, no place to look at, and nothing is told of it.
+#[test]
+fn review_f3_a_new_folder_exchanged_with_another_is_watched() {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    for other_is_new in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        if !other_is_new {
+            std::fs::create_dir_all(root.join("b/in-b")).unwrap();
+        }
+        let held = Held::start(&root);
+        std::fs::create_dir_all(root.join("a/in-a")).unwrap();
+        std::fs::create_dir_all(root.join("b/in-b")).unwrap();
+        renameat_with(
+            CWD,
+            root.join("a"),
+            CWD,
+            root.join("b"),
+            RenameFlags::EXCHANGE,
+        )
+        .unwrap();
+        held.read_the_batch();
+        assert!(held.hears(&root, &["a", "in-b"]), "{other_is_new}");
+        assert!(held.hears(&root, &["b", "in-a"]), "{other_is_new}");
+        drop(held.watcher);
+    }
+}
+
+/// The regular check (`Timing::recheck`) through the running watcher, on a
+/// tree large enough that folders are made, renamed and removed while it
+/// walks, again and again: afterwards every folder is heard under its
+/// present path, and nothing is told as unwatched.
+#[test]
+fn folders_changed_while_the_regular_check_walks_stay_watched() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("root");
+    for i in 0..1500 {
+        std::fs::create_dir_all(root.join(format!("big/d{i}"))).unwrap();
+    }
+    std::fs::create_dir_all(root.join("moving/home")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let timing = Timing {
+        recheck: Duration::from_millis(20),
+        ..fast()
+    };
+    let w = Watcher::start(
+        &root,
+        timing,
+        Box::new(move |e| {
+            let _ = tx.send(e);
+        }),
+    )
+    .unwrap();
+    let at = |p: String| root.join("moving").join(p);
+    for i in 0..300 {
+        std::fs::create_dir_all(at(format!("home/n{i}/sub"))).unwrap();
+        std::fs::rename(at("home".into()), at(format!("away{i}"))).unwrap();
+        std::fs::create_dir_all(at("home/work".into())).unwrap();
+        std::fs::rename(at(format!("away{i}/n{i}")), at(format!("home/kept{i}"))).unwrap();
+        std::fs::remove_dir_all(at(format!("away{i}"))).unwrap();
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let told = told_within(&rx, Duration::from_millis(1500));
+    assert!(
+        !told
+            .iter()
+            .any(|e| matches!(e, WatchEvent::Unwatched(_) | WatchEvent::Stopped)),
+        "{told:?}"
+    );
+    for folder in [
+        &["moving", "home", "work"][..],
+        &["moving", "home", "kept299", "sub"],
+        &["big", "d1499"],
+    ] {
+        let at = folder.iter().fold(root.clone(), |d, n| d.join(n));
+        std::fs::write(at.join("later"), b"x").unwrap();
+        assert!(hints(&rx, &WatchEvent::Folder(p(folder))), "{folder:?}");
+    }
+    drop(w);
+}
+
 /// What a tree held when it was first watched may be news at any depth:
 /// only its top folder was hinted.
 #[test]
