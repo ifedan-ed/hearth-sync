@@ -415,7 +415,7 @@ fn a_share_emptied_and_filled_before_the_delete_is_confirmed_stays_the_shares() 
         w.fs.remove(&["Team", "old.txt"]);
         e.notify(Event::FolderChanged(LocalPath::from_strs(&["Team"])));
         // The delete is read before the new file is made.
-        for _ in 0..=steps {
+        for _ in 0..steps + 3 {
             let _ = e.step(&mut w.env()).expect("no store failure");
         }
         w.fs.write(&["Team", "new.txt"], b"new");
