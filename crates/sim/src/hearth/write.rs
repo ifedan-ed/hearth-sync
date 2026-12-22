@@ -657,7 +657,7 @@ impl Hearth {
 
     /// `move_entry` and `move_replacing`: one set of checks, one commit.
     #[allow(clippy::too_many_lines)] // 9.5's checks in the contract's order, then the commit
-    fn move_with(
+    pub(super) fn move_with(
         &mut self,
         id: &RemoteId,
         req: &MoveRequest,
