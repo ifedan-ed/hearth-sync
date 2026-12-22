@@ -406,3 +406,99 @@ fn a_sleep_during_the_walk_does_not_hold_the_next_delete_back() {
     let took = w.clock.now_ns() - began;
     assert!(took < 600 * 1_000_000_000, "{} s", took / 1_000_000_000);
 }
+
+/// Third review, G1: an item held where nothing syncs, taken out of there
+/// by the person as its listing asks, into a folder whose hint is still to
+/// come. Any read meanwhile ends the rest, the item is not found where it
+/// was held, and the scan that missed it is an old one, from before it was
+/// there: it proves nothing now. A new one has to decide.
+#[test]
+fn review_g1_an_item_that_leaves_the_place_it_was_held_at_is_looked_for_again() {
+    for told in [true, false] {
+        let (mut w, mut e) = synced(
+            61_151,
+            VolumeRules::LINUX,
+            &[
+                (&["W", "x.txt"], b"x"),
+                (&["to", "keep.txt"], b"keep"),
+                (&["other", "keep.txt"], b"other"),
+            ],
+        );
+        if told {
+            e.notify(Event::OnlyAFullScanConfirms);
+        }
+        let id = w.remote.id_at(&["W", "x.txt"]);
+        let bad = raw(&[], b"caf\xe9");
+        w.fs.mkdir_all(&["plain"]);
+        w.fs.rename(&["W", "x.txt"], &["plain", "x.txt"]);
+        w.fs.rename_path(&LocalPath::from_strs(&["plain"]), &bad);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(held(&e).len(), 1, "told {told}: {:?}", held(&e));
+        let from = w.remote.log.len();
+        w.fs.rename_path(
+            &bad.join(&LocalName(b"x.txt".to_vec())),
+            &LocalPath::from_strs(&["to", "x.txt"]),
+        );
+        // Another folder is told first; the one it entered a little later.
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["other"])));
+        for _ in 0..200 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        assert_empty(&deletes(&w, from));
+        e.notify(Event::FolderChanged(LocalPath::from_strs(&["to"])));
+        settle(&mut w, &mut e);
+        assert_empty(&deletes(&w, from));
+        assert_eq!(w.remote.id_at(&["to", "x.txt"]), id, "told {told}: moved");
+    }
+}
+
+/// Third review, G2: an operation that runs during the confirming walk
+/// moves a folder, following Hearth, from a folder not yet read into one
+/// read already. The walk then reads it nowhere, and an item the person had
+/// moved into it, told by nobody, is taken for gone. Tried with the move
+/// waiting in the journal among downloads, both ways, at many orders.
+#[test]
+fn review_g2_a_folder_the_engine_moves_during_the_walk_is_read_by_it() {
+    let mut bad = Vec::new();
+    for (was, goes) in [("A", "Z"), ("Z", "A")] {
+        for seed in 0..40 {
+            let (mut w, mut e) = synced(
+                61_200 + seed,
+                VolumeRules::LINUX,
+                &[
+                    (&["A", "keep.txt"], b"a"),
+                    (&["K", "k.txt"], b"k"),
+                    (&["L", "l.txt"], b"l"),
+                    (&[was, "D", "d.txt"], b"d"),
+                    (&["W", "x.txt"], b"x"),
+                    (&["Z", "keep.txt"], b"z"),
+                ],
+            );
+            e.notify(Event::OnlyAFullScanConfirms);
+            let id = w.remote.id_at(&["W", "x.txt"]);
+            w.fs.rename(&["W", "x.txt"], &[was, "D", "x.txt"]);
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["W"])));
+            for i in 0..40 {
+                let name = format!("new{i}.txt");
+                w.remote.client_write(&["K", name.as_str()], name.as_bytes());
+            }
+            w.remote.client_move(&[was, "D"], &[goes, "D"]);
+            e.notify(Event::RemoteHint);
+            // Planned, and the walk due before the journal is worked off.
+            let mut steps = 0;
+            while e.observe().expect("observable").ops.is_empty() && steps < 500 {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+                steps += 1;
+            }
+            w.clock.advance(70_000_000_000);
+            settle(&mut w, &mut e);
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            if w.remote.id_at(&[goes, "D", "x.txt"]) != id {
+                bad.push((goes, seed));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "deleted on Hearth, made anew: {bad:?}");
+}
