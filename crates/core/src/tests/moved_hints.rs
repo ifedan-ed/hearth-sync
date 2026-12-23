@@ -251,6 +251,50 @@ fn news_under_an_old_path_follows_a_move_of_the_folder_above_and_then_its_own() 
     ));
 }
 
+/// E115, found by the soak (its round of 2026-12-23 with seed
+/// 1797996775): the engine moves `A` into `B`, then `B` to the name `A`,
+/// so the first folder stands inside its own old place (`A/A2`). News of
+/// any path there led to `A/A2`, from that to `A/A2/A2` and so on, each a
+/// new path: the client took all the memory of the machine and was killed.
+/// The news is read at the old place and at the new one, and the walk
+/// ends. (Without the rule this test does not end either.)
+#[test]
+fn e115_news_of_a_folder_moved_into_its_own_old_place_is_read_and_the_walk_ends() {
+    let told: [&[&str]; 4] = [&["A"], &["A", "A2"], &["B"], &["B", "A2"]];
+    for (i, path) in (0u64..).zip(told) {
+        let (mut w, mut e) = synced(
+            50_160 + i,
+            VolumeRules::LINUX,
+            &[(&["A", "f.txt"], b"first"), (&["B", "g.txt"], b"second")],
+        );
+        w.fs.write(&["A", "new.txt"], b"new");
+        w.remote.client_move(&["A"], &["B", "A2"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.remote.client_move(&["B"], &["A"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert!(
+            w.fs.exists(&["A", "A2", "new.txt"]) && w.fs.exists(&["A", "g.txt"]),
+            "the engine moved both"
+        );
+        hint(&mut e, path);
+        settle(&mut w, &mut e);
+        assert!(
+            same(
+                &w,
+                &e,
+                &[
+                    ("A/g.txt", b"second"),
+                    ("A/A2/f.txt", b"first"),
+                    ("A/A2/new.txt", b"new"),
+                ],
+            ),
+            "told {path:?}"
+        );
+    }
+}
+
 /// A folder the engine renamed and then renamed back is at its old
 /// place: news of it is read there, once, and leads nowhere else.
 #[test]

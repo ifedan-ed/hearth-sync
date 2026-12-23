@@ -26,6 +26,9 @@
 //!   have been moved more than once, and a folder above it too). The
 //!   place named is read as well because the person may have made
 //!   something new there since.
+//! - Each old place leads a hint on once, so following it ends whatever
+//!   the folders' places are now (E115: a folder moved to a place inside
+//!   its own old place led to a longer path at every turn, for ever).
 //! - In memory only. A start begins with a full scan (`start_recover`),
 //!   which is the same end as above for every move made before it.
 //! - An old place may outlive its node until that full scan: it is only
@@ -34,6 +37,8 @@
 //! - The node, not the new path, is kept: where the folder is now is
 //!   asked of the tree when a hint comes, so a later move of it, by
 //!   anyone, needs no bookkeeping here.
+
+use std::collections::BTreeSet;
 
 use crate::ids::NodeId;
 use crate::names::{LocalPath, NameKey, name_key};
@@ -103,6 +108,13 @@ impl<S: Store> Engine<S> {
     /// or comes to a place it has been at (a folder the engine renamed
     /// and renamed back leads to itself, two it exchanged to each
     /// other). The place named may be among them; it is queued once.
+    ///
+    /// An old place is followed once in a walk. It answers with where
+    /// its folder is now, so it has nothing more to tell about the path
+    /// it gave; and where that is inside the old place itself (`A` moved
+    /// into `B`, then `B` to `A`: the first folder is now at `A/A2`), the
+    /// path it gave begins with it again and grows by `A2` at every turn.
+    /// No place then comes twice, and the walk took all memory (E115).
     pub(super) fn places_now_of_a_hint(&self, path: &LocalPath) -> Vec<LocalPath> {
         let mut found: Vec<LocalPath> = Vec::new();
         // Speed only, for every hint of a run in which the engine moved
@@ -111,8 +123,10 @@ impl<S: Store> Engine<S> {
         if self.old_places.is_empty() {
             return found;
         }
+        let mut followed = BTreeSet::new();
         let mut cur = path.clone();
-        while let Some(next) = self.one_move_on(&cur) {
+        while let Some((at, next)) = self.one_move_on(&cur, &followed) {
+            followed.insert(at);
             if found.contains(&next) {
                 break;
             }
@@ -123,18 +137,27 @@ impl<S: Store> Engine<S> {
     }
 
     /// `path` with the longest old place it begins with replaced by where
-    /// that folder is now. None when it begins with none (or that folder
-    /// has no place on the disk any more).
-    fn one_move_on(&self, path: &LocalPath) -> Option<LocalPath> {
+    /// that folder is now, and which old place that is (its index in
+    /// `old_places`); those in `followed` are passed over. None when it
+    /// begins with no other (or that folder has no place on the disk any
+    /// more).
+    fn one_move_on(
+        &self,
+        path: &LocalPath,
+        followed: &BTreeSet<usize>,
+    ) -> Option<(usize, LocalPath)> {
         // The keys of the path's names, as far as the volume gives them.
         let keys: Vec<NameKey> = path
             .0
             .iter()
             .map_while(|n| name_key(n, &self.cfg.volume))
             .collect();
-        let mut best: Option<(usize, LocalPath)> = None;
-        for m in &self.old_places {
-            if !keys.starts_with(&m.from) || best.as_ref().is_some_and(|(n, _)| *n >= m.from.len())
+        // The length of the old place, its index, and the path it gives.
+        let mut best: Option<(usize, usize, LocalPath)> = None;
+        for (at, m) in self.old_places.iter().enumerate() {
+            if followed.contains(&at)
+                || !keys.starts_with(&m.from)
+                || best.as_ref().is_some_and(|(n, _, _)| *n >= m.from.len())
             {
                 continue;
             }
@@ -145,8 +168,8 @@ impl<S: Store> Engine<S> {
             let Some(moved) = path.moved(&old, &now) else {
                 continue;
             };
-            best = Some((m.from.len(), moved));
+            best = Some((m.from.len(), at, moved));
         }
-        best.map(|(_, p)| p)
+        best.map(|(_, at, p)| (at, p))
     }
 }

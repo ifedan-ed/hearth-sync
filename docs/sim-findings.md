@@ -25,6 +25,17 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## Found by the soak on 2026-12-23
+
+- E115 (an engine fault; no loss). In a round of the soak (seed
+  1797996775) one client took all the memory of its machine within two
+  minutes and the system killed it. Another device had moved one folder
+  into a second and given the second the first one's name, so that the
+  first stood inside its own old place; the client had made the same moves
+  on its disk, and was then told of a change there. Nothing was half done
+  when it was killed: its database is whole and no operation was under way.
+  `moved_hints::e115_*` is the scene in small.
+
 ## The range 222000 to 222399, first run on 2026-12-23
 
 Six seeds fail, on the code before the branch of the review before the
