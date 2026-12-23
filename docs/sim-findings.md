@@ -25,6 +25,52 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The range 222000 to 222399, first run on 2026-12-23
+
+Six seeds fail, on the code before the branch of the review before the
+soak as on it. Classed by reading the logs, the shrunk scenario of each
+step by step and the full run where it says something else. Nothing is
+fixed yet and the seeds are on no list. In none of the six shrunk runs
+does the engine take a content away wrongly: each file that leaves
+Hearth or a disk does so by a person's act, as Hearth's own change
+arriving, by a move, or replaced with the old version kept.
+
+- M46, 222147 (the model alone; the model's, no loss). A device has lost
+  its database and taken the file up again. Its person edits the file; the
+  upload arrives and its answer is lost; the person edits it once more, and
+  the second edit replaces the first on Hearth, which keeps the first as a
+  version. The model asks that the device had taken up what it replaces; it
+  counts an answered upload, not one that arrived with its answer lost. As
+  shrunk it says something else of the same history: the edit whose answer
+  was lost is sent again, and Hearth refuses it (412). To be fixed so that
+  only the device's own upload is allowed, never another side's content.
+- E113, 222167 (the model alone; open, no loss: too much is kept). The
+  person moves a folder to a higher place inside a synced folder; before
+  Hearth hears of it, somebody puts a file in the place of the outer
+  folder. What was moved comes back to Hearth, with the folders leading
+  there, and the file goes beside as a conflict copy. A move within a
+  deleted folder is to go with it; the engine measures "out of" by the
+  folder the item was in, not by the outermost one deleted.
+- E114, 222119 (the model alone; open, no loss; kin of E108). The root is
+  replaced and the database lost, the old root comes back, and the person
+  confirms. The device lists its own share's folder `mount_place_taken`,
+  and the share does not sync there until the person moves the folder.
+- 222113 (the world's judge; open, nothing deleted). A person deletes a
+  folder on a device that has not heard that a file in it was given an
+  ignored name on Hearth and the folder another name. The folder stays on
+  Hearth, listed `kept_for_ignored`. The judge wants it gone. The engine
+  keeps the safe side; which is right is to be ruled.
+- M47, 222169 (the model alone; open, no loss; read as the adapter's, not
+  proved). A person puts a file in a folder's place; somebody fills that
+  folder on Hearth and changes the case of its name. Hearth holds both, the
+  device lists the clash. The two rows have one name in the synced tree the
+  model reads, and it sees the folder's.
+- 222389 (the world's judge; open, no loss; read as the simulator's, not
+  proved). A folder gets a name a FAT volume cannot hold and holds two
+  files whose names differ in case only. The device keeps the folder's old
+  name and one of the files, and lists both facts. The judge compares the
+  one file with the other.
+
 ## The seeds of the watcher's review, classed from their logs (2026-12-22)
 
 From the ranges 20400 to 20799, 215000 to 215399, 216000 to 216399 and
