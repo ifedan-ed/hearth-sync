@@ -2,6 +2,29 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-23: a lookup that never ended (E115), and the soak's tools
+
+The soak of d5d60ce9 failed in its sixth round of two hours: one client
+took all the memory of its machine. The lookup of where a hinted path is
+now followed a folder into its own old place without end
+(`places_now_of_a_hint`). It follows each move once now. No file was lost.
+
+- Reviewed by a second helper, not the author, by reading and with a model
+  of the lookup over 2.02 million hints: 166,897 never ended before, none
+  now. Its verdict: merge. In 90 of them a place found before is missed
+  now, and is read at the next full scan; 520 missed before are found.
+- Left for a later commit, none with a failure that can be reached: the
+  comments in moved.rs that promise too much, and guards for the other
+  walks up a tree (plan_pass.rs, exec.rs, view.rs, scan.rs, mod.rs,
+  startup.rs).
+- Branch soak-rounds comes with it (the entry below).
+- The simulator's sets are as their lists say; six seeds of a new range are
+  read in docs/sim-findings.md. None shows an unedited file wrongly gone
+  for good; 223317 needs a ruling.
+
+Next: the soak again from its first round, twelve rounds of two hours. The
+owner made it one day instead of five on 2026-12-23.
+
 ## 2026-12-22: the soak's tools after their review (branch soak-rounds)
 
 The branch was rewritten before any merge: an address, a login, paths of

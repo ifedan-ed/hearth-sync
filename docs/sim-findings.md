@@ -36,6 +36,38 @@ quick set's classes below are this tree's own.
   when it was killed: its database is whole and no operation was under way.
   `moved_hints::e115_*` is the scene in small.
 
+## The range 223000 to 223399, first run on 2026-12-23
+
+Six seeds fail, on the code with E115 fixed; the range was not run without
+the fix. Read from the logs and the shrunk scenarios only: nothing is
+proved by a test, nothing is fixed, and the seeds are on no list.
+
+- 223086 (the world's judge, I1; read as the simulator's). A file is
+  removed on an outside storage behind Hearth's back. Before Hearth's scan
+  finds that, a device that was just allowed the mount downloads the file;
+  after the scan it takes its copy away. It held no edit of its own. That
+  is Hearth's change followed (the owner, 2026-12-06). Why the judge does
+  not count the removal as Hearth's here is to be found.
+- 223317 (the model alone, I3; open, to be ruled). In a share a person may
+  only read, they put a folder in a file's place and move that folder out.
+  The file's removal is refused there and listed. Then somebody moves the
+  file out of the share into the person's home, where the person may
+  delete: the waiting removal is sent and the file goes to Hearth's trash.
+  It can be restored. Whether a refused removal may still be sent after
+  such a move is the question.
+- 223295 (the model alone, I7; no loss). Offline, a person deletes a file
+  and makes another of the same name; meanwhile the file gets a new name on
+  Hearth. The engine reads an edit and puts the new content at the new
+  name, the old one kept as a version. The model expects the old name.
+- 223233 (the model alone, I10; no loss; kin of E114). The root is replaced
+  and the database lost, and the person confirms: the share's own folder is
+  listed `mount_place_taken`.
+- 223263 (the run's own rule; no loss). The root is replaced and the
+  database lost; the device pauses and the scenario confirms nothing.
+- 223273 (the world's judge, I9; no loss). After a restore of Hearth, with
+  an edit and a move on the web, a conflict copy holds what the file holds:
+  a copy too many. Not traced further.
+
 ## The range 222000 to 222399, first run on 2026-12-23
 
 Six seeds fail, on the code before the branch of the review before the
