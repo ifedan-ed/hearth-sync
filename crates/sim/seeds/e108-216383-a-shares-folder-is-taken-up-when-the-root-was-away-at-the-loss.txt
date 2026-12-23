@@ -1,0 +1,22 @@
+# found: on 2f1c10b4 (seed 216383, shrunk), E108:
+# Lap's database is lost while its root is away; the root comes back and the person confirms it. The share's folder, the same as on Hearth, was listed `mount_place_taken`, and the share stopped syncing.
+# fixed: the loss is noted when a root is confirmed too (`Engine::confirm_replaced_root`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 216383
+device "Lap" ntfs +3600
+mount "Team" trash=yes versions=no perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "Team/f2.txt" c1
+web create "f3.txt" c2
+web create "f4.txt" c3
+web create "f5.txt" c4
+web create "d1/f6.txt" c5
+"Lap" delete "f9.txt/m1.txt"
+fault "Lap" skew -3600
+fault "Lap" root-vanish-at 1
+fault "Lap" db-deleted
+fault "Lap" root-back
+confirm "Lap"

@@ -838,8 +838,9 @@ pub enum ProblemKind {
     /// A folder of the person's own, holding what they made, stands where
     /// a mount the device does not hold yet would go (the lead's ruling on
     /// E49). It is never taken as the mount's root, so nothing of it goes
-    /// into a share where others see it: the folder is left untouched and
-    /// sends nothing, the mount is not made, and both are listed. Ends
+    /// into a share where others see it: what the person made in it is not
+    /// sent, the mount is not made, and both are listed. What was synced
+    /// already and moved into it goes on following Hearth (R55). Ends
     /// when the person moves or renames the folder away; the mount is
     /// then made at its place.
     MountPlaceTaken,

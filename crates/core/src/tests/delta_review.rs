@@ -623,6 +623,45 @@ fn assert_listed_untouched(w: &mut World, e: &mut Engine<MemStore>, what: &str) 
     );
 }
 
+/// E108 (seeds 216383 and 215285): the database lost while the root was
+/// away; the new engine pauses for the root, the root comes back, and the
+/// person confirms it. The share's folder, the same as on Hearth, is the
+/// share's, as after any lost database, and goes on syncing. A device that
+/// never synced here (no marker in the folder) has lost nothing: a copy of
+/// the share there is the person's.
+#[test]
+fn e108_a_shares_folder_is_taken_up_when_the_root_was_away_at_the_loss() {
+    for synced_here in [true, false] {
+        let cfg = World::config(VolumeRules::LINUX);
+        let (mut w, mut e) = share_then_lost_database(9352, VolumeRules::LINUX, cfg, |w| {
+            if !synced_here {
+                w.fs.remove(&[crate::names::ENGINE_DIR, "root"]);
+            }
+            w.fs.set_root_present(false);
+        });
+        assert!(matches!(
+            run_to_idle(&mut e, &mut w, BOUND).expect("no store failure"),
+            Settled::Paused(_)
+        ));
+        w.fs.set_root_present(true);
+        e.confirm_replaced_root(&mut w.env()).expect("ok");
+        if !synced_here {
+            assert_listed_untouched(&mut w, &mut e, "never synced here");
+            continue;
+        }
+        settle(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        w.fs.write(&["Team", "a.txt"], b"edited here");
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(
+            w.remote.read_path(&["Team", "a.txt"]).as_deref(),
+            Some(&b"edited here"[..])
+        );
+        assert_converged(&w, &e);
+    }
+}
+
 /// F7, Q1 only after a lost database: the person's own `Team`, a copy of
 /// the share's files made before the share came, on a store that lost
 /// nothing, is the person's folder: listed, nothing in it uploaded.

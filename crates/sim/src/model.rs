@@ -1369,9 +1369,9 @@ fn from_observation(
         }
     }
     let (mut synced, mut remote_view) = (PathTree::default(), PathTree::default());
-    // Each synced path written so far, with whether its node's entry has
-    // left Hearth (no remote picture): see the rows below.
-    let mut departed_at: BTreeMap<String, bool> = BTreeMap::new();
+    // Each synced path written so far, with the weight of its row: see the
+    // rows below.
+    let mut weight_at: BTreeMap<String, u8> = BTreeMap::new();
     for n in &obs.nodes {
         if let Some(rp) = &n.remote_path
             && let Some(r) = &n.remote
@@ -1410,11 +1410,22 @@ fn from_observation(
             // leaving node's, the file's: the synced record of the
             // content its delete takes from Hearth, which I3 judges that
             // request by.
+            // Not where the leaving node's file holds another content: an
+            // edit that lost to Hearth's new item and waits as a conflict
+            // copy, for the quota, say, for as long as that lasts. The
+            // content its base records is not on the device any more, and
+            // the new item's row is the one that stands (seed 218031).
             let departed = n.remote.is_none() || n.local.is_none();
-            if departed_at.get(&path).is_some_and(|was| *was && !departed) {
+            let edited = n.local.as_ref().is_some_and(|l| l.hash != s.hash);
+            let weight = match (departed, edited) {
+                (true, true) => 0,
+                (false, _) => 1,
+                (true, false) => 2,
+            };
+            if weight_at.get(&path).is_some_and(|was| *was > weight) {
                 continue;
             }
-            departed_at.insert(path.clone(), departed);
+            weight_at.insert(path.clone(), weight);
             let kind = match s.kind {
                 CoreKind::File => file(s.hash, 0),
                 CoreKind::Folder => MKind::Folder,
@@ -1512,6 +1523,18 @@ fn list_one(
         let at = remote.unwrap_or_else(|| p.path.clone());
         let code = listing_code(p, &name_of(&at), at_root(&at), node, disk.kind());
         listed.insert(mt::ListedAt::Hearth(at), code);
+        return;
+    }
+    // Held as missing: the device has nothing of it at its place, so it is
+    // Hearth's item that is listed. One Hearth has deleted too is on no
+    // side the model sees.
+    if p.kind == ProblemKind::Denied && p.reason.starts_with("not deleted on Hearth") {
+        if let Some(at) = remote {
+            listed.insert(mt::ListedAt::Hearth(at), "out_of_reach".into());
+        }
+        return;
+    }
+    if p.kind == ProblemKind::Denied && p.reason.starts_with("deleted on Hearth, not yet") {
         return;
     }
     match (local, remote) {

@@ -186,6 +186,18 @@ pub enum Decision {
     Problem(ProblemKind, String),
 }
 
+/// The words of `mount_place_taken` for a folder. They promise no more
+/// than is so (E112, 2026-12-22): what the person makes in it is not sent,
+/// but what was synced already goes on following Hearth there, a delete
+/// included (R55: Hearth is the source of truth).
+fn folder_where_a_mount_goes(m: &MountRow) -> String {
+    format!(
+        "a folder of yours stands where {:?} would go: new items in it are not sent to \
+         Hearth; changes made on Hearth to what was already synced still arrive",
+        m.local_path.join("/")
+    )
+}
+
 /// A side of a node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
@@ -4494,10 +4506,7 @@ impl<'a> Planner<'a> {
         {
             return Ok(Target::Instead(Decision::Problem(
                 ProblemKind::MountPlaceTaken,
-                format!(
-                    "a folder of yours stands where {:?} would go",
-                    m.local_path.join("/")
-                ),
+                folder_where_a_mount_goes(m),
             )));
         }
         // The place of a mount this device does not sync (an "ask" mount
@@ -4601,6 +4610,22 @@ impl<'a> Planner<'a> {
             if !self.unconfirmed.is_empty()
                 && let Some(m) = view::local_ancestor_in(self.store, o, self.unconfirmed)?
             {
+                // Held, not only being looked for: that can last, so this
+                // item says why it is not sent.
+                if self.problems.contains_key(&m) {
+                    self.blockers.borrow_mut().insert(rec.node, m);
+                    self.notes.borrow_mut().insert(
+                        rec.node,
+                        (
+                            ProblemKind::NameClash,
+                            format!(
+                                "waits for its name: Hearth has {:?} here, an item that is \
+                                 gone from this place and not confirmed deleted",
+                                place.name
+                            ),
+                        ),
+                    );
+                }
                 return Ok(Target::Wait(Some(m)));
             }
             if o_remote_only && me_local_only {
@@ -4978,10 +5003,7 @@ impl<'a> Planner<'a> {
         else {
             return Ok(Taken::Free);
         };
-        let listed = Taken::Listed(format!(
-            "a folder of yours stands where {:?} would go",
-            m.local_path.join("/")
-        ));
+        let listed = Taken::Listed(folder_where_a_mount_goes(m));
         // The mount's folder was deleted on the device: whatever the person
         // puts at its place is theirs, a file or a folder, full or empty,
         // and nothing of it goes into the share (the lead's ruling of
@@ -4996,7 +5018,7 @@ impl<'a> Planner<'a> {
         // simulator's race place-mount-file; no race is needed).
         if local.node != root && local.local.as_ref().is_some_and(|l| l.kind == Kind::File) {
             return Ok(Taken::Listed(format!(
-                "a file of yours stands where {:?} would go",
+                "a file of yours stands where {:?} would go, and is not sent there",
                 m.local_path.join("/")
             )));
         }

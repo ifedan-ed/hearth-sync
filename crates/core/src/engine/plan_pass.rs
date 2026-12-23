@@ -258,7 +258,7 @@ impl<S: Store> Engine<S> {
         // finds it or confirms it gone, and that wakes what waits for it).
         // One held for a folder that cannot be read waits for that folder,
         // perhaps for good: the rest is decided without it.
-        let nothing_missing = self.missing.is_empty() || self.missing_is_held()?;
+        let nothing_missing = self.missing.is_empty() || self.missing_is_held();
         let nothing_to_plan = nothing_missing && self.store.dirty(None, 1)?.is_empty();
         let at_rest = ops.is_empty() && nothing_to_plan;
         // Nothing can run now: the journal holds only operations that wait
@@ -341,6 +341,11 @@ impl<S: Store> Engine<S> {
                         continue;
                     }
                     let decision = planner.plan(n)?;
+                    if self.missing.contains_key(&n) {
+                        // Something about it changed on Hearth, perhaps
+                        // what its hold is to say (`scan::list_held`).
+                        self.missing_rest = None;
+                    }
                     // An answer to the mass-removal question speaks for the
                     // removal it showed: decided otherwise (not merely
                     // waiting), the item's later removal is a new one.
@@ -599,6 +604,10 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<()> {
         for n in listings.cleared {
+            if self.missing.contains_key(&n) {
+                // Its hold is to be listed again, if it still stands.
+                self.missing_rest = None;
+            }
             self.clear_problem(n, writes)?;
         }
         for n in listings.unhashed {

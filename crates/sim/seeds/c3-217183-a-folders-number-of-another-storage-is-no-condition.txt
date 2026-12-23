@@ -1,0 +1,42 @@
+# found: on 2f1c10b4 (seed 217183, shrunk), C3, Hearth's:
+# Phone-1 moves `d1` into the share Club, and Desk, which has not heard, renames it to `d10` in home, naming home's epoch alone. The folder has the same number in Club as it had in home, so Desk's condition held and the move into Club was undone.
+# fixed: on Hearth, contract changelog (x): a folder's number counts only with the epoch of the storage it is in.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 217183
+device "Lap" ntfs +46800
+device "Desk" ntfs +46800
+device "Phone-1" ext4 +0
+mount "Club" trash=yes versions=yes perms=31 at-start=yes kind=team
+mount "Team (2)" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "Team (2)/f4.txt" c3
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+"Phone-1" rename "d1" "Club/d9"
+"Desk" rename "d1" "d10"

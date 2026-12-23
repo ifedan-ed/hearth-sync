@@ -3469,6 +3469,55 @@ fn moved_mount_root(reason: &str) -> bool {
 /// all three refuses nothing for lack of rights.
 pub const FULL_RIGHTS: u32 = 0b1110;
 
+/// Whether a listing that an item is held as missing (3.4) has its reason
+/// in the world, for this very item: it stands at, or below, a name listed
+/// by its path alone, by its number on the disk; or the words name a folder
+/// the disk denied the device, where it may stand. Not that something else
+/// on the device is closed (the third reading).
+fn held_for_a_reason(
+    p: &ProblemView,
+    node: Option<&NodeView>,
+    w: &Witness,
+    f: &SettledFacts<'_>,
+) -> bool {
+    let kind = f.disk.kind();
+    let folders = f.disk.folders();
+    if folders.iter().any(|at| {
+        let at = at.display();
+        p.reason.contains(&format!("may be in {at:?}"))
+            && w.was_blocked(kind, Blocked::Denied, [&at], None)
+    }) {
+        return true;
+    }
+    let Some(number) = node.and_then(|n| n.local.as_ref()).map(|l| l.file_id.id) else {
+        return false;
+    };
+    let files = f.disk.files();
+    let stands = files
+        .iter()
+        .map(|x| &x.path)
+        .chain(folders.iter())
+        .find(|at| f.disk.item_id(at) == Some(number));
+    let Some(stands) = stands.map(LocalPath::display) else {
+        return false;
+    };
+    // In a folder the engine has on its way between two places.
+    if stands
+        .split('/')
+        .any(hearth_sync_core::names::is_moving_name)
+    {
+        return true;
+    }
+    f.obs.problems.iter().any(|q| {
+        q.node.is_none()
+            && matches!(
+                q.kind,
+                ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
+            )
+            && (q.path == stands || within(&stands, &q.path))
+    })
+}
+
 /// Why a listing is not true, or none when the world agrees with it.
 #[allow(clippy::too_many_lines)] // one arm per kind of listing, each with the world's test of it
 #[allow(clippy::many_single_char_names)] // p the listing, w the witness, f the facts, l and r the item's two paths
@@ -3786,6 +3835,21 @@ fn listing_untrue(
             }),
             "no encryption policy refuses a folder there, the item is no folder on the device at the top of home, or Hearth has it",
         ),
+        // An item gone from its place that is not taken for deleted while
+        // it may stand where the engine cannot look (3.4; ruled
+        // 2026-12-22): Hearth still has it, and there is such a place: a
+        // folder the disk denies, or a name listed by its path alone. Or
+        // Hearth has deleted it, and the device has yet to find it.
+        ProblemKind::Denied
+            if p.reason.starts_with("not deleted on Hearth")
+                || p.reason.starts_with("deleted on Hearth, not yet") =>
+        {
+            let words = r.is_some() == p.reason.starts_with("not deleted on Hearth");
+            untrue(
+                words && held_for_a_reason(p, node, w, f),
+                "Hearth has it or not, other than said, or it is at no place closed to the engine",
+            )
+        }
         // The device's file system denied the engine the item (a `deny`
         // fault covered it), or held it open for another program
         // (`in-use`), each by the item's paths or its file.
@@ -4019,6 +4083,30 @@ fn listing_untrue(
     }
 }
 
+/// What another side moved into the folder `entry`, which the person of
+/// device `me` deleted at `gone`, from elsewhere: it survives whole, with
+/// what this device added to it. Work's edit, made while the file was in
+/// another folder, went up as a conflict copy beside it after Desk had moved
+/// that folder into the one Work's person then deleted (seed 219218).
+fn moved_in_by_another_side(
+    w: &Witness,
+    hearth: &Hearth,
+    me: &str,
+    entry: u64,
+    gone: &str,
+) -> BTreeSet<u64> {
+    let inside: BTreeSet<u64> = hearth.subtree(entry).into_iter().collect();
+    let by_others = |id: &u64| {
+        let who = hearth.touched.get(id);
+        who.is_some_and(|who| who.iter().any(|d| d != me))
+    };
+    w.settled_exact
+        .iter()
+        .filter(|&(at, id)| inside.contains(id) && by_others(id) && !within(at, gone))
+        .flat_map(|(_, id)| hearth.subtree(*id))
+        .collect()
+}
+
 /// The plan's 3.5, F, with R8 (the lead's rule after E45): a folder this
 /// device's person deleted since the last settled point (a delete, a
 /// retype, a rename into an ignored name: R21) disappears from Hearth as
@@ -4114,6 +4202,7 @@ fn folder_deletes_keep_what_f_keeps(w: &Witness, f: &SettledFacts<'_>) -> Vec<Fo
                 }
             }
         }
+        keep.extend(moved_in_by_another_side(w, hearth, me, entry, gone));
         // R21 part 3: what this device did not hold as synced, with all
         // below it, and the folders up to the deleted one.
         let below = hearth.subtree(entry);

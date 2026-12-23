@@ -2,6 +2,66 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-22: what holds a delete back, and what ends it (branch sync-engine-followups)
+
+After the second reading of the watcher's branch. Ruled the same day.
+
+- A folder that can never be read stopped every delete of the device for
+  good. Two ways out: `lost+found` at the root is ignored by default (an
+  addition to the list of docs/sync.md 3.14), and a folder the person
+  leaves out of sync (`folders exclude`) holds nothing back. The price of
+  the second: an item moved into such a folder leaves sync, so its entry
+  is deleted on Hearth, as with any folder left out.
+- An item moved under a name that nothing syncs (not valid UTF-8, or a
+  second spelling of a name there), or into a folder of such a name, was
+  deleted on Hearth and not sent up again. It is held and listed until the
+  name is changed or the item is really gone. Never deleted. A name the
+  ignore rules match stays what it was: moved to one, an item leaves sync
+  (R21). Where a volume keeps no birth times, another item under the same
+  number holds it too; the opposite mistake would lose a file on Hearth.
+- These hold deletes the device would send. A change of Hearth's to a held
+  item is not refused (R55): it is carried out as soon as the device knows
+  where the item is, and the listing says so meanwhile.
+- A folder skipped because the engine has it under a moving name is looked
+  through for the missing items instead. Counted as not read, as first
+  ruled, it could wait for a deleted item to give up a name while that
+  item's delete waited for the folder, both for good. A confirming scan is
+  not begun while such a folder is about to go on, by a move that can run
+  now: one held for a missing folder waits for that very scan.
+- When a hold ends, the scan that missed the item proves nothing: it was
+  where no scan sees. A new full scan decides (the third reading, G1).
+- While the confirming scan walks, files' transfers go on and nothing else:
+  an operation that moves a folder could carry it past the scan unread (the
+  third reading, G2). Safety before speed.
+- Between two scans made to confirm deletes lies the longer of 60 s and
+  four times the last scan (its reads alone, an hour at most: counted by
+  the clock, a computer that slept during a scan had its deletes wait for
+  days), and files' transfers go on during it.
+- A held item's listing follows what is in the way now, and an item that
+  waits for a held item's name is listed itself.
+
+## 2026-12-22: Hearth's changes still arrive in a folder at a share's place (E112, a hold ruled and withdrawn the same day)
+
+A folder of the person's at a share's place is listed `mount_place_taken`.
+Seed 218215: the person moves a synced folder into it, and Hearth's delete
+of a file and rename of the folder are carried out there. For some hours
+the ruling was that they wait while the folder is listed. It was built on
+sync-engine-followups, never merged, and taken out again whole.
+
+Why withdrawn: it contradicts the owner's decision of 2026-12-06, "Hearth
+is source of truth" (R55, below). A change made on Hearth, a delete
+included, is taken by the device, and synced content that goes with it,
+unedited, is no loss. So the sentence of 2026-12-04 stands too: "The
+unedited rest of the folder leaves by the ordinary rows."
+
+What was wrong is what the person was told. The listing now says that new
+items in the folder are not sent, and that changes made on Hearth to what
+was already synced still arrive. The model asked for more than the
+decision allows (M44) and is corrected. What the decision protects is held
+by tests: an edited file stays whenever the delete is heard, and where
+both sides edited, one conflict copy keeps the device's version
+(`tests/e112_*`).
+
 ## 2026-12-22: known limit, a left share's folder goes into the person's home after a lost database (E107, seed 215019)
 
 A device whose state database was lost knows its folders again only by

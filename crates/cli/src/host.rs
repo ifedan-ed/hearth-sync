@@ -1843,4 +1843,6 @@ impl<S: Store> Host<S> {
 }
 
 #[cfg(test)]
+mod scan_measure;
+#[cfg(test)]
 mod tests;

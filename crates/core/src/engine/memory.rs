@@ -103,6 +103,10 @@ impl<S: Store> Engine<S> {
             only_scans_confirm: _,
             confirming_scan: _,
             next_confirm_scan_ns: _,
+            full_scan_took_ns: _,
+            operations_turn: _,
+            operations_after_ns: _,
+            next_unplaced_look_ns: _,
             full_scans_begun: _,
             full_scan_running: _,
             full_scans_done: _,
@@ -144,6 +148,8 @@ impl<S: Store> Engine<S> {
             // By node, what the scans and the steps noted of the disk.
             scan_queue,
             missing,
+            missing_rest,
+            parked,
             hash_queue,
             unread,
             refused_reads,
@@ -182,15 +188,18 @@ impl<S: Store> Engine<S> {
             awaiting_echo,
             lost_ops,
         } = self;
+        // Settled afresh, whatever ended.
+        *missing_rest = None;
         // The records of the nodes listed against an item go with it: the
         // planner answers alike for a holder that is gone and for none,
         // and each such node is decided again at the next rest.
         if let Void::Item(n) = what {
             blocked_on.retain(|_, holder| *holder != *n);
         }
-        let of_the_disk: [&mut dyn Keyed<NodeId>; 13] = [
+        let of_the_disk: [&mut dyn Keyed<NodeId>; 14] = [
             scan_queue,
             missing,
+            parked,
             hash_queue,
             unread,
             refused_reads,
@@ -295,6 +304,7 @@ mod tests {
             e.scan_queue.insert(n, false);
             e.hash_queue.insert(n);
             e.unread.insert(n, false);
+            e.parked.insert(n);
             e.refused_reads.insert(n);
             e.in_use.insert(n, 1);
             e.hash_tries.insert(n, 1);
@@ -340,6 +350,7 @@ mod tests {
         note(e.scan_queue.contains_key(&n), "scan_queue");
         note(e.hash_queue.contains(&n), "hash_queue");
         note(e.unread.contains_key(&n), "unread");
+        note(e.parked.contains(&n), "parked");
         note(e.refused_reads.contains(&n), "refused_reads");
         note(e.in_use.contains_key(&n), "in_use");
         note(e.hash_tries.contains_key(&n), "hash_tries");
@@ -383,7 +394,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 23, "{kept:?}");
+        assert_eq!(kept.len(), 24, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -417,6 +428,7 @@ mod tests {
                 "ignored",
                 "ignored_names",
                 "in_use",
+                "parked",
                 "plan_listed",
                 "refused_reads",
                 "rest_woken",
@@ -424,7 +436,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 24);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 25);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.after_abort.contains_key(&OpId(3)));

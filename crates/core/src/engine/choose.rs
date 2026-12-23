@@ -77,6 +77,33 @@ impl<S: Store> Engine<S> {
         Ok(Some(ready.swap_remove(i)))
     }
 
+    /// The transfer to step next while the walk that confirms a delete is
+    /// under way (`Engine::run`), or none. Only these run then: each acts on
+    /// one file, at its place, and moves no folder. The walk goes from
+    /// folder to folder, each read once: a folder carried meanwhile from
+    /// where it had not been to where it had been would be read nowhere,
+    /// and what the person had moved into it would be taken for deleted
+    /// (the third reading's G2). A move, a removal or a step aside waits
+    /// for the walk's end.
+    pub(super) fn choose_transfer(
+        &self,
+        scheduler: &mut dyn Scheduler,
+        now: i64,
+    ) -> EngineResult<Option<OpRow>> {
+        let mut ready = self.ready_ops(now)?;
+        ready.retain(|o| {
+            matches!(
+                o.kind,
+                OpKind::Upload | OpKind::UploadNew | OpKind::Download
+            )
+        });
+        if ready.is_empty() {
+            return Ok(None);
+        }
+        let i = pick(scheduler, ready.len());
+        Ok(Some(ready.swap_remove(i)))
+    }
+
     /// Every operation runnable now that no hold of the engine's keeps
     /// back, in the journal's order: what `choose_op` picks from while a
     /// hold is in force, and what a step that advances several transfers
@@ -355,6 +382,8 @@ mod tests {
                     unread_tried: false,
                     scanned_ns: None,
                     asked_again: false,
+                    held: false,
+                    must_scan: false,
                 },
             );
         }

@@ -390,11 +390,30 @@ pub struct Engine<S: Store> {
     /// what is missing.
     confirming_scan: bool,
     /// Before this, no other full scan is begun to confirm what is missing
-    /// (`Config::confirm_scan_gap_s` after the last such scan's end).
+    /// (`Config::confirm_scan_gap_s` after the last such scan's end, or
+    /// four times what that scan took, whichever is longer).
     next_confirm_scan_ns: Option<i64>,
+    /// How long the reads of the last full scan took, together.
+    full_scan_took_ns: i64,
+    /// While a scan made to confirm what is missing runs, whether the next
+    /// step is a transfer's: the two take turns, so that transfers do not
+    /// stand still for a whole walk. No other operation runs then
+    /// (`choose_transfer`).
+    operations_turn: bool,
+    /// Nor before this time, so that the walk has as long as they had.
+    operations_after_ns: i64,
     /// Items a read found gone from their folder, not yet confirmed gone
     /// (`scan::Missing` says when they are).
     missing: BTreeMap<NodeId, scan::Missing>,
+    /// Nothing is to be done about them until then; none after anything
+    /// that may change that (`scan::settle_missing`).
+    missing_rest: Option<scan::MissingRest>,
+    /// Before this, the places where nothing syncs are not looked through
+    /// again for missing items (`scan::hold_unplaced`).
+    next_unplaced_look_ns: Option<i64>,
+    /// Folders under one of the engine's moving names: a read skips them,
+    /// and what is missing is looked for in them (`scan`).
+    parked: BTreeSet<NodeId>,
     /// Full scans begun since the start, numbered from 1.
     full_scans_begun: u64,
     /// The number of the full scan under way, if one is.
@@ -711,7 +730,13 @@ impl<S: Store> Engine<S> {
             only_scans_confirm: false,
             confirming_scan: false,
             next_confirm_scan_ns: None,
+            full_scan_took_ns: 0,
+            operations_turn: false,
+            operations_after_ns: 0,
             missing: BTreeMap::new(),
+            missing_rest: None,
+            next_unplaced_look_ns: None,
+            parked: BTreeSet::new(),
             full_scans_begun: 0,
             full_scan_running: None,
             full_scans_done: 0,
@@ -795,7 +820,10 @@ impl<S: Store> Engine<S> {
         match event {
             Event::FolderChanged(path) => self.hint_folder(&path),
             Event::WatcherOverflow => self.queue_full_scan(),
-            Event::OnlyAFullScanConfirms => self.only_scans_confirm = true,
+            Event::OnlyAFullScanConfirms => {
+                self.only_scans_confirm = true;
+                self.missing_rest = None;
+            }
             Event::RemoteHint => {
                 self.wake_all_mounts();
                 self.remote_retry_at = None;
@@ -900,6 +928,26 @@ impl<S: Store> Engine<S> {
         {
             self.adopt_orphan_temps(env)?;
             return Ok(self.worked_otherwise());
+        }
+        if self.confirming_scan {
+            // The files' transfers alone (`choose_transfer` says why).
+            // Half the time each, and one step of the walk at least
+            // between two operations: a slow line makes the walk twice as
+            // long at most.
+            let turn = self.operations_turn && now >= self.operations_after_ns;
+            self.operations_turn = !turn;
+            if turn {
+                let stepped = self.transfer_work(env, now)?;
+                let took = self.timeline.now(env.clock).saturating_sub(now).max(0);
+                // With no transfer among them, the look for one went over
+                // every operation that can run, thousands at times: then
+                // it has a twentieth of the time, not half.
+                let share = if stepped { 2 } else { 20 };
+                self.operations_after_ns = now.saturating_add(took.saturating_mul(share));
+                if stepped {
+                    return Ok(self.worked_otherwise());
+                }
+            }
         }
         if self.root.is_some() && self.scan_work(env)? {
             return Ok(self.worked_otherwise());
@@ -1091,7 +1139,13 @@ impl<S: Store> Engine<S> {
     /// what the database held of the old root's disk is forgotten, and the
     /// folder is synced as after a lost database (I12): equal contents
     /// adopted, different ones conflict copies, nothing deleted on either
-    /// side because of it; every mount's folder is made again (E56). The
+    /// side because of it; every mount's folder is made again (E56). Where
+    /// the database is itself new, and the folder holds the marker of an
+    /// earlier one, the loss is noted here as the start notes it
+    /// (`root_is_ours`): it paused for the root before it could, and the
+    /// marker written here would hide it, so that a share's folder, the
+    /// same as on Hearth, was listed `mount_place_taken` and the share
+    /// stopped syncing (E108, seeds 216383 and 215285; Q1). The
     /// journal goes with the old root's disk, but
     /// for an upload whose session was started: it stays, as `Aborting`,
     /// until Hearth has answered its abort (R26), so no finish of the old
@@ -1112,6 +1166,8 @@ impl<S: Store> Engine<S> {
             env.random.next_u64(),
             env.random.next_u64()
         );
+        let database_lost = self.store.meta(MetaKey::RootMarker)?.is_none()
+            && matches!(self.outside(env)?.fs.read_marker(), Ok(Some(_)));
         let volume = match (
             self.outside(env)?.fs.write_marker(&marker),
             self.outside(env)?.fs.volume(),
@@ -1173,6 +1229,9 @@ impl<S: Store> Engine<S> {
         }
         b.push(Write::PutMeta(MetaKey::RootMarker, marker));
         b.push(Write::PutMeta(MetaKey::Volume, volume));
+        if database_lost {
+            b.push(Write::PutMeta(MetaKey::LostDatabaseMounts, String::new()));
+        }
         // The volume's facts of this start are the new root's (a folder
         // moved to another disk, `PauseReason::VolumeChanged`).
         b.push(Write::PutMeta(
@@ -1199,6 +1258,8 @@ impl<S: Store> Engine<S> {
     ///
     /// `Store` when the state database fails; its last committed state stands.
     pub fn unselect(&mut self, folder: NodeId) -> EngineResult<()> {
+        // A folder left out that cannot be read holds nothing up any more.
+        self.missing_rest = None;
         let mut b = vec![Write::Unselect(folder), Write::MarkDirty(folder)];
         for n in self.subtree(folder)? {
             b.push(Write::MarkDirty(n));
@@ -1494,6 +1555,7 @@ impl<S: Store> Engine<S> {
         self.ids.changed = false;
         self.refused_stored = refused;
         for n in placed {
+            self.missing_rest = None;
             self.missing.remove(&n);
         }
         // A set that still named a removed node would later write for it,
@@ -1799,6 +1861,11 @@ impl<S: Store> Engine<S> {
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
         take(self.next_missing_confirm_ns(now));
+        take(
+            self.missing_rest
+                .map(|r| r.until_ns)
+                .filter(|t| *t < i64::MAX),
+        );
         take(self.remote_retry_at);
         take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {

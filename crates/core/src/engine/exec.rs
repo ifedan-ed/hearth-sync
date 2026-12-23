@@ -605,7 +605,19 @@ impl<S: Store> Engine<S> {
     /// 6.3; an item missing, not yet confirmed). False when none is
     /// runnable now.
     pub(super) fn op_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
-        let Some(op) = self.choose_op(env.scheduler, now)? else {
+        let op = self.choose_op(env.scheduler, now)?;
+        self.work_on(env, op, now)
+    }
+
+    /// `op_work` for a file's transfer alone (`choose_transfer`).
+    pub(super) fn transfer_work(&mut self, env: &mut Env<'_>, now: i64) -> EngineResult<bool> {
+        let op = self.choose_transfer(env.scheduler, now)?;
+        self.work_on(env, op, now)
+    }
+
+    /// The step of the operation chosen; false when there is none.
+    fn work_on(&mut self, env: &mut Env<'_>, op: Option<OpRow>, now: i64) -> EngineResult<bool> {
+        let Some(op) = op else {
             return Ok(false);
         };
         debug_assert!(self.group.is_empty(), "a group outlived its step");
@@ -3341,7 +3353,28 @@ impl<S: Store> Engine<S> {
                 }
                 a
             }
-            (None, None) => return fail(Fail::replan().rescan(l.parent)),
+            (None, None) => {
+                // Resumed after a cut between the replaced file's removal
+                // (`download_take_away`, which examined it first) and the
+                // record: nothing is left to examine. With the file the
+                // journal names at the target, only the record is missing,
+                // and it is written from a look at it. Planned again, the
+                // device held Hearth's content with the base of the one
+                // before; a change of Hearth's meanwhile made the engine's
+                // own download the person's edit, kept as a conflict copy
+                // and sent (E109, the simulator's seed 217366).
+                let at_target = match self.outside(env)?.fs.stat(&target) {
+                    Ok(m) => m.map(|m| m.file_id),
+                    Err(e) => return fail(Fail::fs(&e)),
+                };
+                if at_target.is_none() || at_target != t.new_file_id {
+                    return fail(Fail::replan().rescan(l.parent));
+                }
+                return match self.download_done_writes(env, &op, rec, &l, &target)? {
+                    Ok(w) => Ok(Outcome::Done(w)),
+                    Err(e) => fail(Fail::fs(&e)),
+                };
+            }
             (Some(om), _) if Some(om.file_id) == t.new_file_id => {
                 // The download itself is under the temporary name: the
                 // swap is not there (finding 2). The journal is never
@@ -4829,6 +4862,11 @@ impl<S: Store> Engine<S> {
                 // did in it under its old path (`moved`).
                 me.note_folder_moved_by_the_engine(&from, op.node);
             }
+            // One that takes a moving name is looked through by the scans
+            // from now on, not read (`scan::where_nothing_syncs`).
+            if l.kind == Kind::Folder && name.as_str().is_some_and(crate::names::is_moving_name) {
+                me.parked.insert(op.node);
+            }
             // A folder leaving a moving name was not read while it waited
             // there (`scan_folder`): it is read through now.
             if l.kind == Kind::Folder && l.name.as_str().is_some_and(crate::names::is_moving_name) {
@@ -5572,7 +5610,11 @@ impl<S: Store> Engine<S> {
             Err(FsError::NotEmpty) => {
                 // Something the engine does not sync is inside (ignored
                 // files): the folder stays, holding just them (3.14).
-                let entries = self.outside(env)?.fs.list_dir(&path).unwrap_or_default();
+                let entries = match self.outside(env)?.fs.list_dir(&path) {
+                    Ok(entries) => entries,
+                    // Not known to hold only what is ignored.
+                    Err(e) => return fail(Fail::fs(&e)),
+                };
                 let syncable = entries.iter().any(|e| {
                     let child = path.join(&e.name);
                     let parts: Option<Vec<&str>> = view::path_strs(&child);

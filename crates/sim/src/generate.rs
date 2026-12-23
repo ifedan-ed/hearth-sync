@@ -29,6 +29,9 @@
 //!   or just after an unsynced commit (`db-cut`) comes from a stream of
 //!   its own too (`Gen::db_cut`): every other draw is as before, and a
 //!   seed that draws no database fault is the scenario it was.
+//! - Whether a drawn missed watcher hint is of the whole change
+//!   (`watcher-miss`) or only of the folder a moved item entered
+//!   (`watcher-miss-entered`) comes from its own stream (`Gen::entered`).
 //! - A generated scenario ends every round with `settle`, confirms every
 //!   pause it provokes on purpose; the `settle` itself lifts what a
 //!   device or its network lost (docs/sim.md, "How a run goes", 4). The
@@ -1427,6 +1430,8 @@ struct Gen {
     /// The stream that picks `db-cut` or `store-cut` (the module's
     /// invariants).
     db_cut: SimRng,
+    /// The stream that picks `watcher-miss` or `watcher-miss-entered`.
+    entered: SimRng,
     cfg: GenConfig,
     corpus: Vec<String>,
     devices: Vec<String>,
@@ -1453,6 +1458,7 @@ pub fn generate(seed: u64, cfg: &GenConfig) -> Scenario {
         rng: SimRng::split(seed, "generate"),
         extra: SimRng::split(seed, "generate:extra"),
         db_cut: SimRng::split(seed, "generate:db-cut"),
+        entered: SimRng::split(seed, "generate:watcher-miss-entered"),
         cfg: cfg.clone(),
         corpus: corpus_names(),
         devices: Vec::new(),
@@ -1940,6 +1946,7 @@ impl Gen {
                     .unwrap_or(&3600),
             ),
             18 => Fault::WatcherOverflow,
+            19 if self.entered.chance(50) => Fault::WatcherMissEntered,
             19 => Fault::WatcherMiss,
             20 => {
                 // The root goes, or an empty folder without the marker

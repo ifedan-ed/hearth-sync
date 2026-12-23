@@ -196,8 +196,11 @@ Which listing means what, since the rulings of 2026-11-25:
   folder is never made again on Hearth, and goes once it is empty.
 - `mount_place_taken` (kind `MountPlaceTaken`): a folder of the person's
   own, holding what they made, stands where a mount the device does not
-  hold yet would go. It is never the mount's root: nothing of it is sent
-  anywhere, it is left untouched, and the mount is not made. Both the
+  hold yet would go. It is never the mount's root: what the person made in
+  it is not sent anywhere, and the mount is not made. What was synced
+  already and moved into it is not cut off: an edit goes up to its entry,
+  and what Hearth changes, moves or deletes is carried out there (R55), so
+  no host may show the folder as left alone. Both the
   folder and the mount's root are listed, by the folder's path. Ends when
   the person moves or renames the folder away.
 - `e2ee_required` (kind `E2eeRequired`, contract (p) and (q)): Hearth

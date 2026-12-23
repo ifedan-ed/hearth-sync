@@ -152,7 +152,9 @@ deleted there and what is new in it is created: the person's change,
 exactly); a mount's folder this device synced is never taken by rule 2
 (E70), so the mount is listed `mount_root_missing`, the new folder is
 the person's own, listed `mount_place_taken`, and nothing is sent into
-or removed from the mount (the lead's ruling of 2026-12-02).
+or removed from the mount (the lead's ruling of 2026-12-02). What was
+synced already and moved into a folder listed so goes on following
+Hearth, a delete included (R55; docs/decisions.md, 2026-12-22, E112).
 
 A volume without birth times (or a picture stored before birth times
 were kept: either reading without one). One rule, no guess:
@@ -712,7 +714,13 @@ The condition. An item is confirmed gone when either holds:
    every engine from its start): the folder the item entered may not be
    watched, or be told late. A full scan is then queued when the quiet
    period ends, `Config::confirm_scan_gap_s` (60 s) after the last one
-   made for this at the earliest, and the item is confirmed gone one more
+   made for this at the earliest, or four times what the reads of that
+   one took where that is longer, an hour at most
+   (`Engine::next_confirm_scan_ns`). While it walks, the
+   files' transfers of the journal take turns with it, half the time each
+   (`Engine::operations_turn`); every other operation waits, for a folder
+   moved during the walk could be read by it nowhere (`choose_transfer`),
+   and nothing new is planned before it ends. And the item is confirmed gone one more
    quiet period after that scan's end (docs/decisions.md, 2026-12-22). The
    simulator's generated scenarios run so; a named one where it says so
    (`scans-confirm`).
@@ -721,7 +729,27 @@ The condition. An item is confirmed gone when either holds:
 Neither holds while a folder could not be read (`Engine::unread`): the
 item may stand in it. The unread folders are read once more; while one
 still cannot be, the item is held and listed `denied`, naming that folder
-(`hold_missing`), and everything else syncs.
+(`hold_missing`), and everything else syncs. A folder the person left out of sync does not count,
+and `lost+found` at the root is ignored (`ignore::DEFAULT_RULES`): a folder
+nobody can read would otherwise hold every delete for good.
+
+Nor is an item confirmed gone that is found, by its identity, where no
+known folder is read: at a name listed by its path alone (not valid UTF-8,
+or a second spelling of a name there), below a folder of such a name, or
+below a folder the engine has under one of its moving names
+(`where_nothing_syncs`; ruled 2026-12-22). It is held and listed `denied`,
+with the place. Only it is held: other deletes go. It is looked for when a
+full scan ends and again when it falls due, at most `MOST_LOOKED_THROUGH`
+items at a time and with a rest between two looks.
+
+Whatever held an item, a full scan's word that it is gone counts no more
+once the hold ends (`Missing::held`): the item was where the scan could not
+see. A full scan begun after that decides.
+
+An item that waits for a name on Hearth held by a held item is listed
+`name_clash` itself. While nothing changes the held items are not looked
+at again (`Engine::missing_rest`): any read of a folder, a new missing
+item, a folder left out or the next due time ends that.
 
 If a read finds it anywhere before that (rule 3, or rules 1 and 2 at its
 own place), it is a move (or nothing happened), it leaves `missing`, and

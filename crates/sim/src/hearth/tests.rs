@@ -1832,6 +1832,48 @@ fn a_device_that_sent_the_header_once_must_always_send_it() {
     assert_eq!(refused(from_lap(&mut h, None, &mkdir("after"))).0, 428);
 }
 
+/// Changelog (x), seed 217183: the web moves `d` into the share, which
+/// happens to give it the number it had in home. A device's rename of it,
+/// planned in home, is refused as on any other number; with the share's
+/// epoch named it is made; with none named it is 428.
+#[test]
+fn a_folders_number_of_another_storage_is_no_condition() {
+    let mut h = epoch_hearth();
+    let (d, root) = (id_at(&h, "d"), id_at(&h, ""));
+    let at = h.at_path("d").expect("made");
+    let seq = h.state.entries[&at].seq;
+    let share = h.state.entries[&h.at_path("Team").expect("a share")]
+        .storage
+        .clone();
+    h.state.storages.get_mut(&share).expect("its feed").head = seq - 1;
+    assert!(h.web_rename("d", "Team/d"));
+    assert_eq!(h.state.entries[&at].seq, seq, "the same number there");
+    let (home, team) = (epoch_of(&h, ""), epoch_of(&h, "Team"));
+    let rename = Request::Move {
+        id: d,
+        req: MoveRequest {
+            parent: root,
+            name: "e".into(),
+            condition: MoveCondition::Folder(seq),
+        },
+    };
+    let Err(RemoteError::Api(e)) = from_lap(&mut h, None, &rename) else {
+        panic!("no epoch named")
+    };
+    assert_eq!(e.status, 428);
+    let Err(RemoteError::Api(e)) = from_lap(&mut h, Some(&home), &rename) else {
+        panic!("home's number")
+    };
+    assert_eq!(
+        (e.status, e.details.failed.as_deref()),
+        (412, Some("ifSeq"))
+    );
+    assert_eq!(h.at_path("Team/d"), Some(at));
+    let both = format!("{home}, {team}");
+    assert!(from_lap(&mut h, Some(&both), &rename).is_ok());
+    assert_eq!(h.at_path("e"), Some(at));
+}
+
 /// 10.1 and 10.5: a session keeps the epochs of its start and judges them
 /// at the finish with the finish's own. Started before new epochs and
 /// finished after with the new epoch in the header: 412 `epoch`, the

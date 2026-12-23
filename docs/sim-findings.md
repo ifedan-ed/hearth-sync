@@ -69,24 +69,31 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   the person's own home. Nothing is lost and nobody new sees it. The model
   is right to object, and keeps objecting. A known limit for now
   (docs/decisions.md, 2026-12-22): the folder is to be held and listed.
-- M38, for a ruling, the model alone: 20701 and 217183. A person renames a
-  folder inside home while another device moves it into a share. The first
-  device's move names home's epoch only, and Hearth makes it. The
-  contract's change (m) allows that ("or the write is made"); the model
-  asks for both epochs. For a file the changed etag refuses such a move;
-  a folder's condition did not, so the later move wins, and the folder is
-  back in home with nobody told. Nothing is lost.
-- M39, for a ruling, the model alone: 216075. Hearth moves a file out of a
+- C3 (20701 and 217183; Hearth's, first classed M38, the model's, which was
+  wrong; fixed on Hearth, archived). A person renames a folder inside home
+  on a device that has not heard that it was moved into a share. Hearth
+  should refuse that move, and Hearth's place wins (the owner, 2026-12-06).
+  It was made: a folder's move is conditioned on the folder's own number,
+  each storage counts its own changes, and the share had given the folder
+  the very number it had in home. That needs two equal numbers, so it is
+  rare, and most likely with a new share. The folder was back in home with
+  nobody told; nothing was lost. The number now counts only with the epoch
+  of the storage the folder is in (contract, changelog (x)). The model
+  objected rightly from the start. A folder's delete was never open to
+  this: its cursor names its storage.
+- M39, the model's, fixed and archived (ruled 2026-12-22: the device keeps no
+  copy under an ignored name): 216075. Hearth moves a file out of a
   share into a folder whose name the device cannot hold, under a name that
   is also ignored (`.DS_Store`). The device takes its copy away; the model
   expects it kept and listed. Hearth holds the file.
-- E108 (216383, 215285 in full; to be traced): a device that lost its
-  database lists its own share's folder `mount_place_taken`, though what
-  is in it is what Hearth holds. The share does not sync on that device
-  until the person moves the folder. Nothing is lost or sent.
-- E109 (217366, the model alone; 216205 and 215273 read alike, no log): a
-  device is stopped between putting Hearth's new version of a file in
-  place and recording it. When Hearth changes the file again, the device
+- E108 (216383, 215285 in full; fixed, archived): a device loses its
+  database while its synced folder is away; the folder comes back and the
+  person confirms it. The device listed its own share's folder
+  `mount_place_taken`, though what was in it was what Hearth held, and the
+  share did not sync there until the person moved the folder. Nothing was
+  lost or sent. The same loss with the folder there was always right.
+- E109 (217366, the model alone; fixed. 216205 reads alike, no log): a device is stopped between putting Hearth's new version of a file
+  in place and recording it. When Hearth changes the file again, the device
   takes the version it had put there for the person's edit and keeps it as
   a conflict copy, which goes up. A copy too many, nothing lost.
 - E110 (217048; fixed, archived; older than the branch, met by the timing
@@ -98,13 +105,39 @@ otherwise than listed, fails the job, and so does a listed one that passes.
   changed there. Nothing was lost. (A first cause, found by reading and
   fixed as well, was not this seed's: a refused read noted for a file that
   is gone kept the slow look from the item.)
-- E112 (218215): the person moves a synced folder into a folder of their
-  own that is listed `mount_place_taken`, and Hearth's delete of a file in
-  it and rename of it are carried out there. Only the synced, unedited copy
-  of what a person deleted on Hearth goes. Ruled 2026-12-22: the listed
-  folder is to be left alone; built on sync-engine-followups.
-- Not classed for good: M40 (215073), M41 (218031), M42 (218199), read so
-  far as the simulator's or the model's own.
+- E112, now M44 (218215; the model's, fixed, archived). The person moves a
+  synced folder into a folder of their own that stands at a share's place
+  and is listed `mount_place_taken`. A file somebody deleted on Hearth
+  goes there, and a folder somebody renamed there leaves. That is right:
+  Hearth is the source of truth (the owner, 2026-12-06), and only synced,
+  unedited copies go. The model asked for the folder to be left untouched.
+  It allowed Hearth's delete only for an item still at its synced place;
+  now for one its person moved in as well. The listing's words told the
+  person more than is so, and are changed.
+- M43, 215273 and 219041 (the model alone; open, no loss): an upload
+  arrives at Hearth and its answer is lost; the web edits the file
+  (215273) or deletes it (219041) before the device has heard; the device
+  takes its version for one Hearth never had, and keeps it beside as a
+  conflict copy, though the web had seen it. One copy too many. On the code
+  before too.
+- M45, 219218 (the world's judge; fixed, archived): the person edits a file;
+  another device moves the file's folder into a second folder, which the
+  person deletes before hearing of it. What was moved in survives (R8), and
+  the person's edit goes up beside it as a conflict copy. The judge wanted
+  the copy gone with the deleted folder.
+- M41, 218031 and 219183 (the model alone; open, no loss): a file listed for
+  a full quota that Hearth had refused for another file of the same owner
+  (219183: `f9.txt` is refused, and an edit of `d1` waits with it). To be
+  read against R35 by the model's author. On the old code too. A second
+  finding in 218031 was the adapter's, fixed: a losing edit waited as a
+  conflict copy for the quota, its base still at the old name, and that row
+  hid the row of the folder Hearth had put there.
+- M42, 218199 (the world's judge; open, the simulator's): the person renames a
+  file of their own into `.hearthsync`, and the judge takes it for a
+  content the engine keeps there. On the old code too.
+- M40, 215073 (the runner; open, the simulator's): the scenario's one
+  confirmation of a replaced root is used, the device is killed before it
+  is recorded, and nobody confirms again.
 
 ## Seed 159033, a device that stops syncing (2026-12-16): E103
 

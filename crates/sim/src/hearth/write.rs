@@ -112,6 +112,17 @@ fn locked() -> RemoteError {
     )
 }
 
+/// How a move judges which storage a folder's number is of
+/// (`Hearth::number_of_its_storage`).
+pub(crate) enum Numbers<'a> {
+    /// By the epochs its header names, if it has one: a request through the
+    /// door.
+    Of(Option<&'a [String]>),
+    /// Not at all: the server's own tests, which have no door.
+    #[cfg(test)]
+    NotAsked,
+}
+
 impl Hearth {
     /// The refusal standing in the way of a write at a path, if any: one
     /// on the path or on a folder above it, and for a folder's move or
@@ -591,9 +602,38 @@ impl Hearth {
         Ok(self.commit_create(&p, name, Kind::Folder, Vec::new(), now, false))
     }
 
+    /// Changelog (x): a folder's number that equals the entry's is of the
+    /// storage the folder is in now only when the request names that
+    /// storage's epoch. Each storage counts its own changes, so the number
+    /// the folder had where it came from may be the same by chance (seed
+    /// 217183).
+    fn number_of_its_storage(&self, e: &Ent, numbers: &Numbers<'_>) -> RemoteResult<()> {
+        match numbers {
+            #[cfg(test)]
+            Numbers::NotAsked => Ok(()),
+            Numbers::Of(None) => Err(refuse(
+                428,
+                "precondition_required",
+                Details {
+                    condition: Some("epoch".to_owned()),
+                    ..Details::default()
+                },
+            )),
+            Numbers::Of(Some(named)) => {
+                let here = self.state.storages.get(&e.storage).map(|s| &s.epoch);
+                if here.is_some_and(|epoch| named.contains(epoch)) {
+                    Ok(())
+                } else {
+                    Err(self.precondition("ifSeq", e))
+                }
+            }
+        }
+    }
+
     /// 9.5.
+    #[cfg(test)]
     pub(crate) fn move_entry(&mut self, id: &RemoteId, req: &MoveRequest) -> RemoteResult<Entry> {
-        self.move_with(id, req, None)
+        self.move_with(id, req, None, &Numbers::NotAsked)
     }
 
     /// 9.5 with `replace`: the moved entry takes the place of the file
@@ -612,16 +652,17 @@ impl Hearth {
         replace: &RemoteId,
         condition: &FileCondition,
     ) -> RemoteResult<Entry> {
-        self.move_with(id, req, Some((replace, condition)))
+        self.move_with(id, req, Some((replace, condition)), &Numbers::NotAsked)
     }
 
     /// `move_entry` and `move_replacing`: one set of checks, one commit.
     #[allow(clippy::too_many_lines)] // 9.5's checks in the contract's order, then the commit
-    fn move_with(
+    pub(super) fn move_with(
         &mut self,
         id: &RemoteId,
         req: &MoveRequest,
         replace: Option<(&RemoteId, &FileCondition)>,
+        numbers: &Numbers<'_>,
     ) -> RemoteResult<Entry> {
         // 403 `mount_root`: the entry, or `replace.id`, is a mount's root.
         if let Some((r, _)) = replace
@@ -659,6 +700,7 @@ impl Hearth {
                 if *seq != e.seq {
                     return Err(self.precondition("ifSeq", &e));
                 }
+                self.number_of_its_storage(&e, numbers)?;
             }
             _ => return Err(refuse0(428, "precondition_required")),
         }

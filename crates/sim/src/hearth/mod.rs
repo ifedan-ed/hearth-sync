@@ -90,6 +90,7 @@ use crate::scenario::MountSpec;
 pub use epochs::Caller;
 pub use outside::FarAct;
 pub use uploads::{JoinDone, Upload};
+use write::Numbers;
 pub use write::name_refusal;
 
 /// The page sizes a run's Hearth may announce as `pageMax`, one chosen
@@ -1024,7 +1025,7 @@ impl Hearth {
             }
             _ => false,
         };
-        let answer = self.dispatch(req);
+        let answer = self.dispatch(req, named.as_deref());
         if new_session
             && answer.is_ok()
             && let Request::UploadStart(s) | Request::BlocksStart(s, _) = req
@@ -1034,8 +1035,9 @@ impl Hearth {
         answer
     }
 
-    /// The request itself, once the epochs held.
-    fn dispatch(&mut self, req: &Request) -> RemoteResult<Answer> {
+    /// The request itself, once the epochs held: `named` are those of its
+    /// header, if it carries one.
+    fn dispatch(&mut self, req: &Request, named: Option<&[String]>) -> RemoteResult<Answer> {
         match req {
             Request::Hello => Ok(Answer::Hello(self.hello())),
             Request::Mounts => Ok(Answer::Mounts(self.mounts())),
@@ -1087,7 +1089,9 @@ impl Hearth {
             Request::MakeFolder { parent, name } => {
                 self.make_folder(parent, name).map(Answer::Entry)
             }
-            Request::Move { id, req } => self.move_entry(id, req).map(Answer::Entry),
+            Request::Move { id, req } => self
+                .move_with(id, req, None, &Numbers::Of(named))
+                .map(Answer::Entry),
             Request::Copy {
                 id,
                 parent,

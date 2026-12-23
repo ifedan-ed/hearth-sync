@@ -58,7 +58,7 @@ of the device's tree and of Hearth's, with all below them, before
 anything is compared; the synced tree is not filtered. Outside sync are
 the names the default ignore rules match (3.14: `~$*`, `.~lock.*#`,
 `*.tmp`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.hearthtmp`,
-`/.hearthsync/`, exact case) and the engine's own names as the volume
+`/.hearthsync/`, `/lost+found/`, exact case) and the engine's own names as the volume
 compares them (R14: `.hearthsync` at the root, `*.hearthtmp` anywhere).
 The table then does the rest with no new cell: an item renamed to such
 a name on one side is deleted there for sync (an edit on the other side
@@ -965,6 +965,12 @@ edit of a synced file the person moved into such a folder goes up, to
 its entry and never into the mount. What stands of this ruling is the
 person's own new files in the folder, which stay on the device with it
 (the lead on the sixth review's note 7, below).
+
+"Left untouched" is narrowed by the owner's "Hearth is source of truth"
+(2026-12-06, above): an unedited synced item in the folder follows what
+Hearth does to its entry, at its synced place (the seventh review's
+finding 2) and where its person moved it into the folder (M44, the
+simulator's seed 218215, 2026-12-22; `follows_hearth_there`).
 
 With it, contract (o) (Hearth main f6fb4f35, sync-api 4, "A mount's
 name"): a mount's path is a name in its folder; a write onto it is 409

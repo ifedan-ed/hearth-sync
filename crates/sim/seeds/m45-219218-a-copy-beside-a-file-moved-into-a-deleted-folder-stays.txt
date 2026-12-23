@@ -1,0 +1,21 @@
+# found: on d29862b9 (seed 219218, shrunk), M45, the world judge's own fault:
+# Work edits a file; Desk moves its folder into `n1.pdf`; Work, which has not heard, deletes `n1.pdf`. The folder moved in survives, and Work's edit goes up in it as a conflict copy.
+# fixed: the judge keeps what another side moved into the deleted folder whole.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 219218
+hearth blocks
+device "Lap" apfs +3600
+device "Desk" apfs +46800
+device "Work" ntfs +19800
+---
+web mkdir "n1.pdf"
+web mkdir "n2.pdf"
+web create "n2.pdf/n3.jpg" c5
+settle
+fault "Lap" drop 1
+web edit "n2.pdf/n3.jpg" c6
+"Work" edit "n2.pdf/n3.jpg" c7
+"Desk" rename "n2.pdf" "n1.pdf/n6.txt"
+"Work" delete "n1.pdf"

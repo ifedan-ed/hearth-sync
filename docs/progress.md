@@ -45,6 +45,61 @@ that passes, a failure (with the first lines of the failure from the
 round's log) and the end. The 7-day run of 2026-12-14 failed in its
 round 143 on a fault of the watcher (branch watch-folder-renamed-above,
 entry there); the first series runs that branch's engine.
+
+## 2026-12-22: before the release and the new soak (branch sync-engine-followups)
+
+- E108, E109, and the corrections of both judges (docs/sim-findings.md).
+- E112's hold was built, run once and taken out again: it was ruled in
+  contradiction to the owner's decision of 2026-12-06 (docs/decisions.md).
+  What stays is the listing's words and the model's correction (M44).
+- The contract moved to changelog (x) (`CONTRACT`; the server's branch
+  sync-ifseq-epoch, to be on Hearth's main before this is released): a
+  folder's number counts only with its storage's epoch (C3, seeds 20701
+  and 217183). The engine already names the epochs it needs. The ruling of
+  the same day that the later move wins rested on a wrong cause and is
+  withdrawn.
+- What holds a delete back (docs/decisions.md, 2026-12-22): `lost+found`,
+  a folder left out, items where nothing syncs (N1), folders under a moving
+  name (N2), the listings' words (H2). Scenes: `tests/unwatched_holds.rs`.
+- Held items are settled once and then left until something changes
+  (`Engine::missing_rest`): a look at an item held where nothing syncs reads
+  those folders on the disk, which is not to be done at every step. Beyond
+  that nothing was gained (H3): with 19,999 files held, 500 uploads took
+  3.5 s, and 3.7 s on the engine before; 2.2 and 2.3 s with none held. Two
+  further shortcuts were tried and taken out again.
+- The gap between confirming scans grows with their length, and transfers
+  go on during one. The measurement on a real disk:
+  `host::scan_measure` (`SCAN_FILES`, run with `--ignored --nocapture`).
+- After the third reading, before the soak: the look for a transfer during a
+  confirming scan has a twentieth of the time when there is none; a
+  confirming scan waits for a folder on its way; a parked folder is looked
+  through, not counted as unread, which could stall it and a delete for
+  good (`a_parked_folder_does_not_wait_for_an_item_that_waits_for_it`).
+- The generated scenarios draw `watcher-miss-entered` for half of the
+  `watcher-miss` faults.
+- The reference model knows an item held as missing by a reason of its own
+  (`out_of_reach`, docs/model-needs.md).
+- First run (GitHub 51107175852, commit 31e80bbd): every unit test passes on
+  Linux but N2's, whose scene parked no folder; all others fail on the code
+  before. The simulator found the scan gap wrong: measured by the clock, it
+  grew by the time a device was asleep or offline during a walk, and
+  deletes waited for hours (eleven seeds). It counts the reads now.
+- Second run (GitHub 51144788598, commit d29862b9): Linux 2,823 and Windows
+  2,711 tests pass, but one new test that measured the runner's timers, not
+  the engine's; macOS was given no machine. N1's, N2's and the transfers'
+  scenes fail on the engine before. The simulator: all eleven seeds pass,
+  20701 and the lists hold but for 218051 (the model had no rule for the
+  item that took a held item's name) and 218031 (M41, more of it seen); the
+  fresh range 219000 ends the same on the engine before (219041, 219183,
+  219218).
+- Third run (GitHub 51192001170, commit d5d60ce9): every step is green on
+  Linux, Windows and macOS, and in the simulator every set agrees with its
+  list. The scenes of the third and sixth readings (G1, G2, S1) and the one
+  of the parked folder pass; each had failed on an engine before its fix.
+  Range 222000, run for the first time, has six failures (222113, 222119,
+  222147, 222167, 222169, 222389), the same six on main's engine before this
+  branch. They are not looked into yet and are on no list.
+
 ## 2026-12-22: after the second reading of the fixes (branch watch-folder-renamed-above)
 
 The second reader's verdict on d9ad5a9b: merge, with two things put right

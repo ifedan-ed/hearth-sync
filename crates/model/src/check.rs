@@ -947,6 +947,12 @@ pub fn check_kept_out_of_unheld_folders(trace: &Trace) -> Vec<Violation> {
                 if !synced.is_some_and(|e| e.contains(id)) || !unheld(path) {
                     continue;
                 }
+                // Under an ignored name it is outside sync wherever it is:
+                // the device keeps no copy, and Hearth holds the file (R21;
+                // ruled 2026-12-22, seed 216075).
+                if ignored_path(server, path) {
+                    continue;
+                }
                 let held = d
                     .tree
                     .entries
@@ -1674,7 +1680,12 @@ pub fn check_mount_roots(trace: &Trace) -> Vec<Violation> {
 /// every write Hearth carried out:
 /// - a move whose source and target are in two mounts of the primary
 ///   store names both mounts' epochs, where the device sends epochs at
-///   all (contract (l));
+///   all (contract (l)). Also where another device or the web moved the
+///   entry to a further mount meanwhile: Hearth refuses a move planned
+///   before that (a file's etag is new; a folder's number counts only in
+///   the storage whose epoch is named, changelog (x)), so one it carried
+///   out undid a change of Hearth's nobody had heard of (seeds 20701 and
+///   217183: Hearth is the source of truth, the owner, 2026-12-06);
 /// - a move by id to or from external storage is reported: there it is a
 ///   copy and a delete;
 /// - an entry the device's person moved across two mounts of the primary
@@ -1688,6 +1699,8 @@ pub fn check_mount_roots(trace: &Trace) -> Vec<Violation> {
 ///   part 2 deletes the item on Hearth; seeds 12350, 15233. The item is
 ///   followed through its person's later moves, and one of them to a
 ///   name outside sync ends this too: seed 3630.)
+// One pass over the trace, each of the rules above beside what it reads.
+#[allow(clippy::too_many_lines)]
 #[must_use]
 pub fn check_moves_between_mounts(trace: &Trace) -> Vec<Violation> {
     let mut out = Vec::new();
@@ -7962,6 +7975,14 @@ fn touched_listed_items(trace: &Trace, i: usize, dev: &str, history: &History) -
                                     .id_at(&row)
                                     .is_some_and(|id| server.path_of(id).is_none()))
                         })
+                        // The same of a synced item its person moved into
+                        // such a folder, for the owner's decision that
+                        // Hearth is the source of truth (M44, seed 218215).
+                        .filter(|(touched, kind)| {
+                            !(reason == Reason::MountPlaceTaken
+                                && *touched != path
+                                && follows_hearth_there(dev, was, history, server, touched, kind))
+                        })
                         // The lead's ruling on a file moved into the
                         // person's folder at a mount's place and edited
                         // there, whose entry the web deleted and made
@@ -8133,6 +8154,35 @@ fn waits_for_an_entry_hearth_deleted(
             .filter_map(|place| was.synced.id_at(place)),
     );
     !entries.is_empty() && entries.iter().all(|id| server.path_of(*id).is_none())
+}
+
+/// Whether the device item at `path`, inside the person's folder at a
+/// mount's place, is a synced item its person moved in that goes, or is
+/// replaced, because Hearth did so with its entry (the owner, 2026-12-06:
+/// "Hearth is source of truth"; M44): a file that still holds the content
+/// it was synced with, whose entry Hearth (`server`) no longer has or has
+/// with another content; a folder whose entries Hearth no longer has. A
+/// file edited on the device is not one: its content is the person's.
+fn follows_hearth_there(
+    dev: &str,
+    was: &DeviceView,
+    history: &History,
+    server: &PathTree,
+    path: &str,
+    kind: &Kind,
+) -> bool {
+    let Some(here) = kind.hash() else {
+        return waits_for_an_entry_hearth_deleted(dev, was, history, server, path);
+    };
+    history
+        .rows_when_moved(dev, path)
+        .into_iter()
+        .any(|(id, synced)| {
+            synced == *here
+                && server
+                    .path_of(id)
+                    .is_none_or(|at| server.hash_at(at) != Some(here))
+        })
 }
 
 /// The one write a waiting item may get from the device that lists it:

@@ -1096,14 +1096,20 @@ impl FakeFs {
 
     /// Renames or moves an item (the person's own rename, durable at
     /// once: the tests' power cuts are about the engine's).
+    pub fn rename(&mut self, from: &[&str], to: &[&str]) {
+        self.rename_path(&LocalPath::from_strs(from), &LocalPath::from_strs(to));
+    }
+
+    /// `rename` by paths, for a name that is not valid UTF-8 or not known
+    /// to the test beforehand.
     // The person's act on the fake disk, not the engine's (clippy.toml).
     #[allow(clippy::disallowed_methods)]
-    pub fn rename(&mut self, from: &[&str], to: &[&str]) {
+    pub fn rename_path(&mut self, from: &LocalPath, to: &LocalPath) {
         let pending = self.unflushed.len();
         // The person's rename, not the engine's: not held to the engine's
         // durability boundary.
         let witness = self.durability.take();
-        let _ = Fs::rename_noreplace(self, &LocalPath::from_strs(from), &LocalPath::from_strs(to));
+        let _ = Fs::rename_noreplace(self, from, to);
         self.durability = witness;
         self.unflushed.truncate(pending);
     }

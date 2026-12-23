@@ -1,0 +1,27 @@
+# found: on 34626854 (seed 218215, shrunk), M44 (first E112):
+# Phone-1 lists its own folder at the share Team's place `mount_place_taken`; its person moves `d1` into it, and Hearth's delete of a file in `d1` and rename of `d1` are carried out there. The model wanted the folder left untouched.
+# fixed: the model. Hearth is the source of truth (the owner's decision of 2026-12-06): an unedited synced item follows it there too.
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 218215
+device "Lap" ext4 +46800
+device "Desk" ext4 -18000
+device "Phone-1" apfs +19800
+mount "Team" trash=yes versions=no perms=1 at-start=yes kind=share
+---
+web mkdir "d1"
+web create "f2.txt" c1
+web create "Team/f3.txt" c2
+web create "d1/f4.txt" c3
+"Phone-1" mkdir "Team"
+"Phone-1" create "Team/f6.txt" c12
+fault "Desk" root-back
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+settle
+"Phone-1" copy "d1/f4.txt" "d1/x.part"
+web delete "d1/x.part"
+"Phone-1" rename "d1" "Team/d8"
+"Lap" rename "d1" "d9"
