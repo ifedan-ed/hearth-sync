@@ -530,6 +530,198 @@ fn shorten(seed: u64, mut c: Case) -> Case {
     c
 }
 
+fn at(p: &str) -> Path {
+    p.split('/').map(str::to_owned).collect()
+}
+
+fn write(p: &str) -> Act {
+    Act::Write(at(p))
+}
+
+fn mkdir(p: &str) -> Act {
+    Act::Mkdir(at(p))
+}
+
+fn rename(a: &str, b: &str) -> Act {
+    Act::Rename(at(a), at(b))
+}
+
+fn swap(a: &str, b: &str) -> Act {
+    Act::Swap(at(a), at(b))
+}
+
+fn remove(p: &str) -> Act {
+    Act::Remove(at(p))
+}
+
+/// The faults this test found, each by the shortest acts that showed it.
+/// Every one of them fails on the code before its fix.
+// One table; split, each scene would repeat the same three lines.
+#[allow(clippy::too_many_lines)]
+fn scenes() -> Vec<(&'static str, u64, Case)> {
+    use Act::{Cut, Overflow, Restart, Steps, Tell};
+    let c = |batches, full_scan_confirms, acts| Case {
+        batches,
+        full_scan_confirms,
+        acts,
+    };
+    vec![
+        (
+            "E117: a file saved, its answer lost, then removed",
+            1727,
+            c(false, true, vec![
+                remove("top"),
+                Tell,
+                Cut(1, 1),
+                write("k"),
+                Steps(4),
+                remove("k"),
+                Steps(2),
+            ]),
+        ),
+        (
+            "E117: a file saved, its answer lost, its folder renamed",
+            1948,
+            c(false, false, vec![
+                write("top/p/f1"),
+                Tell,
+                Cut(1, 0),
+                Steps(4),
+                rename("top/p", "top/q/q"),
+                Steps(9),
+            ]),
+        ),
+        (
+            "E117: a file renamed, its answer lost, then moved on",
+            12233,
+            c(true, true, vec![
+                rename("top/q/f3", "top/q/f4"),
+                Tell,
+                Cut(2, 1),
+                Steps(4),
+                rename("top/q/f4", "top/f1"),
+                Steps(3),
+            ]),
+        ),
+        (
+            "E118: two folders swapped, one answer lost",
+            1383,
+            c(false, true, vec![
+                swap("top/p", "top/q"),
+                Tell,
+                Cut(1, 3),
+                Steps(12),
+            ]),
+        ),
+        (
+            "E119: a folder removed, its answer lost, made again",
+            9947,
+            c(false, false, vec![
+                remove("top/q"),
+                Tell,
+                Cut(2, 1),
+                Steps(5),
+                mkdir("top/q"),
+            ]),
+        ),
+        (
+            "E119: the same, with the removal sent three times",
+            9947,
+            c(false, false, vec![
+                remove("top/q"),
+                remove("top/p/sub"),
+                Tell,
+                Steps(3),
+                Cut(2, 5),
+                Steps(12),
+                Cut(0, 1),
+                mkdir("top/q"),
+            ]),
+        ),
+        (
+            "E119: the same over a restart",
+            11927,
+            c(false, true, vec![
+                remove("top/q"),
+                Overflow,
+                remove("top/p"),
+                Steps(5),
+                Cut(2, 2),
+                Steps(5),
+                mkdir("top/p"),
+                Steps(4),
+                Restart,
+            ]),
+        ),
+        (
+            "E120: a folder moved out, its answer lost, then all removed",
+            3844,
+            c(false, false, vec![
+                rename("top/p/sub", "top/r"),
+                Tell,
+                Cut(1, 0),
+                Steps(5),
+                remove("top"),
+            ]),
+        ),
+        (
+            "E121: a folder made, its answer lost, then swapped",
+            3453,
+            c(true, true, vec![
+                mkdir("top/r"),
+                Tell,
+                Cut(1, 0),
+                Steps(4),
+                swap("top/p", "top/r"),
+            ]),
+        ),
+        (
+            "E122: a swap broken off by removals",
+            10105,
+            c(true, true, vec![
+                rename("k", "top/p/sub/f4"),
+                write("top/q/f3"),
+                swap("top/q", "top/p/sub"),
+                Tell,
+                Steps(11),
+                rename("top/p/sub/f3", "top/f2"),
+                remove("top/p"),
+                rename("top/q", "top/sub"),
+                Tell,
+                Steps(2),
+                remove("top/sub"),
+            ]),
+        ),
+        (
+            "E123: a swap broken off by the removal of all of it",
+            6079,
+            c(false, false, vec![
+                mkdir("top/p/q"),
+                swap("top/q", "top/p/sub"),
+                rename("k", "top/q/f3"),
+                Tell,
+                Steps(12),
+                remove("top"),
+                Steps(2),
+            ]),
+        ),
+    ]
+}
+
+#[test]
+fn the_faults_found_stay_fixed() {
+    let failed: Vec<String> = scenes()
+        .iter()
+        .filter_map(|(name, seed, c)| outcome(*seed, c).map(|why| format!("{name}: {why}")))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} scenes failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
 fn number(name: &str, otherwise: u64) -> u64 {
     std::env::var(name)
         .ok()

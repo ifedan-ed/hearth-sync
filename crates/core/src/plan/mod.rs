@@ -2716,8 +2716,12 @@ impl<'a> Planner<'a> {
         // A listed item is left where it is on Hearth too. One that Hearth
         // refused for a lock or a full quota is still listed while its
         // slow retry is out: that retry may be what Hearth now holds.
+        // One listed for a circle that was broken off, and removed by the
+        // person since, is not left: it goes once its operation has ended
+        // (listed as staying, it had the folder made again, empty: E123).
         if let Some(kind) = self.problems.get(&n)
             && rec.remote.is_some()
+            && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
         {
             return Ok(if kind.waits_for_the_slow_retry() && self.busy(n) {
                 Stays::InDoubt(n)
@@ -2727,6 +2731,9 @@ impl<'a> Planner<'a> {
         }
         if let Some(creator) = self.own_echoes.get(&n) {
             return Ok(Stays::InDoubt(*creator));
+        }
+        if self.problems.get(&n) == Some(&ProblemKind::SwapInterrupted) && self.busy(n) {
+            return Ok(Stays::InDoubt(n));
         }
         let stays = |yes: bool| {
             if !yes {
