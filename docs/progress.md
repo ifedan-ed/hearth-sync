@@ -10,12 +10,17 @@ a folder, whose answer a cut of the line had lost, kept the folder as
 somebody else's change does. The folder waits now until that operation has
 ended (`Planner::remote_child_stays`), and so does a file put in its place.
 
-- Reviewed twice by a second helper, not the author, by reading. Its
-  verdict both times: merge, no wrong delete and no endless wait found. It
+- Reviewed three times by a second helper, not the author, by reading. Its
+  verdict each time: merge, no wrong delete and no endless wait found. It
   named three neighbours of the fault: a file put in the folder's place, an
   item listed for a lock whose retry is out, and a new file made by an
   upload being aborted, which came back itself. All three are fixed, with
   scenes that fail without the change.
+- Known limit, older than this change and a little likelier with it: while
+  the device's upload of a new file is in doubt and the person has removed
+  the file, somebody else's new file of the same folder, name and exact
+  content cannot be told from the device's own (contract 8.5). It is taken
+  as such and removed with it, into Hearth's trash where the mount has one.
 - Left: the walk over what a removed folder holds is not remembered within a
   pass, as before; many writes in doubt below a big folder cost more reads.
 
