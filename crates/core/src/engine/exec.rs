@@ -131,14 +131,19 @@ enum Outcome {
 
 /// Whether an operation was tried before and may have changed Hearth with
 /// no answer heard: a one-request upload, a folder made or a move (a lost
-/// answer, or a stop: `start_recover`). An upload with a session asks the
+/// answer, or a stop: `start_recover`), or a removal. An upload with a session asks the
 /// session instead.
 fn possibly_made(op: &OpRow) -> bool {
     op.attempt > 0
         && op.state == OpState::Planned
         && matches!(
             op.kind,
-            OpKind::Upload | OpKind::UploadNew | OpKind::MkdirRemote | OpKind::MoveRemote
+            OpKind::Upload
+                | OpKind::UploadNew
+                | OpKind::MkdirRemote
+                | OpKind::MoveRemote
+                | OpKind::DeleteRemote
+                | OpKind::DeleteRemoteFolder
         )
 }
 
@@ -4185,6 +4190,28 @@ impl<S: Store> Engine<S> {
                     name,
                     r.etag.clone(),
                 )))
+            }
+            // Gone from Hearth, and the device has an item of that name
+            // again: the removal was the device's own, and what stands
+            // there now is new. Its base goes, with those below it that
+            // left with it; kept, the removal was taken for somebody
+            // else's and the person's new folder went too (E119).
+            OpKind::DeleteRemote | OpKind::DeleteRemoteFolder if rec.remote.is_none() => {
+                let mut b = Vec::new();
+                let mut stack = vec![op.node];
+                let mut order = Vec::new();
+                while let Some(n) = stack.pop() {
+                    if self.store.node(n)?.is_none_or(|x| x.remote.is_some()) {
+                        continue;
+                    }
+                    order.push(n);
+                    stack.extend(self.store.synced_children(n)?);
+                }
+                for n in order.iter().rev() {
+                    b.push(Write::DelSynced(*n));
+                    b.push(Write::MarkDirty(*n));
+                }
+                Ok(Outcome::Done(b))
             }
             _ => fail(Fail::replan()),
         }
