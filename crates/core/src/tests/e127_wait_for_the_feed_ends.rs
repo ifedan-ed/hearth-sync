@@ -144,7 +144,8 @@ fn e127_an_earlier_wait_does_not_count_for_the_sessions_end() {
     let mut wrong = Vec::new();
     for more in 0..10 {
         let (mut w, mut e) = sessions(12_705);
-        w.remote.client_write(&["big.bin"], b"as it was, long enough for chunks");
+        w.remote
+            .client_write(&["big.bin"], b"as it was, long enough for chunks");
         settle(&mut w, &mut e);
         let first: &[u8] = b"the first save, sent in some chunks";
         w.fs.write(&["big.bin"], first);
