@@ -114,8 +114,75 @@ fn e127_a_file_saved_again_unheard_is_sent() {
     );
 }
 
+/// A move whose first try was lost and whose second Hearth refuses, the
+/// folder being kept: it is undone, and not sent a third time.
+#[test]
+fn e127_a_refused_move_is_not_sent_again() {
+    let (mut w, mut e) = world(12_704);
+    w.remote.client_mkdir(&["kept"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["kept"], &["other"]);
+    sent_with(&mut w, &mut e, "move", Fault::LostBefore);
+    w.remote.faults.push_back(Fault::RefuseRequest(
+        "move".into(),
+        403,
+        "kept_folder".into(),
+    ));
+    settle(&mut w, &mut e);
+    let sent = w.remote.log.iter().filter(|r| *r == "move").count();
+    assert_eq!(sent, 2, "{:?}", w.remote.log);
+    assert!(w.fs.exists(&["kept"]) && !w.fs.exists(&["other"]));
+}
+
+/// A large file whose operation had waited for the feed before its session
+/// began: its finish is answered 202, the person saves the file again, and
+/// the abort meets the join. The new save goes up; no conflict copy (E74).
+#[test]
+fn e127_an_earlier_wait_does_not_count_for_the_sessions_end() {
+    use super::rulings_r20_r41::sessions;
+    let mut wrong = Vec::new();
+    for more in 0..10 {
+        let (mut w, mut e) = sessions(12_705);
+        w.remote.client_write(&["big.bin"], b"as it was, long enough for chunks");
+        settle(&mut w, &mut e);
+        let first: &[u8] = b"the first save, sent in some chunks";
+        w.fs.write(&["big.bin"], first);
+        sent_with(&mut w, &mut e, "upload_start", Fault::LostBefore);
+        w.fs.write(&["big.bin"], b"for a moment something else is there");
+        news(&mut e);
+        for _ in 0..more {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        w.fs.write(&["big.bin"], first);
+        news(&mut e);
+        w.remote.slow_finishes = 1000;
+        let mut steps = 0;
+        while !w.remote.log.iter().any(|r| r == "upload_finish") {
+            steps += 1;
+            assert!(steps < BOUND, "no finish");
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        w.fs.write(&["big.bin"], b"the last save, the one that must stay");
+        w.remote.slow_finishes = 0;
+        w.remote.join_lands_on_abort = true;
+        news(&mut e);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let files = w.fs.user_files();
+        if files.len() != 1
+            || files.get("big.bin").map(Vec::as_slice)
+                != Some(&b"the last save, the one that must stay"[..])
+        {
+            wrong.push((more, files.keys().cloned().collect::<Vec<_>>()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// A file moved into a share, the answer lost, then removed: two feeds
-/// tell of the move, and it stays removed.
+/// tell of the move, and it stays removed. (It did before the wait for the
+/// second feed too: this says what must hold, and does not show the fault.)
 #[test]
 fn e127_a_file_moved_into_a_share_and_removed_stays_removed() {
     for more in 0..12 {

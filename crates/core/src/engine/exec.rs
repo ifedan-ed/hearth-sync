@@ -159,8 +159,8 @@ struct Fail {
     rescan: Vec<NodeId>,
     /// The local file's hash is to be computed again.
     rehash: bool,
-    /// The failure is Hearth's answer to a request, or the want of one:
-    /// something was asked in this try.
+    /// The failure is Hearth's answer to a request that may change it, or
+    /// the want of one: something was asked in this try.
     asked: bool,
     /// Hearth refused the request itself, and the step plans again on its
     /// own account of that: nothing of this try is unheard.
@@ -1507,6 +1507,8 @@ impl<S: Store> Engine<S> {
                 }
                 let mut f = Fail::remote(&e);
                 f.refusal = false;
+                // A read: nothing was asked that may have changed Hearth.
+                f.asked = false;
                 self.fail_op(env, op.clone(), f)?;
                 return Ok(false);
             }
@@ -1652,6 +1654,12 @@ impl<S: Store> Engine<S> {
                 // carries no epochs: `Resync` is never its answer.)
                 Failure::Replan | Failure::WaitForChange(..) | Failure::Resync => {}
             }
+        }
+        // The feed is awaited from this answer on, not from an earlier wait
+        // of the same operation, before its session: read since that one
+        // only, the feed need not show yet what the finish made (E74).
+        if !self.aborts_answered.contains(&op.id) {
+            self.awaiting_echo.remove(&op.id);
         }
         // Answered: no file of this session can still appear (10.6). But
         // a finish answered 202 may have made it before the abort came,
