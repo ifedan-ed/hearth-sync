@@ -35,6 +35,16 @@ quick set's classes below are this tree's own.
   on its disk, and was then told of a change there. Nothing was half done
   when it was killed: its database is whole and no operation was under way.
   `moved_hints::e115_*` is the scene in small.
+- E116 (an engine fault; no loss). In a later round (seed 1798061317) two
+  folders a person had removed came back on both devices, empty. The device
+  made them again itself, fifty seconds after the removal. Its own change of
+  something in a folder reaches Hearth, the line is cut before the answer,
+  and the person removes the folder: the feed then brings the device its own
+  change, which was read as somebody else's, and that keeps a folder. The
+  soak keeps no record of which item it was, so that this is what happened
+  there is inferred; `e116_*` are the scenes in small, and fail without the
+  fix. The same doubt made a file put in the removed folder's place a
+  conflict copy.
 
 ## The range 223000 to 223399, first run on 2026-12-23
 

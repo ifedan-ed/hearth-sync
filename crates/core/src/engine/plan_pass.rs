@@ -145,10 +145,14 @@ impl<S: Store> Engine<S> {
     /// device's node, or finds none and lets go). Without this, a file
     /// the person removed after the request went out came back from
     /// Hearth as a new file.
-    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeMap<NodeId, NodeId>> {
+    fn possible_own_echoes(
+        &self,
+        ops: &[OpRow],
+        sent: impl Fn(&OpRow) -> Option<crate::ids::Kind>,
+    ) -> EngineResult<BTreeMap<NodeId, NodeId>> {
         let mut out = BTreeMap::new();
         for o in ops {
-            let Some(kind) = creation_possibly_sent(o) else {
+            let Some(kind) = sent(o) else {
                 continue;
             };
             let (Some(parent), Some(name)) = (o.target_parent, &o.target_name) else {
@@ -203,7 +207,17 @@ impl<S: Store> Engine<S> {
         let in_flight = self.nodes_in_flight(&ops)?;
         // The same, kept for the rest check (the planner takes `in_flight`).
         let in_flight_now = in_flight.clone();
-        let echoes = self.possible_own_echoes(&ops)?;
+        let echoes = self.possible_own_echoes(&ops, creation_possibly_sent)?;
+        // For the folders above them, those of a session being aborted too:
+        // the file its finish made may still be settled as the device's own
+        // when the abort is answered (E74, E116).
+        let own_echoes = self.possible_own_echoes(&ops, |o| {
+            if o.kind == OpKind::UploadNew && o.state == OpState::Aborting {
+                Some(crate::ids::Kind::File)
+            } else {
+                creation_possibly_sent(o)
+            }
+        })?;
         // The names on disk that operations in flight are about to take.
         let mut claimed = BTreeMap::new();
         for o in &ops {
@@ -294,7 +308,7 @@ impl<S: Store> Engine<S> {
                     .collect(),
             );
             planner.listed_against.clone_from(&self.blocked_on);
-            planner.own_echoes.clone_from(&echoes);
+            planner.own_echoes = own_echoes;
             planner
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);

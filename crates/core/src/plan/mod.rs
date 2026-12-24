@@ -360,7 +360,8 @@ pub struct Planner<'a> {
     pub clash_not_decided: BTreeSet<NodeId>,
     /// Nodes that may be this device's own creations, heard from Hearth
     /// before their answer was, each with the creating node
-    /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
+    /// (`Engine::possible_own_echoes`, those of a session being aborted
+    /// included). Empty where the caller gives none.
     pub own_echoes: BTreeMap<NodeId, NodeId>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
@@ -2687,9 +2688,17 @@ impl<'a> Planner<'a> {
         let Some(rec) = self.store.node(n)? else {
             return Ok(Stays::No);
         };
-        // A listed item is left where it is on Hearth too.
-        if self.problems.contains_key(&n) && rec.remote.is_some() {
-            return Ok(Stays::Yes);
+        // A listed item is left where it is on Hearth too. One that Hearth
+        // refused for a lock or a full quota is still listed while its
+        // slow retry is out: that retry may be what Hearth now holds.
+        if let Some(kind) = self.problems.get(&n)
+            && rec.remote.is_some()
+        {
+            return Ok(if kind.waits_for_the_slow_retry() && self.busy(n) {
+                Stays::InDoubt(n)
+            } else {
+                Stays::Yes
+            });
         }
         if let Some(creator) = self.own_echoes.get(&n) {
             return Ok(Stays::InDoubt(*creator));
@@ -4763,6 +4772,17 @@ impl<'a> Planner<'a> {
                     o,
                     "the name is held on Hearth by an item that cannot sync".into(),
                 ));
+            }
+            // A folder the person removed, in which only this device's own
+            // unfinished write seems to stay: whether it leaves the name is
+            // known when that write has ended. Taken to stay, it made this
+            // item a conflict copy of nothing (E116).
+            if orec.local.is_none()
+                && orec.synced.is_some()
+                && or.kind == Kind::Folder
+                && matches!(self.remote_children_stay(&or.id)?, Stays::InDoubt(_))
+            {
+                return Ok(Target::Wait(Some(o)));
             }
             // Will the holder leave Hearth's name? It does when its local
             // side moved away or is gone (and it is unchanged on Hearth).
