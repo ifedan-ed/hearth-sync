@@ -203,6 +203,7 @@ fn e116_a_folder_removed_after_a_lost_retry_stays_removed() {
 }
 
 /// A large new file whose session is aborted after its finish made it.
+/// (This one held before E116 was fixed as well.)
 #[test]
 fn e116_a_folder_removed_while_its_new_files_upload_joins_stays_removed() {
     use super::rulings_r20_r41::{sessions, step_to_finish};

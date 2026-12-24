@@ -43,8 +43,10 @@ quick set's classes below are this tree's own.
   change, which was read as somebody else's, and that keeps a folder. The
   soak keeps no record of which item it was, so that this is what happened
   there is inferred; `e116_*` are the scenes in small, and fail without the
-  fix. The same doubt made a file put in the removed folder's place a
-  conflict copy.
+  fix (but for the three that say what must not change). The same doubt
+  made a file put in the removed folder's place a conflict copy. Open, read
+  in the code and shown by no scene: a new file that an upload being aborted
+  had made (`creation_possibly_sent` leaves `Aborting` out).
 
 ## The range 223000 to 223399, first run on 2026-12-23
 

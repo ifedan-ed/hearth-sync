@@ -360,8 +360,7 @@ pub struct Planner<'a> {
     pub clash_not_decided: BTreeSet<NodeId>,
     /// Nodes that may be this device's own creations, heard from Hearth
     /// before their answer was, each with the creating node
-    /// (`Engine::possible_own_echoes`, those of a session being aborted
-    /// included). Empty where the caller gives none.
+    /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
     pub own_echoes: BTreeMap<NodeId, NodeId>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.

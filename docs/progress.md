@@ -2,6 +2,24 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-24: a removed folder came back, empty (E116)
+
+The soak of ee919be1 failed in its third round of two hours: two folders the
+script had removed stood on both devices, empty. The device's own change in
+a folder, whose answer a cut of the line had lost, kept the folder as
+somebody else's change does. The folder waits now until that operation has
+ended (`Planner::remote_child_stays`), and so does a file put in its place.
+
+- Reviewed by a second helper, not the author, by reading. Its verdict on
+  the first form: merge, no wrong delete and no endless wait found; it named
+  the file in the folder's place and the item listed for a lock, both fixed
+  since with scenes that failed before. Its third, a new file made by an
+  upload being aborted, is open: the scene for it passed before the fix.
+- Left: the walk over what a removed folder holds is not remembered within a
+  pass, as before; many writes in doubt below a big folder cost more reads.
+
+Next: the full check, then the soak again from its first round.
+
 ## 2026-12-23: a lookup that never ended (E115), and the soak's tools
 
 The soak of d5d60ce9 failed in its sixth round of two hours: one client
