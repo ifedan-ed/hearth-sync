@@ -4775,8 +4775,13 @@ impl<'a> Planner<'a> {
             // A folder the person removed, in which only this device's own
             // unfinished write seems to stay: whether it leaves the name is
             // known when that write has ended. Taken to stay, it made this
-            // item a conflict copy of nothing (E116).
+            // item a conflict copy of nothing (E116). Not where the rights
+            // refuse the delete: that folder comes back whatever it holds.
             if orec.local.is_none()
+                && self
+                    .mounts
+                    .get(&orec.mount)
+                    .is_some_and(|m| m.perms.allows(Perms::DELETE))
                 && orec.synced.is_some()
                 && or.kind == Kind::Folder
                 && matches!(self.remote_children_stay(&or.id)?, Stays::InDoubt(_))

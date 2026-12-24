@@ -121,12 +121,13 @@ pub(super) struct MassQuestion {
 /// Whether an operation's creation on Hearth may have been made without
 /// this device hearing the answer: a one-request upload tried before (a
 /// stop or a lost answer, `start_recover` marks it), or a session whose
-/// finish was sent. Until it is settled, an entry of that name that the
-/// feed brings may be the device's own.
+/// finish was sent, one being aborted included: its finish may have made
+/// the file before the abort came (E74). Until it is settled, an entry of
+/// that name that the feed brings may be the device's own.
 fn creation_possibly_sent(o: &OpRow) -> Option<crate::ids::Kind> {
     let tried = (o.state == OpState::Planned && o.attempt > 0) || o.state == OpState::Finishing;
     match o.kind {
-        OpKind::UploadNew if tried => Some(crate::ids::Kind::File),
+        OpKind::UploadNew if tried || o.state == OpState::Aborting => Some(crate::ids::Kind::File),
         OpKind::MkdirRemote if tried => Some(crate::ids::Kind::Folder),
         _ => None,
     }

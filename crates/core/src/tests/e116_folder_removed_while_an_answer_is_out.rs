@@ -8,7 +8,9 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::ids::Kind;
 use crate::names::LocalPath;
+use crate::store::Store;
 use crate::testkit::Fault;
 
 fn news(e: &mut Engine<MemStore>) {
@@ -102,24 +104,37 @@ fn e116_a_folder_removed_after_a_lost_mkdir_stays_removed() {
     });
 }
 
+/// Whether a folder the person removed waits in the store.
+fn a_removed_folder_waits(e: &Engine<MemStore>) -> bool {
+    let store = e.store();
+    store
+        .waiting(usize::MAX)
+        .expect("ok")
+        .into_iter()
+        .filter_map(|n| store.node(n).expect("ok"))
+        .any(|r| r.local.is_none() && r.remote.is_some_and(|x| x.kind == Kind::Folder))
+}
+
 /// The device stops while the folder waits, and a new engine goes on.
 #[test]
 fn e116_a_stop_while_the_folder_waits_changes_nothing() {
-    for more in 0..12 {
-        let (mut w, mut e) = world(11_603);
-        w.fs.write(&["d", "in", "f.txt"], b"edited");
-        lose_the_answer(&mut w, &mut e, "replace_content", 0);
-        w.fs.remove(&["d"]);
-        news(&mut e);
-        e.notify(Event::RemoteHint);
-        for _ in 0..more {
-            let _ = e.step(&mut w.env()).expect("no store failure");
-        }
-        let store = e.into_store();
-        let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
-        rest(&mut w, &mut e);
-        assert!(gone(&w), "came back after a stop {more} steps later");
+    let (mut w, mut e) = world(11_603);
+    w.fs.write(&["d", "in", "f.txt"], b"edited");
+    lose_the_answer(&mut w, &mut e, "replace_content", 0);
+    w.fs.remove(&["d"]);
+    news(&mut e);
+    e.notify(Event::RemoteHint);
+    let mut steps = 0;
+    while !a_removed_folder_waits(&e) {
+        steps += 1;
+        assert!(steps < 500, "the folder never waited");
+        let _ = step_or_wake(&mut w, &mut e);
     }
+    assert!(!w.fs.exists(&["d"]), "made again already");
+    let store = e.into_store();
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    rest(&mut w, &mut e);
+    assert!(gone(&w), "came back after the stop");
 }
 
 /// What somebody else put there still keeps the folder: the wait is for
@@ -141,21 +156,27 @@ fn e116_somebody_elses_file_still_keeps_the_folder() {
     }
 }
 
-/// Somebody else saves the very file whose answer is out: their content
-/// stays, on both sides, and the folder with it.
+/// Somebody else saves the very file whose answer is out, at any moment
+/// from the removal to the end: their content stays, on both sides, and
+/// the folder with it.
 #[test]
 fn e116_somebody_elses_save_of_the_same_file_stays() {
-    for more in 0..12 {
+    for later in 0..60 {
         let (mut w, mut e) = world(11_605);
         w.fs.write(&["d", "in", "f.txt"], b"edited");
-        lose_the_answer(&mut w, &mut e, "replace_content", more);
+        lose_the_answer(&mut w, &mut e, "replace_content", 0);
         w.fs.remove(&["d"]);
+        news(&mut e);
+        e.notify(Event::RemoteHint);
+        for _ in 0..later {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
         w.remote.client_write(&["d", "in", "f.txt"], b"theirs");
         rest(&mut w, &mut e);
         assert_eq!(
             w.remote.read_path(&["d", "in", "f.txt"]).as_deref(),
             Some(&b"theirs"[..]),
-            "{more} steps after the lost answer"
+            "saved {later} steps after the removal"
         );
         assert_nothing_lost(&w, &[b"theirs", b"edited", b"f"]);
     }
@@ -202,27 +223,62 @@ fn e116_a_folder_removed_after_a_lost_retry_stays_removed() {
     }
 }
 
-/// A large new file whose session is aborted after its finish made it.
-/// (This one held before E116 was fixed as well.)
-#[test]
-fn e116_a_folder_removed_while_its_new_files_upload_joins_stays_removed() {
+/// A large new file's finish is answered 202, the person removes the file,
+/// and the session's abort meets the join: the file is made, and the
+/// abort's answer is lost; the next ones are refused for a while. The feed
+/// brings the file before the operation is settled.
+fn a_new_file_removed_while_its_upload_joins(seed: u64, folder_too: bool) -> World {
     use super::rulings_r20_r41::{sessions, step_to_finish};
-    let (mut w, mut e) = sessions(11_608);
+    let (mut w, mut e) = sessions(seed);
     w.remote.client_write(&["d", "in", "f.txt"], b"f");
     settle(&mut w, &mut e);
     w.fs.write(&["d", "in", "big.bin"], b"a new file sent in chunks");
     e.notify(Event::WatcherOverflow);
     w.remote.slow_finishes = 1000;
     step_to_finish(&mut w, &mut e);
-    w.fs.remove(&["d"]);
+    w.fs.remove(&["d", "in", "big.bin"]);
     w.remote.slow_finishes = 0;
     w.remote.join_lands_on_abort = true;
-    w.remote.faults.push_back(Fault::RefuseRequest(
-        "upload_abort".into(),
-        503,
-        "unavailable".into(),
-    ));
+    w.remote
+        .faults
+        .push_back(Fault::LoseAnswerTo("upload_abort".into()));
+    for _ in 0..12 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "upload_abort".into(),
+            503,
+            "unavailable".into(),
+        ));
+    }
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !w.remote.log.iter().any(|r| r == "upload_abort") {
+        steps += 1;
+        assert!(steps < BOUND, "no abort was sent");
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(
+        w.remote.id_at(&["d", "in", "big.bin"]).is_some(),
+        "the finish made the file"
+    );
+    if folder_too {
+        w.fs.remove(&["d"]);
+    }
     e.notify(Event::WatcherOverflow);
     rest(&mut w, &mut e);
+    w
+}
+
+#[test]
+fn e116_a_new_file_removed_while_its_upload_joins_stays_removed() {
+    let w = a_new_file_removed_while_its_upload_joins(11_608, false);
+    let asked = w.remote.log.iter().filter(|r| *r == "read").count();
+    assert_eq!(asked, 1, "the removed file was fetched: {:?}", w.remote.log);
+    assert!(!w.fs.exists(&["d", "in", "big.bin"]), "came back");
+    assert!(w.fs.exists(&["d", "in", "f.txt"]));
+}
+
+#[test]
+fn e116_a_folder_removed_while_its_new_files_upload_joins_stays_removed() {
+    let w = a_new_file_removed_while_its_upload_joins(11_609, true);
     assert!(gone(&w), "came back: {:?}", w.remote.log);
 }
