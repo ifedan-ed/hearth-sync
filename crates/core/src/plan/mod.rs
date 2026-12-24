@@ -1838,11 +1838,15 @@ impl<'a> Planner<'a> {
         let step = file_step(cell, same_place, same_content);
         // R8: deleted on one side only because its folder was, after the
         // other side moved it out of that folder: it survives there.
-        if step == FileStep::DeleteLocal && self.moved_out_of_deleted(rec, Side::Remote)? {
-            return self.forget_bases_below(rec, Side::Remote);
+        if step == FileStep::DeleteLocal
+            && let Some(d) = self.kept_by_a_move_out(rec, Side::Remote)?
+        {
+            return Ok(d);
         }
-        if step == FileStep::DeleteRemote && self.moved_out_of_deleted(rec, Side::Local)? {
-            return self.forget_bases_below(rec, Side::Local);
+        if step == FileStep::DeleteRemote
+            && let Some(d) = self.kept_by_a_move_out(rec, Side::Local)?
+        {
+            return Ok(d);
         }
         match step {
             FileStep::Nothing => {
@@ -2214,14 +2218,14 @@ impl<'a> Planner<'a> {
                 }
             }
             FolderCell::RemoveLocallyF | FolderCell::GLocalMoveRemoteDelete => {
-                if self.moved_out_of_deleted(rec, Side::Remote)? {
-                    return self.forget_bases_below(rec, Side::Remote);
+                if let Some(d) = self.kept_by_a_move_out(rec, Side::Remote)? {
+                    return Ok(d);
                 }
                 self.folder_deleted_on_hearth(rec, mount)
             }
             FolderCell::DeleteOnHearthF | FolderCell::GLocalDeleteRemoteMove => {
-                if self.moved_out_of_deleted(rec, Side::Local)? {
-                    return self.forget_bases_below(rec, Side::Local);
+                if let Some(d) = self.kept_by_a_move_out(rec, Side::Local)? {
+                    return Ok(d);
                 }
                 self.folder_deleted_locally(rec, mount)
             }
@@ -2243,6 +2247,18 @@ impl<'a> Planner<'a> {
         Ok(None)
     }
 
+    /// R8's decision for a node gone on side `gone` (`moved_out_of_deleted`):
+    /// it survives where the other side moved it to, or waits for the
+    /// device's own move that is still in the journal. None: R8 does not
+    /// speak of it.
+    fn kept_by_a_move_out(&self, rec: &NodeRecord, gone: Side) -> StoreResult<Option<Decision>> {
+        Ok(match self.moved_out_of_deleted(rec, gone)? {
+            Stays::Yes => Some(self.forget_bases_below(rec, gone)?),
+            Stays::InDoubt(on) => Some(Decision::Wait(Some(on))),
+            Stays::No => None,
+        })
+    }
+
     /// R8: whether a node gone on side `gone` is gone only because a folder
     /// was deleted there after the other side had moved it (or a folder
     /// above it) out of that folder. Walks up the base: every node on the
@@ -2259,7 +2275,7 @@ impl<'a> Planner<'a> {
     /// or a move into a folder below it, keeps the item in what was
     /// deleted, and it goes with it (3.5 row F keeps only what the other
     /// side edited or created there, rows B and E).
-    fn moved_out_of_deleted(&self, rec: &NodeRecord, gone: Side) -> StoreResult<bool> {
+    fn moved_out_of_deleted(&self, rec: &NodeRecord, gone: Side) -> StoreResult<Stays> {
         let mut cur = rec.clone();
         for _ in 0..10_000 {
             let present = match gone {
@@ -2267,17 +2283,17 @@ impl<'a> Planner<'a> {
                 Side::Local => cur.local.is_some(),
             };
             if present {
-                return Ok(false);
+                return Ok(Stays::No);
             }
             // Hearth's feed removed this one by a marker of its own: the
             // web deleted it by itself, and cell D stands for it and for
             // what is below it (review 2026-11-29 delta, F6).
             if gone == Side::Remote && cur.synced.as_ref().is_some_and(|s| s.removed_alone) {
-                return Ok(false);
+                return Ok(Stays::No);
             }
             let base = view::base_place(&cur);
             let Some(p) = base.as_ref().and_then(|b| b.parent) else {
-                return Ok(false);
+                return Ok(Stays::No);
             };
             // The folder the other side holds it in now, if it has it.
             let there = match gone {
@@ -2297,21 +2313,31 @@ impl<'a> Planner<'a> {
                 None => false,
             };
             let Some(prec) = self.store.node(p)? else {
-                return Ok(moved);
+                return Ok(if moved { Stays::Yes } else { Stays::No });
             };
             let parent_gone = match gone {
                 Side::Remote => prec.remote.is_none(),
                 Side::Local => prec.local.is_none(),
             };
             if moved {
-                return Ok(parent_gone);
+                return Ok(if !parent_gone {
+                    Stays::No
+                } else if gone == Side::Local && self.busy(cur.node) {
+                    // The move may be the device's own, sent and not yet
+                    // recorded in the base (its answer is out, or it is
+                    // one of a circle's): then nobody moved anything out,
+                    // and what the person removed after it goes (E120).
+                    Stays::InDoubt(cur.node)
+                } else {
+                    Stays::Yes
+                });
             }
             if !parent_gone {
-                return Ok(false);
+                return Ok(Stays::No);
             }
             cur = prec;
         }
-        Ok(false)
+        Ok(Stays::No)
     }
 
     /// Whether the folder `start` is `folder` or below it in the tree of
@@ -4656,6 +4682,16 @@ impl<'a> Planner<'a> {
                     return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
                 }
                 continue;
+            }
+            // The holder may be what this device has just made for another
+            // item, its answer still out: once that is settled, the holder
+            // is that item, which the person may have moved on. Taken for
+            // somebody else's, it kept the name and this item stepped
+            // aside as a conflict copy (E121).
+            if let Some(creator) = self.own_echoes.get(&o)
+                && *creator != rec.node
+            {
+                return Ok(Target::Wait(Some(*creator)));
             }
             // The holder is missing on the disk, not yet confirmed gone
             // (or in a folder that is): whether it leaves the name by a
