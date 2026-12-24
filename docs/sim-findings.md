@@ -77,6 +77,13 @@ each with its shortest scene in `the_faults_found_stay_fixed`:
 - E127. In the first form of E117's fix, never merged: an edit whose answer
   was lost, of a file somebody else then removed, was never sent. Found by
   the review, by reading; `e127_*` are the scenes.
+- E128. Found by the simulator (seed 225207, a range not run before) in the
+  code with E120's fix. One side moves a folder out of another, and the
+  other side removes that other folder before it has followed the move: the
+  moved folder stayed, but the folders in it were removed. When the removed
+  folder's record went, only the moved folder's own base was forgotten, not
+  the bases below it (`drop_node`). The gap is older; the wait E120's fix
+  brought in made it reachable here. `e128_*` are the scenes.
 
 Still open, found by the same test (no content seen lost, each read from the
 trace of one or two seeds):

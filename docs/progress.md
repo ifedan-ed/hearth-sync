@@ -28,6 +28,9 @@ of 40,000 seeds on that code. The causes are in docs/sim-findings.md.
   it: a device's removal of a folder forgets the base of an item in it that
   somebody else had removed by itself, so a copy the person kept elsewhere
   goes up again as new (`own_write_settled`); nothing is lost.
+- The simulator then found E128 in this code, before the merge: folders in
+  a folder moved elsewhere on Hearth were removed with its old parent. Fixed
+  in `Planner::drop_node`.
 - Left, found by the same test and older: E124, E125, E126.
 
 Next: review, the full check, then the soak again from its first round.

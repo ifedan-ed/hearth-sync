@@ -2372,6 +2372,19 @@ impl<'a> Planner<'a> {
     /// Safe by construction: an item with nothing on one side and no base
     /// is only ever copied to that side, never deleted from the other.
     fn forget_bases_below(&self, rec: &NodeRecord, gone: Side) -> StoreResult<Decision> {
+        Ok(match self.bases_below(rec, gone)? {
+            Ok(w) => Decision::Record(w),
+            Err(busy) => Decision::Wait(Some(busy)),
+        })
+    }
+
+    /// The writes of `forget_bases_below`, or the node whose operation has
+    /// to end first.
+    fn bases_below(
+        &self,
+        rec: &NodeRecord,
+        gone: Side,
+    ) -> StoreResult<Result<Vec<Write>, NodeId>> {
         let mut w = Vec::new();
         let mut stack = vec![rec.node];
         let mut seen = BTreeSet::new();
@@ -2390,13 +2403,13 @@ impl<'a> Planner<'a> {
                 continue;
             }
             if self.busy(n) {
-                return Ok(Decision::Wait(Some(n)));
+                return Ok(Err(n));
             }
             w.push(Write::DelSynced(n));
             w.push(Write::MarkDirty(n));
             stack.extend(self.store.synced_children(n)?);
         }
-        Ok(Decision::Record(w))
+        Ok(Ok(w))
     }
 
     /// F, Hearth's side gone: the folder leaves the disk only when empty;
@@ -5712,8 +5725,25 @@ impl<'a> Planner<'a> {
                 if local_here || remote_here {
                     return Ok(Decision::Wait(Some(*c)));
                 }
-                forget.push(Write::DelSynced(*k));
-                forget.push(Write::MarkDirty(*k));
+                // One that a side moved out of this folder before the other
+                // removed it (R8) takes the bases of what is below it along.
+                // Kept, they said of each folder in it that it had been
+                // synced and the person had removed it: the moved folder
+                // stayed, and what was in it was removed (E128).
+                let gone = match (&kr.local, &kr.remote) {
+                    (None, Some(_)) => Some(Side::Local),
+                    (Some(_), None) => Some(Side::Remote),
+                    _ => None,
+                };
+                if let Some(gone) = gone {
+                    match self.bases_below(&kr, gone)? {
+                        Ok(w) => forget.extend(w),
+                        Err(busy) => return Ok(Decision::Wait(Some(busy))),
+                    }
+                } else {
+                    forget.push(Write::DelSynced(*k));
+                    forget.push(Write::MarkDirty(*k));
+                }
             }
             forget.push(Write::MarkDirty(rec.node));
             return Ok(Decision::Record(forget));
