@@ -294,6 +294,7 @@ impl<S: Store> Engine<S> {
                     .collect(),
             );
             planner.listed_against.clone_from(&self.blocked_on);
+            planner.own_echoes.clone_from(&echoes);
             planner
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);

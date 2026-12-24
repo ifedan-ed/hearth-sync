@@ -841,7 +841,7 @@ the cell into its first step and checks that step's preconditions:
   person removed keeps, for what stays in it on Hearth, a child the
   person moved away by a move the device undoes (Hearth's place wins for
   it): that child comes back into the folder, which is made again
-  (`remote_child_survives`; the twelfth review's F4);
+  (`remote_child_stays`; the twelfth review's F4);
 - not excluded by selective sync, end-to-end encryption or ignore rules.
 
 A folder deleted on one side (3.5, row F) takes with it everything in it

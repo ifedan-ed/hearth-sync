@@ -358,6 +358,10 @@ pub struct Planner<'a> {
     /// `clash_not_decided`): whether one is listed against a holder is
     /// not known until it has.
     pub clash_not_decided: BTreeSet<NodeId>,
+    /// Nodes that may be this device's own creations, heard from Hearth
+    /// before their answer was, each with the creating node
+    /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
+    pub own_echoes: BTreeMap<NodeId, NodeId>,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -451,6 +455,19 @@ pub const KEPT_FOR_IGNORED: &str = "kept: ignored files remain in it";
 pub const NO_LONGER_SHARED: &str =
     "no_longer_shared: the local folder is kept as it is and not synced";
 
+/// Whether an entry in a folder deleted locally stays on Hearth
+/// (`Planner::remote_child_stays`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stays {
+    /// It goes with the folder.
+    No,
+    /// It looks new or changed on Hearth, but an operation of this device
+    /// on this node has not ended: the change may be the device's own.
+    InDoubt(NodeId),
+    /// It stays.
+    Yes,
+}
+
 /// Why Hearth's side of a node is left out of the planner's input (R21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filtered {
@@ -497,6 +514,7 @@ impl<'a> Planner<'a> {
             ignored_names,
             listed_against: BTreeMap::new(),
             clash_not_decided: BTreeSet::new(),
+            own_echoes: BTreeMap::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -2616,48 +2634,77 @@ impl<'a> Planner<'a> {
             });
         }
         let first = kids.first().copied();
-        for c in kids {
-            if self.remote_child_survives(c)? {
+        match self.remote_children_stay(&r.id)? {
+            Stays::No => Ok(Decision::Wait(first)),
+            // The device's own write, heard from the feed while its answer
+            // is still out: once that operation has settled it, nothing
+            // may be left that keeps the folder. Made again at once, the
+            // folder the person removed came back to every device, empty
+            // (E116, the soak of 2026-12-23).
+            Stays::InDoubt(on) => Ok(Decision::Wait(Some(on))),
+            Stays::Yes => {
                 // The folder stays on Hearth for what it holds, and is made
                 // again on the device. Where it stays for something this
                 // device does not sync, it is listed (R21 part 3); where a
                 // new or edited entry keeps it, that entry simply arrives.
                 let back = self.mkdir_local(rec)?;
-                return Ok(match back {
+                Ok(match back {
                     Decision::Op(op) if self.unsynced_below(rec)?.is_some() => {
                         Decision::Op(op.listing(ProblemKind::KeptForIgnored, Self::KEPT_ON_HEARTH))
                     }
                     other => other,
-                });
+                })
             }
         }
-        Ok(Decision::Wait(first))
     }
 
     /// Whether anything Hearth holds in this folder stays when the device
-    /// deleted the folder (`remote_child_survives` of any child): the
-    /// folder is then made again on the device, not deleted on Hearth.
+    /// deleted the folder, or may stay: the folder is then not deleted on
+    /// Hearth now.
     fn remote_children_survive(&self, folder: &RemoteId) -> StoreResult<bool> {
+        Ok(self.remote_children_stay(folder)? != Stays::No)
+    }
+
+    /// `remote_child_stays` of the children together: one that stays
+    /// decides, then one in doubt.
+    fn remote_children_stay(&self, folder: &RemoteId) -> StoreResult<Stays> {
+        let mut all = Stays::No;
         for c in self.store.remote_children(folder)? {
-            if self.remote_child_survives(c)? {
-                return Ok(true);
+            match self.remote_child_stays(c)? {
+                Stays::Yes => return Ok(Stays::Yes),
+                Stays::InDoubt(on) if all == Stays::No => all = Stays::InDoubt(on),
+                Stays::InDoubt(_) | Stays::No => {}
             }
         }
-        Ok(false)
+        Ok(all)
     }
 
     /// Whether an entry inside a folder deleted locally stays (new or
-    /// edited on Hearth, or holding such an entry).
-    fn remote_child_survives(&self, n: NodeId) -> StoreResult<bool> {
+    /// edited on Hearth, or holding such an entry). In doubt while an
+    /// operation of this device on it has not ended, or while it may be
+    /// this device's own creation.
+    fn remote_child_stays(&self, n: NodeId) -> StoreResult<Stays> {
         let Some(rec) = self.store.node(n)? else {
-            return Ok(false);
+            return Ok(Stays::No);
         };
         // A listed item is left where it is on Hearth too.
         if self.problems.contains_key(&n) && rec.remote.is_some() {
-            return Ok(true);
+            return Ok(Stays::Yes);
         }
+        if let Some(creator) = self.own_echoes.get(&n) {
+            return Ok(Stays::InDoubt(*creator));
+        }
+        let stays = |yes: bool| {
+            if !yes {
+                Stays::No
+            } else if self.busy(n) {
+                Stays::InDoubt(n)
+            } else {
+                Stays::Yes
+            }
+        };
         let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
-            return Ok(rec.remote.is_some());
+            return Ok(stays(rec.remote.is_some()));
         };
         if rec.local.is_some() {
             // Moved into this folder on Hearth: it stays. Otherwise the
@@ -2676,14 +2723,14 @@ impl<'a> Planner<'a> {
             // the item (the thirteenth review's N3, scene S1; nothing is
             // lost either way, I1).
             let moved_here = self.remote_place(&rec)? != view::base_place(&rec);
-            return Ok(moved_here || !self.local_move_is_sent(&rec)?);
+            return Ok(stays(moved_here || !self.local_move_is_sent(&rec)?));
         }
         match r.kind {
-            Kind::File => Ok(match r.hash {
+            Kind::File => Ok(stays(match r.hash {
                 Some(h) => Some(h) != s.hash,
                 None => r.etag != s.remote_etag,
-            }),
-            Kind::Folder => self.remote_children_survive(&r.id),
+            })),
+            Kind::Folder => self.remote_children_stay(&r.id),
         }
     }
 
