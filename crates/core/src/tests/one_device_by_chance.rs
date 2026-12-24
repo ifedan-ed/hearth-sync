@@ -323,10 +323,10 @@ fn look(w: &World, e: &Engine<MemStore>, from: &mut usize) -> String {
             format!("{:?}/{} {}", l.parent.map(|p| p.0), l.name.display(), l.hash.is_some())
         });
         let h = r.remote.as_ref().map(|x| {
-            format!("{:?}/{} {:?} {:?}", x.parent, x.name, x.etag, x.hash.map(|h| h.to_string().chars().take(4).collect::<String>()))
+            format!("{:?}/{} {:?} {:?}", x.parent, x.name, x.etag, x.hash.map(|h| h.hex().chars().take(4).collect::<String>()))
         });
         let b = r.synced.as_ref().map(|s| {
-            format!("{:?}/{} {:?} {:?}", s.parent.map(|p| p.0), s.name, s.remote_etag, s.hash.map(|h| h.to_string().chars().take(4).collect::<String>()))
+            format!("{:?}/{} {:?} {:?}", s.parent.map(|p| p.0), s.name, s.remote_etag, s.hash.map(|h| h.hex().chars().take(4).collect::<String>()))
         });
         let _ = write!(out, "\n        node {n}: disk {l:?} | Hearth {h:?} | base {b:?}");
     }
