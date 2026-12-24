@@ -2,6 +2,28 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-24: the device's own writes, given up too early (E117 to E123)
+
+The soak of b5b8bde0 failed in its third round of two hours: a folder the
+script had removed stood on both devices, empty. No file was lost. A test of
+one device with random acts and cuts (`one_device_by_chance`) failed for 526
+of 40,000 seeds on that code. The causes are in docs/sim-findings.md.
+
+- An operation that may have changed Hearth unheard is not dropped before
+  the feed has been read (`fail_op`, `possibly_made`, `own_write_settled`),
+  removals included. A removal is kept over a restart to be settled, and is
+  not sent again from there: it is planned again.
+- A circle broken off writes down the moves it made (`swap_drop`); a member
+  fetched after a lost answer is taken into Hearth's picture
+  (`swap_verify`); one the person removed does not keep its folder.
+- R8 waits for the device's own move (`kept_by_a_move_out`), and a name held
+  by the device's own new item is waited for (`check_remote_target`).
+- Each fault has its shortest scene in `the_faults_found_stay_fixed`; all
+  fail on the code before.
+- Left, found by the same test and older: E124, E125, E126.
+
+Next: review, the full check, then the soak again from its first round.
+
 ## 2026-12-24: a removed folder came back, empty (E116)
 
 The soak of ee919be1 failed in its third round of two hours: two folders the

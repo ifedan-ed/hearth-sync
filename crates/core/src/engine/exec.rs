@@ -1009,8 +1009,8 @@ impl<S: Store> Engine<S> {
         // already.
         // A removal tried before and now answered "not found" is most
         // likely the repeat of one that went through: the same.
-        let repeated_removal = f.not_found
-            && matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder);
+        let repeated_removal =
+            f.not_found && matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder);
         if f.failure == Failure::Replan
             && (!f.refusal || repeated_removal)
             && possibly_made(&op)
@@ -4182,9 +4182,11 @@ impl<S: Store> Engine<S> {
             // At the place sent: the device's own move, and the base goes
             // there.
             OpKind::MoveRemote => {
-                let (Some(parent), Some(name), Some(r)) =
-                    (self.remote_id(op.target_parent)?, &op.target_name, &rec.remote)
-                else {
+                let (Some(parent), Some(name), Some(r)) = (
+                    self.remote_id(op.target_parent)?,
+                    &op.target_name,
+                    &rec.remote,
+                ) else {
                     return fail(Fail::replan());
                 };
                 if r.parent.as_ref() != Some(&parent) || r.name != to_nfc(name) {

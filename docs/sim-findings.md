@@ -47,6 +47,46 @@ quick set's classes below are this tree's own.
   file put in the removed folder's place a conflict copy, and brought back a
   large new file removed while its upload was joined on Hearth.
 
+## Found by one device by chance, 2026-12-24
+
+A round of the soak of b5b8bde0 (seed 1798117691) failed: a folder a person
+had removed stood on both devices again, empty. No file was lost. The logs do
+not name the item that kept it. A test was then written with one device,
+nobody else, random acts and random cuts of the line
+(`one_device_by_chance`): at the end the disk and Hearth must be as the
+person left the disk. On that code 526 of 40,000 seeds failed. The causes,
+each with its shortest scene in `the_faults_found_stay_fixed`:
+
+- E117. A write whose answer was lost, and whose item the person then
+  removed, moved or changed, was given up before the feed said whether
+  Hearth had taken it; the feed then brought it as somebody else's. Removed
+  files and folders came back, moved ones stood at the old name too. The
+  most likely cause of the soak's failure.
+- E118. Two items swapped, one answer lost: one of them was left on every
+  device under its transient name ("... (swap Laptop ...)").
+- E119. A folder removed, the answer lost, and the person made a folder of
+  the same name: the new folder was removed. Seen with an empty folder
+  only.
+- E120. A folder moved out of another, the answer lost, and both removed:
+  the moved one came back with its content.
+- E121. A new folder or file whose answer was lost, then moved on, and
+  another item put at its name: that one became a conflict copy.
+- E122, E123. A swap broken off because the person removed the items or
+  their folder: a folder came back, empty.
+
+Still open, found by the same test (no content seen lost, each read from the
+trace of one or two seeds):
+
+- E124. With no cut at all: a folder is moved to the name of the folder it
+  was in, which was removed, and gets a conflict copy's name (seeds 1075,
+  3261, 4142, 7000).
+- E125. The disk is read at a path before a batch that may concern it is
+  durable; the test's own check stops there (seeds 1785, 5067, 7185, 9997,
+  24648). Matters only for a power cut at that moment.
+- E126. A folder moved into one just made, which was itself swapped with a
+  folder inside the first: it ends at its old place, on the disk too, with
+  its content (seed 38813).
+
 ## The range 223000 to 223399, first run on 2026-12-23
 
 Six seeds fail, on the code with E115 fixed; the range was not run without

@@ -691,8 +691,13 @@ impl<S: Store> Engine<S> {
             // Where Hearth has it by this operation's own move: that is
             // its base. Without it the move was taken for somebody
             // else's, and an item the person then removed with its old
-            // folder came back (E122).
-            if m.step == SwapStep::Move && m.at == SwapAt::To && !m.verify {
+            // folder came back (E122). One still to be fetched after a
+            // stop counts too: its move there was answered. Not on the
+            // way back, where the move away from there may have been made.
+            if m.step == SwapStep::Move
+                && m.at == SwapAt::To
+                && (!m.verify || op.state != OpState::Restoring)
+            {
                 b.extend(self.swap_member_base(m)?);
             }
             b.push(Write::MarkDirty(m.node));

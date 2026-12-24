@@ -7,6 +7,10 @@
 //! `ONE_DEVICE_FIRST` and `ONE_DEVICE_COUNT` choose the seeds; the first
 //! failures are made short and printed.
 
+// `w` the world, `e` the engine, `t` the person's tree, `c` a case, `r` the
+// random numbers, throughout.
+#![allow(clippy::many_single_char_names, clippy::similar_names)]
+
 use super::*;
 use crate::engine::{Event, StepOutcome};
 use crate::env::Clock as _;
@@ -152,12 +156,11 @@ fn pick(r: &mut SeededRandom, n: usize) -> usize {
 }
 
 fn some_path(r: &mut SeededRandom, t: &Tree, folder: Option<bool>) -> Option<Path> {
-    let all: Vec<&Path> = t
-        .0
-        .iter()
-        .filter(|(_, v)| folder.is_none_or(|f| f == v.is_none()))
-        .map(|(k, _)| k)
-        .collect();
+    let all: Vec<&Path> =
+        t.0.iter()
+            .filter(|(_, v)| folder.is_none_or(|f| f == v.is_none()))
+            .map(|(k, _)| k)
+            .collect();
     (!all.is_empty()).then(|| all[pick(r, all.len())].clone())
 }
 
@@ -209,7 +212,7 @@ fn case(seed: u64) -> Case {
     let mut acts = Vec::new();
     for _ in 0..2 + pick(&mut r, 4) {
         let mut last_folder = None;
-        for _ in 0..1 + pick(&mut r, 6) {
+        for _ in 0..=pick(&mut r, 6) {
             if let Some(a) = person(&mut r, &t)
                 && t.apply(&a, b"x")
             {
@@ -306,7 +309,11 @@ fn look(w: &World, e: &Engine<MemStore>, from: &mut usize) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     let asked = &w.remote.log[(*from).min(w.remote.log.len())..];
-    let _ = write!(out, "asked {asked:?} (faults left {})", w.remote.faults.len());
+    let _ = write!(
+        out,
+        "asked {asked:?} (faults left {})",
+        w.remote.faults.len()
+    );
     *from = w.remote.log.len();
     for o in e.store().ops().expect("ops") {
         let _ = write!(
@@ -320,15 +327,35 @@ fn look(w: &World, e: &Engine<MemStore>, from: &mut usize) -> String {
             continue;
         };
         let l = r.local.as_ref().map(|l| {
-            format!("{:?}/{} {}", l.parent.map(|p| p.0), l.name.display(), l.hash.is_some())
+            format!(
+                "{:?}/{} {}",
+                l.parent.map(|p| p.0),
+                l.name.display(),
+                l.hash.is_some()
+            )
         });
         let h = r.remote.as_ref().map(|x| {
-            format!("{:?}/{} {:?} {:?}", x.parent, x.name, x.etag, x.hash.map(|h| h.hex().chars().take(4).collect::<String>()))
+            format!(
+                "{:?}/{} {:?} {:?}",
+                x.parent,
+                x.name,
+                x.etag,
+                x.hash.map(|h| h.hex().chars().take(4).collect::<String>())
+            )
         });
         let b = r.synced.as_ref().map(|s| {
-            format!("{:?}/{} {:?} {:?}", s.parent.map(|p| p.0), s.name, s.remote_etag, s.hash.map(|h| h.hex().chars().take(4).collect::<String>()))
+            format!(
+                "{:?}/{} {:?} {:?}",
+                s.parent.map(|p| p.0),
+                s.name,
+                s.remote_etag,
+                s.hash.map(|h| h.hex().chars().take(4).collect::<String>())
+            )
         });
-        let _ = write!(out, "\n        node {n}: disk {l:?} | Hearth {h:?} | base {b:?}");
+        let _ = write!(
+            out,
+            "\n        node {n}: disk {l:?} | Hearth {h:?} | base {b:?}"
+        );
     }
     out
 }
@@ -486,7 +513,11 @@ fn kind_of(why: &str) -> &'static str {
     } else if why.contains(" missing") {
         "something missing"
     } else if why.contains(": file ") {
-        if folder { "a removed file back, with its folder" } else { "a removed file back" }
+        if folder {
+            "a removed file back, with its folder"
+        } else {
+            "a removed file back"
+        }
     } else if folder {
         "an empty folder back"
     } else {
@@ -569,141 +600,193 @@ fn scenes() -> Vec<(&'static str, u64, Case)> {
         (
             "E117: a file saved, its answer lost, then removed",
             1727,
-            c(false, true, vec![
-                remove("top"),
-                Tell,
-                Cut(1, 1),
-                write("k"),
-                Steps(4),
-                remove("k"),
-                Steps(2),
-            ]),
+            c(
+                false,
+                true,
+                vec![
+                    remove("top"),
+                    Tell,
+                    Cut(1, 1),
+                    write("k"),
+                    Steps(4),
+                    remove("k"),
+                    Steps(2),
+                ],
+            ),
         ),
         (
             "E117: a file saved, its answer lost, its folder renamed",
             1948,
-            c(false, false, vec![
-                write("top/p/f1"),
-                Tell,
-                Cut(1, 0),
-                Steps(4),
-                rename("top/p", "top/q/q"),
-                Steps(9),
-            ]),
+            c(
+                false,
+                false,
+                vec![
+                    write("top/p/f1"),
+                    Tell,
+                    Cut(1, 0),
+                    Steps(4),
+                    rename("top/p", "top/q/q"),
+                    Steps(9),
+                ],
+            ),
         ),
         (
             "E117: a file renamed, its answer lost, then moved on",
             12233,
-            c(true, true, vec![
-                rename("top/q/f3", "top/q/f4"),
-                Tell,
-                Cut(2, 1),
-                Steps(4),
-                rename("top/q/f4", "top/f1"),
-                Steps(3),
-            ]),
+            c(
+                true,
+                true,
+                vec![
+                    rename("top/q/f3", "top/q/f4"),
+                    Tell,
+                    Cut(2, 1),
+                    Steps(4),
+                    rename("top/q/f4", "top/f1"),
+                    Steps(3),
+                ],
+            ),
         ),
         (
             "E118: two folders swapped, one answer lost",
             1383,
-            c(false, true, vec![
-                swap("top/p", "top/q"),
-                Tell,
-                Cut(1, 3),
-                Steps(12),
-            ]),
+            c(
+                false,
+                true,
+                vec![swap("top/p", "top/q"), Tell, Cut(1, 3), Steps(12)],
+            ),
         ),
         (
             "E119: a folder removed, its answer lost, made again",
             9947,
-            c(false, false, vec![
-                remove("top/q"),
-                Tell,
-                Cut(2, 1),
-                Steps(5),
-                mkdir("top/q"),
-            ]),
+            c(
+                false,
+                false,
+                vec![remove("top/q"), Tell, Cut(2, 1), Steps(5), mkdir("top/q")],
+            ),
         ),
         (
             "E119: the same, with the removal sent three times",
             9947,
-            c(false, false, vec![
-                remove("top/q"),
-                remove("top/p/sub"),
-                Tell,
-                Steps(3),
-                Cut(2, 5),
-                Steps(12),
-                Cut(0, 1),
-                mkdir("top/q"),
-            ]),
+            c(
+                false,
+                false,
+                vec![
+                    remove("top/q"),
+                    remove("top/p/sub"),
+                    Tell,
+                    Steps(3),
+                    Cut(2, 5),
+                    Steps(12),
+                    Cut(0, 1),
+                    mkdir("top/q"),
+                ],
+            ),
         ),
         (
             "E119: the same over a restart",
             11927,
-            c(false, true, vec![
-                remove("top/q"),
-                Overflow,
-                remove("top/p"),
-                Steps(5),
-                Cut(2, 2),
-                Steps(5),
-                mkdir("top/p"),
-                Steps(4),
-                Restart,
-            ]),
+            c(
+                false,
+                true,
+                vec![
+                    remove("top/q"),
+                    Overflow,
+                    remove("top/p"),
+                    Steps(5),
+                    Cut(2, 2),
+                    Steps(5),
+                    mkdir("top/p"),
+                    Steps(4),
+                    Restart,
+                ],
+            ),
         ),
         (
             "E120: a folder moved out, its answer lost, then all removed",
             3844,
-            c(false, false, vec![
-                rename("top/p/sub", "top/r"),
-                Tell,
-                Cut(1, 0),
-                Steps(5),
-                remove("top"),
-            ]),
+            c(
+                false,
+                false,
+                vec![
+                    rename("top/p/sub", "top/r"),
+                    Tell,
+                    Cut(1, 0),
+                    Steps(5),
+                    remove("top"),
+                ],
+            ),
         ),
         (
             "E121: a folder made, its answer lost, then swapped",
             3453,
-            c(true, true, vec![
-                mkdir("top/r"),
-                Tell,
-                Cut(1, 0),
-                Steps(4),
-                swap("top/p", "top/r"),
-            ]),
+            c(
+                true,
+                true,
+                vec![
+                    mkdir("top/r"),
+                    Tell,
+                    Cut(1, 0),
+                    Steps(4),
+                    swap("top/p", "top/r"),
+                ],
+            ),
         ),
         (
             "E122: a swap broken off by removals",
             10105,
-            c(true, true, vec![
-                rename("k", "top/p/sub/f4"),
-                write("top/q/f3"),
-                swap("top/q", "top/p/sub"),
-                Tell,
-                Steps(11),
-                rename("top/p/sub/f3", "top/f2"),
-                remove("top/p"),
-                rename("top/q", "top/sub"),
-                Tell,
-                Steps(2),
-                remove("top/sub"),
-            ]),
+            c(
+                true,
+                true,
+                vec![
+                    rename("k", "top/p/sub/f4"),
+                    write("top/q/f3"),
+                    swap("top/q", "top/p/sub"),
+                    Tell,
+                    Steps(11),
+                    rename("top/p/sub/f3", "top/f2"),
+                    remove("top/p"),
+                    rename("top/q", "top/sub"),
+                    Tell,
+                    Steps(2),
+                    remove("top/sub"),
+                ],
+            ),
+        ),
+        (
+            "E122: the same over a restart",
+            18309,
+            c(
+                false,
+                false,
+                vec![
+                    rename("top/p/f1", "top/p/sub/f3"),
+                    write("top/p/sub/f3"),
+                    swap("top/q", "top/p/sub"),
+                    Tell,
+                    Steps(3),
+                    Cut(2, 3),
+                    Steps(17),
+                    Restart,
+                    remove("top"),
+                ],
+            ),
         ),
         (
             "E123: a swap broken off by the removal of all of it",
             6079,
-            c(false, false, vec![
-                mkdir("top/p/q"),
-                swap("top/q", "top/p/sub"),
-                rename("k", "top/q/f3"),
-                Tell,
-                Steps(12),
-                remove("top"),
-                Steps(2),
-            ]),
+            c(
+                false,
+                false,
+                vec![
+                    mkdir("top/p/q"),
+                    swap("top/q", "top/p/sub"),
+                    rename("k", "top/q/f3"),
+                    Tell,
+                    Steps(12),
+                    remove("top"),
+                    Steps(2),
+                ],
+            ),
         ),
     ]
 }
