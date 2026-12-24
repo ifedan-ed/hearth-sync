@@ -226,7 +226,7 @@ impl<S: Store> Engine<S> {
         ];
         let of_the_plan: [&mut dyn Keyed<NodeId>; 4] =
             [blocked_on, plan_listed, clash_not_decided, rest_woken];
-        let of_operations: [&mut dyn Keyed<OpId>; 5] = [
+        let of_operations: [&mut dyn Keyed<OpId>; 6] = [
             aborts_answered,
             swap_refusal,
             after_abort,
