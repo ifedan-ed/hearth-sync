@@ -186,6 +186,7 @@ impl<S: Store> Engine<S> {
             swap_refusal,
             after_abort,
             awaiting_echo,
+            settled_ops,
             lost_ops,
         } = self;
         // Settled afresh, whatever ended.
@@ -230,6 +231,7 @@ impl<S: Store> Engine<S> {
             swap_refusal,
             after_abort,
             awaiting_echo,
+            settled_ops,
             lost_ops,
         ];
         match what {
@@ -332,6 +334,7 @@ mod tests {
             e.lost_ops.insert(op);
             e.aborts_answered.insert(op);
             e.awaiting_echo.insert(op, 1);
+            e.settled_ops.insert(op);
             e.after_abort
                 .insert(op, (crate::tree::ProblemKind::Refused, "why".into()));
         }
@@ -439,6 +442,7 @@ mod tests {
         assert_eq!(remembers(&e, NodeId(8)).len(), 25);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
+        assert!(!e.settled_ops.contains(&OpId(3)));
         assert!(!e.after_abort.contains_key(&OpId(3)));
         assert!(!e.lost_ops.contains(&OpId(3)));
         assert!(e.aborts_answered.contains(&OpId(4)));

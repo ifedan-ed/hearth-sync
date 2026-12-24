@@ -129,6 +129,19 @@ enum Outcome {
     Impossible(Option<crate::ids::MountId>),
 }
 
+/// Whether an operation was tried before and may have changed Hearth with
+/// no answer heard: a one-request upload, a folder made or a move (a lost
+/// answer, or a stop: `start_recover`). An upload with a session asks the
+/// session instead.
+fn possibly_made(op: &OpRow) -> bool {
+    op.attempt > 0
+        && op.state == OpState::Planned
+        && matches!(
+            op.kind,
+            OpKind::Upload | OpKind::UploadNew | OpKind::MkdirRemote | OpKind::MoveRemote
+        )
+}
+
 /// A failure with what the engine should take in from it.
 // Each flag is one independent fact a failure carries (8.4), read where it is
 // acted on.
@@ -672,6 +685,7 @@ impl<S: Store> Engine<S> {
         self.refused.remove(&op.node);
         self.in_use.remove(&op.node);
         self.lost_ops.remove(&op.id);
+        self.settled_ops.remove(&op.id);
         // A removal the person let go on is done: the answer speaks for
         // nothing later of the node.
         self.mass_agreed.remove(&op.node);
@@ -980,6 +994,30 @@ impl<S: Store> Engine<S> {
         for n in &f.rescan {
             self.scan_queue.entry(*n).or_insert(false);
         }
+        // A write that may have reached Hearth is not dropped before the
+        // feed has said whether it did (8.5), wherever its step gave it up:
+        // the item moved, went or changed under it, before the pictures
+        // showed that. Dropped at once, the device's own write came back
+        // through the feed as somebody else's: a folder moved and then
+        // removed was made again on every device, a file saved and then
+        // removed came back (E117). An answer that refused it says so
+        // already.
+        if f.failure == Failure::Replan
+            && !f.refusal
+            && possibly_made(&op)
+            && !self.settled_ops.contains(&op.id)
+            && let Some(rec) = self.rec(op.node)?
+            && self.mount_of(&rec)?.is_some()
+        {
+            if self.feed_read_since_asked(&op, &rec)? {
+                let settled = self.own_write_settled(&op, &rec, rec.local.as_ref())?;
+                if let Outcome::Done(w) = settled {
+                    return self.op_done(&op, w);
+                }
+            } else {
+                f.failure = Failure::Retry { after_s: None };
+            }
+        }
         // The count of refusals for a file in use first: the one that
         // lists the item turns the failure into a wait, and R24 (c) below
         // must see that wait, or an operation with something under its
@@ -1175,6 +1213,7 @@ impl<S: Store> Engine<S> {
                 // cannot be read (8.5). One Hearth answered with "later"
                 // (429, 503 with `Retry-After`) keeps its time.
                 if f.lost {
+                    self.settled_ops.remove(&op.id);
                     self.lost_ops.insert(op.id);
                 } else if after_s.is_some() {
                     self.lost_ops.remove(&op.id);
@@ -4129,6 +4168,24 @@ impl<S: Store> Engine<S> {
             }
             OpKind::UploadNew => self.adopt_own_creation(op, rec, l, Kind::File),
             OpKind::MkdirRemote => self.adopt_own_creation(op, rec, l, Kind::Folder),
+            // At the place sent: the device's own move, and the base goes
+            // there.
+            OpKind::MoveRemote => {
+                let (Some(parent), Some(name), Some(r)) =
+                    (self.remote_id(op.target_parent)?, &op.target_name, &rec.remote)
+                else {
+                    return fail(Fail::replan());
+                };
+                if r.parent.as_ref() != Some(&parent) || r.name != to_nfc(name) {
+                    return fail(Fail::replan());
+                }
+                Ok(Outcome::Done(Self::own_move_base(
+                    op,
+                    rec,
+                    name,
+                    r.etag.clone(),
+                )))
+            }
             _ => fail(Fail::replan()),
         }
     }
@@ -4147,6 +4204,7 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         self.awaiting_echo.remove(&op.id);
+        self.settled_ops.insert(op.id);
         Ok(true)
     }
 

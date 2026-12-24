@@ -500,7 +500,20 @@ impl<S: Store> Engine<S> {
         }
         m.at = found;
         m.verify = false;
-        Ok(Outcome::Continue(vec![Write::PutSwapMember(m)]))
+        let mut b = vec![Write::PutSwapMember(m.clone())];
+        // Hearth's picture takes what was fetched, with the member's place:
+        // the next step compares the two (`swap_seen_on_hearth`). Left as
+        // it was before the lost answer, it said that somebody else had
+        // moved the member, the circle was given up, and the item stayed
+        // on every device under its transient name (E118).
+        if found != SwapAt::Elsewhere
+            && let Some(e) = &entry
+            && let Some(rec) = self.rec(m.node)?
+            && !self.remote_answer_writes(&rec, e, &mut b)?
+        {
+            return Ok(Outcome::Impossible(None));
+        }
+        Ok(Outcome::Continue(b))
     }
 
     /// The last answer: every member's base at its place (a folder made is

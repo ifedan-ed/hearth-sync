@@ -352,6 +352,7 @@ impl<S: Store> Engine<S> {
                 && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
             {
                 op.attempt = op.attempt.saturating_add(1);
+                self.settled_ops.remove(&op.id);
                 self.commit(vec![Write::PutOp(op)])?;
             }
         }

@@ -630,6 +630,11 @@ pub struct Engine<S: Store> {
     /// changed since, with the feed round at which each began to wait
     /// for the feed to say what Hearth holds (`settle_own_upload`).
     awaiting_echo: BTreeMap<OpId, u64>,
+    /// Operations tried before for which the feed has been read since, so
+    /// that what they made on Hearth is known; until one is sent again and
+    /// loses its answer again (`exec::possibly_made`, E117). In memory:
+    /// after a restart the feed is read again.
+    settled_ops: BTreeSet<OpId>,
     /// The mass-removal question standing, with the removals it showed,
     /// until the person answers it (`approve_mass_change`,
     /// `keep_mass_change`) or its mount's past is void.
@@ -777,6 +782,7 @@ impl<S: Store> Engine<S> {
             swap_refusal: BTreeMap::new(),
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
+            settled_ops: BTreeSet::new(),
             mass_shown: None,
             mass_agreed: BTreeMap::new(),
             mass_answered: false,
