@@ -1018,8 +1018,6 @@ impl<S: Store> Engine<S> {
         // removed was made again on every device, a file saved and then
         // removed came back (E117). An answer that refused it says so
         // already.
-        // A removal tried before and now answered "not found" is most
-        // likely the repeat of one that went through: the same.
         // The wait for the feed is measured from the last request that may
         // have changed something: one asked in this try with no refusal
         // begins it afresh. Only that does: begun afresh by a try that sent
@@ -1028,6 +1026,8 @@ impl<S: Store> Engine<S> {
             self.settled_ops.remove(&op.id);
             self.awaiting_echo.remove(&op.id);
         }
+        // A removal tried before and now answered "not found" is most
+        // likely the repeat of one that went through: the same.
         let repeated_removal =
             f.not_found && matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder);
         if f.failure == Failure::Replan

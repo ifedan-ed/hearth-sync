@@ -93,7 +93,8 @@ fn e127_an_unsent_edit_of_a_file_removed_elsewhere_is_sent_after_a_stop() {
     w.remote.client_delete(&["k.txt"]);
     let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("ok");
     assert!(
-        soon(&mut w, &mut e, |w| on_hearth(w, "k.txt").as_deref() == Some(&b"edited"[..])),
+        soon(&mut w, &mut e, |w| on_hearth(w, "k.txt").as_deref()
+            == Some(&b"edited"[..])),
         "the edit was not sent"
     );
 }
@@ -120,12 +121,7 @@ fn e127_a_file_moved_into_a_share_and_removed_stays_removed() {
     for more in 0..12 {
         let (mut w, mut e) = world(12_703);
         w.fs.rename(&["k.txt"], &["Team", "k.txt"]);
-        sent_with(
-            &mut w,
-            &mut e,
-            "move",
-            Fault::LoseAnswerTo("move".into()),
-        );
+        sent_with(&mut w, &mut e, "move", Fault::LoseAnswerTo("move".into()));
         for _ in 0..more {
             let _ = e.step(&mut w.env()).expect("no store failure");
         }
@@ -134,7 +130,10 @@ fn e127_a_file_moved_into_a_share_and_removed_stays_removed() {
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
         assert_converged(&w, &e);
-        assert!(!w.fs.exists(&["Team", "k.txt"]), "came back after {more} steps");
+        assert!(
+            !w.fs.exists(&["Team", "k.txt"]),
+            "came back after {more} steps"
+        );
         assert!(!w.fs.exists(&["k.txt"]), "came back after {more} steps");
     }
 }
