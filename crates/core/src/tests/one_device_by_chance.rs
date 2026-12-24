@@ -300,8 +300,57 @@ fn differences(w: &World, t: &Tree) -> Option<String> {
     (!out.is_empty()).then(|| out.join("; "))
 }
 
+/// What the engine holds and asked since `from`, for a failure's trace.
+fn look(w: &World, e: &Engine<MemStore>, from: &mut usize) -> String {
+    use crate::store::Store as _;
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let asked = &w.remote.log[(*from).min(w.remote.log.len())..];
+    let _ = write!(out, "asked {asked:?} (faults left {})", w.remote.faults.len());
+    *from = w.remote.log.len();
+    for o in e.store().ops().expect("ops") {
+        let _ = write!(
+            out,
+            "\n        op {} {:?}/{:?} a{} node {} to {:?}/{:?}",
+            o.id.0, o.kind, o.state, o.attempt, o.node.0, o.target_parent, o.target_name
+        );
+    }
+    for n in 1..80 {
+        let Some(r) = e.store().node(crate::ids::NodeId(n)).expect("ok") else {
+            continue;
+        };
+        let l = r.local.as_ref().map(|l| {
+            format!("{:?}/{} {}", l.parent.map(|p| p.0), l.name.display(), l.hash.is_some())
+        });
+        let h = r.remote.as_ref().map(|x| {
+            format!("{:?}/{} {:?} {:?}", x.parent, x.name, x.etag, x.hash.map(|h| h.to_string().chars().take(4).collect::<String>()))
+        });
+        let b = r.synced.as_ref().map(|s| {
+            format!("{:?}/{} {:?} {:?}", s.parent.map(|p| p.0), s.name, s.remote_etag, s.hash.map(|h| h.to_string().chars().take(4).collect::<String>()))
+        });
+        let _ = write!(out, "\n        node {n}: disk {l:?} | Hearth {h:?} | base {b:?}");
+    }
+    out
+}
+
 /// What is wrong at the end, or none.
 fn run(seed: u64, c: &Case) -> Option<String> {
+    run_told(seed, c, false)
+}
+
+#[allow(clippy::too_many_lines)]
+fn run_told(seed: u64, c: &Case, trace: bool) -> Option<String> {
+    let mut from = 0;
+    let mut last = String::new();
+    let mut say = |what: &str, w: &World, e: &Engine<MemStore>| {
+        if trace {
+            let now = look(w, e, &mut from);
+            if now != last {
+                println!("      {what}: {now}");
+                last = now;
+            }
+        }
+    };
     let rules = VolumeRules::LINUX;
     let (mut w, mut e) = setup(seed, rules);
     if c.batches {
@@ -325,7 +374,11 @@ fn run(seed: u64, c: &Case) -> Option<String> {
         return Some(format!("at the start: {d}"));
     }
     let mut told: BTreeSet<Path> = BTreeSet::new();
+    say("start", &w, &e);
     for (i, a) in c.acts.iter().enumerate() {
+        if trace {
+            println!("    ACT {a:?}");
+        }
         let content = format!("content {i}").into_bytes();
         if !t.apply(a, &content) {
             continue;
@@ -370,6 +423,7 @@ fn run(seed: u64, c: &Case) -> Option<String> {
             Act::Steps(n) => {
                 for _ in 0..*n {
                     one_step(&mut w, &mut e);
+                    say("step", &w, &e);
                 }
             }
             Act::Cut(after, before) => {
@@ -392,6 +446,12 @@ fn run(seed: u64, c: &Case) -> Option<String> {
     for _ in 0..2 {
         e.notify(Event::WatcherOverflow);
         e.notify(Event::RemoteHint);
+        if trace {
+            for _ in 0..120 {
+                one_step(&mut w, &mut e);
+                say("rest", &w, &e);
+            }
+        }
         match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
             Settled::Idle { .. } => {}
             other => return Some(format!("did not settle: {other:?}")),
@@ -414,8 +474,29 @@ fn outcome(seed: u64, c: &Case) -> Option<String> {
     })
 }
 
+/// Failures of one kind, for the shortening to stay with it.
+fn kind_of(why: &str) -> &'static str {
+    let folder = why.contains(": folder ");
+    if why.starts_with("panic") {
+        "panic"
+    } else if why.contains("(swap ") {
+        "a swap's name left"
+    } else if why.contains("(conflict ") {
+        "a conflict copy"
+    } else if why.contains(" missing") {
+        "something missing"
+    } else if why.contains(": file ") {
+        if folder { "a removed file back, with its folder" } else { "a removed file back" }
+    } else if folder {
+        "an empty folder back"
+    } else {
+        "other"
+    }
+}
+
 /// The acts still needed for a failure.
 fn shorten(seed: u64, mut c: Case) -> Case {
+    let wanted = outcome(seed, &c).map(|w| kind_of(&w));
     let mut again = true;
     while again {
         again = false;
@@ -423,7 +504,7 @@ fn shorten(seed: u64, mut c: Case) -> Case {
         while i > 0 {
             i -= 1;
             let gone = c.acts.remove(i);
-            if outcome(seed, &c).is_some() {
+            if outcome(seed, &c).map(|w| kind_of(&w)) == wanted {
                 again = true;
             } else {
                 c.acts.insert(i, gone);
@@ -438,7 +519,7 @@ fn shorten(seed: u64, mut c: Case) -> Case {
                     _ => break,
                 };
                 let was = std::mem::replace(&mut c.acts[i], less);
-                if outcome(seed, &c).is_none() {
+                if outcome(seed, &c).map(|w| kind_of(&w)) != wanted {
                     c.acts[i] = was;
                     break;
                 }
@@ -458,6 +539,19 @@ fn number(name: &str, otherwise: u64) -> u64 {
 
 #[test]
 fn one_device_ends_as_the_person_left_it() {
+    if let Ok(seeds) = std::env::var("ONE_DEVICE_TRACE") {
+        for seed in seeds.split_whitespace().filter_map(|s| s.parse().ok()) {
+            let c = shorten(seed, case(seed));
+            println!(
+                "TRACE {seed} (batches {}, full scan confirms {}): {:?}",
+                c.batches, c.full_scan_confirms, c.acts
+            );
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                println!("  END {seed}: {:?}", run_told(seed, &c, true));
+            }));
+        }
+        return;
+    }
     let first = number("ONE_DEVICE_FIRST", 1);
     let count = number("ONE_DEVICE_COUNT", 300);
     let mut failed = Vec::new();
