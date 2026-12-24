@@ -1007,8 +1007,12 @@ impl<S: Store> Engine<S> {
         // removed was made again on every device, a file saved and then
         // removed came back (E117). An answer that refused it says so
         // already.
+        // A removal tried before and now answered "not found" is most
+        // likely the repeat of one that went through: the same.
+        let repeated_removal = f.not_found
+            && matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder);
         if f.failure == Failure::Replan
-            && !f.refusal
+            && (!f.refusal || repeated_removal)
             && possibly_made(&op)
             && !self.settled_ops.contains(&op.id)
             && let Some(rec) = self.rec(op.node)?
@@ -1021,6 +1025,8 @@ impl<S: Store> Engine<S> {
                 }
             } else {
                 f.failure = Failure::Retry { after_s: None };
+                f.refusal = false;
+                f.not_found = false;
             }
         }
         // The count of refusals for a file in use first: the one that
@@ -6040,6 +6046,12 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // Possibly made already (kept over a stop, or answered "not
+        // found"): not sent again while the feed is waited for; `fail_op`
+        // settles it, or it is planned again on what the feed says.
+        if possibly_made(op) && self.awaiting_echo.contains_key(&op.id) {
+            return fail(Fail::replan());
+        }
         // Planned because the item left the device: if it is there again
         // (the person made it again, or put it back, after the plan), the
         // planner judges it anew and nothing is removed on Hearth.
@@ -6092,6 +6104,12 @@ impl<S: Store> Engine<S> {
         let Some(r) = rec.remote.clone() else {
             return fail(Fail::replan());
         };
+        // Possibly made already (kept over a stop, or answered "not
+        // found"): not sent again while the feed is waited for; `fail_op`
+        // settles it, or it is planned again on what the feed says.
+        if possibly_made(op) && self.awaiting_echo.contains_key(&op.id) {
+            return fail(Fail::replan());
+        }
         // Planned because the item left the device: if it is there again
         // (the person made it again, or put it back, after the plan), the
         // planner judges it anew and nothing is removed on Hearth.

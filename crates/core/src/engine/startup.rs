@@ -595,6 +595,12 @@ impl<S: Store> Engine<S> {
                 // a rename made since (3.5, C). Kept, marked as possibly
                 // sent, their steps settle what Hearth holds first (8.5).
                 (OpKind::MkdirRemote | OpKind::MoveRemote, OpState::Planned) => true,
+                // And a removal on Hearth: dropped, it was taken for
+                // somebody else's when the feed told of it, and a folder
+                // the person had made again under that name went too
+                // (E119). Kept only to be settled: it is not sent again,
+                // and one that had not reached Hearth is planned again.
+                (OpKind::DeleteRemote | OpKind::DeleteRemoteFolder, OpState::Planned) => true,
                 // An upload being given up: its session is aborted before
                 // its node is planned again (R26). A download given up
                 // whose temp file's removal is not yet durable clears it
@@ -652,6 +658,10 @@ impl<S: Store> Engine<S> {
                 ) && op.state == OpState::Planned
                 {
                     op.attempt = op.attempt.max(1);
+                }
+                if matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder) {
+                    op.attempt = op.attempt.max(1);
+                    self.awaiting_echo.insert(op.id, self.ids.round);
                 }
                 if self.interrupted_with_old_rows(&op, &mut batch)? {
                     continue;

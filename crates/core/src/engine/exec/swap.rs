@@ -529,26 +529,31 @@ impl<S: Store> Engine<S> {
             if m.step != SwapStep::Move {
                 continue;
             }
-            let Some(rec) = self.rec(m.node)? else {
-                continue;
-            };
-            let Some(mut s) = rec.synced.clone() else {
-                continue;
-            };
-            s.parent = m.to_parent;
-            s.name = to_nfc(&m.to_name);
-            // The etag changed with the moves, not the content: the base
-            // takes the last answer's where it holds Hearth's content.
-            if let Some(r) = &rec.remote
-                && r.kind == Kind::File
-                && r.hash.is_some()
-                && r.hash == s.hash
-            {
-                s.remote_etag.clone_from(&r.etag);
-            }
-            b.push(Write::PutSynced(s));
+            b.extend(self.swap_member_base(m)?);
         }
         Ok(Outcome::Done(b))
+    }
+
+    /// The base of a member whose move to its place Hearth has made.
+    fn swap_member_base(&self, m: &SwapMemberRow) -> EngineResult<Option<Write>> {
+        let Some(rec) = self.rec(m.node)? else {
+            return Ok(None);
+        };
+        let Some(mut s) = rec.synced.clone() else {
+            return Ok(None);
+        };
+        s.parent = m.to_parent;
+        s.name = to_nfc(&m.to_name);
+        // The etag changed with the moves, not the content: the base
+        // takes the last answer's where it holds Hearth's content.
+        if let Some(r) = &rec.remote
+            && r.kind == Kind::File
+            && r.hash.is_some()
+            && r.hash == s.hash
+        {
+            s.remote_etag.clone_from(&r.etag);
+        }
+        Ok(Some(Write::PutSynced(s)))
     }
 
     /// Notes each member's own move, to the place the person gave it, as
@@ -683,6 +688,13 @@ impl<S: Store> Engine<S> {
         let mut b = Vec::new();
         for m in members.iter().filter(|m| m.node != op.node) {
             self.feed_round_before_planning(m.node, &mut b)?;
+            // Where Hearth has it by this operation's own move: that is
+            // its base. Without it the move was taken for somebody
+            // else's, and an item the person then removed with its old
+            // folder came back (E122).
+            if m.step == SwapStep::Move && m.at == SwapAt::To && !m.verify {
+                b.extend(self.swap_member_base(m)?);
+            }
             b.push(Write::MarkDirty(m.node));
         }
         if members[0].at != SwapAt::Aside {
