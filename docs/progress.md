@@ -20,6 +20,11 @@ of 40,000 seeds on that code. The causes are in docs/sim-findings.md.
   by the device's own new item is waited for (`check_remote_target`).
 - Each fault has its shortest scene in `the_faults_found_stay_fixed`; all
   fail on the code before.
+- The review, by a second helper by reading, found one wait without end in
+  the first form (E127) and two smaller faults, fixed with scenes. Left from
+  it: a device's removal of a folder forgets the base of an item in it that
+  somebody else had removed by itself, so a copy the person kept elsewhere
+  goes up again as new (`own_write_settled`); nothing is lost.
 - Left, found by the same test and older: E124, E125, E126.
 
 Next: review, the full check, then the soak again from its first round.

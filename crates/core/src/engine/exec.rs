@@ -159,6 +159,12 @@ struct Fail {
     rescan: Vec<NodeId>,
     /// The local file's hash is to be computed again.
     rehash: bool,
+    /// The failure is Hearth's answer to a request, or the want of one:
+    /// something was asked in this try.
+    asked: bool,
+    /// Hearth refused the request itself, and the step plans again on its
+    /// own account of that: nothing of this try is unheard.
+    answered: bool,
     /// Hearth answered 404 `not_found`: the feed must explain it before
     /// anything is planned again (rule 8).
     not_found: bool,
@@ -201,6 +207,8 @@ impl Fail {
             entry: None,
             rescan: Vec::new(),
             rehash: false,
+            asked: false,
+            answered: false,
             not_found: false,
             mount_down: None,
             quota_owner: None,
@@ -219,6 +227,7 @@ impl Fail {
 
     fn remote(e: &RemoteError) -> Fail {
         let mut f = Fail::new(classify_remote(e));
+        f.asked = true;
         f.no_permission = e.code() == Some(&ErrorCode::NoPermission);
         f.entry = e.entry().cloned();
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
@@ -691,6 +700,7 @@ impl<S: Store> Engine<S> {
         self.in_use.remove(&op.node);
         self.lost_ops.remove(&op.id);
         self.settled_ops.remove(&op.id);
+        self.awaiting_echo.remove(&op.id);
         // A removal the person let go on is done: the answer speaks for
         // nothing later of the node.
         self.mass_agreed.remove(&op.node);
@@ -794,7 +804,8 @@ impl<S: Store> Engine<S> {
         // I6 at the moment of the request: the root may have been emptied
         // or unmounted after the plan was made. A missing or different
         // marker pauses with nothing sent; the next start drops the
-        // operation and scans again (3.10, 3.11).
+        // operation, or keeps it only to be settled, and scans again
+        // (3.10, 3.11).
         if super::plan_pass::needs_root_check(op.kind) && !self.root_is_ours(env)? {
             return Ok(());
         }
@@ -1009,15 +1020,33 @@ impl<S: Store> Engine<S> {
         // already.
         // A removal tried before and now answered "not found" is most
         // likely the repeat of one that went through: the same.
+        // The wait for the feed is measured from the last request that may
+        // have changed something: one asked in this try with no refusal
+        // begins it afresh. Only that does: begun afresh by a try that sent
+        // nothing, it never ended (E127).
+        if f.asked && matches!(f.failure, Failure::Retry { .. }) {
+            self.settled_ops.remove(&op.id);
+            self.awaiting_echo.remove(&op.id);
+        }
         let repeated_removal =
             f.not_found && matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder);
         if f.failure == Failure::Replan
             && (!f.refusal || repeated_removal)
+            && !f.answered
             && possibly_made(&op)
             && !self.settled_ops.contains(&op.id)
             && let Some(rec) = self.rec(op.node)?
             && self.mount_of(&rec)?.is_some()
         {
+            // The file is not what was hashed: read again now, whatever
+            // becomes of the operation.
+            if f.rehash
+                && let Some(mut l) = rec.local.clone()
+            {
+                l.hash = None;
+                self.commit(vec![Write::PutLocal(l)])?;
+                self.hash_queue.insert(op.node);
+            }
             if self.feed_read_since_asked(&op, &rec)? {
                 let settled = self.own_write_settled(&op, &rec, rec.local.as_ref())?;
                 if let Outcome::Done(w) = settled {
@@ -1224,7 +1253,6 @@ impl<S: Store> Engine<S> {
                 // cannot be read (8.5). One Hearth answered with "later"
                 // (429, 503 with `Retry-After`) keeps its time.
                 if f.lost {
-                    self.settled_ops.remove(&op.id);
                     self.lost_ops.insert(op.id);
                 } else if after_s.is_some() {
                     self.lost_ops.remove(&op.id);
@@ -3868,7 +3896,6 @@ impl<S: Store> Engine<S> {
             }
             return fail(Fail::replan());
         };
-        self.awaiting_echo.remove(&op.id);
         let Some(expect) = op.expect_hash else {
             return fail(Fail::replan());
         };
@@ -4228,14 +4255,33 @@ impl<S: Store> Engine<S> {
     /// Whether the feed of the node's mount has been read to its end in a
     /// round that began after this operation first asked (8.5: the echo
     /// of a write is in the remote picture by then). When not, the mount
-    /// is woken and the caller tries again.
+    /// is woken and the caller tries again. A move into another mount this
+    /// device follows is told by both feeds: the one says it left, the
+    /// other where it is.
     fn feed_read_since_asked(&mut self, op: &OpRow, rec: &NodeRecord) -> EngineResult<bool> {
         let Some(m) = self.mount_of(rec)? else {
             return Ok(false);
         };
         let asked_at = *self.awaiting_echo.entry(op.id).or_insert(self.ids.round);
-        if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
-            self.wake.insert(m.id.clone());
+        let mut to_read = vec![m];
+        if op.kind == OpKind::MoveRemote
+            && let Some(parent) = op.target_parent
+            && let Some(prec) = self.rec(parent)?
+            && let Some(t) = self.mount_of(&prec)?
+            && t.id != to_read[0].id
+            && t.selected
+            && t.cursor.is_some()
+        {
+            to_read.push(t);
+        }
+        let mut all = true;
+        for m in to_read {
+            if !(m.caught_up && m.listing.is_none() && m.caught_up_round > asked_at) {
+                self.wake.insert(m.id);
+                all = false;
+            }
+        }
+        if !all {
             return Ok(false);
         }
         self.awaiting_echo.remove(&op.id);
@@ -5285,7 +5331,9 @@ impl<S: Store> Engine<S> {
                     self.refused_moves.insert(op.node, change);
                     self.mounts_stale = true;
                 }
-                fail(Fail::replan())
+                let mut f = Fail::replan();
+                f.answered = true;
+                fail(f)
             }
             Err(e) => fail(Fail::remote(&e)),
         }
@@ -5299,7 +5347,9 @@ impl<S: Store> Engine<S> {
         let mut change = super::RefusedChange::of(op);
         change.words = super::kept_folder_words(e);
         self.refused_moves.insert(op.node, change);
-        fail(Fail::replan())
+        let mut f = Fail::replan();
+        f.answered = true;
+        fail(f)
     }
 
     /// The base of a node whose move on Hearth is confirmed: at the place

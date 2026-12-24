@@ -353,6 +353,7 @@ impl<S: Store> Engine<S> {
             {
                 op.attempt = op.attempt.saturating_add(1);
                 self.settled_ops.remove(&op.id);
+                self.awaiting_echo.remove(&op.id);
                 self.commit(vec![Write::PutOp(op)])?;
             }
         }

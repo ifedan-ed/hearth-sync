@@ -19,6 +19,7 @@ mod e101_unreadable_folder_removed;
 mod e109_stopped_before_the_record;
 mod e112_deleted_in_a_folder_moved_to_a_taken_place;
 mod e116_folder_removed_while_an_answer_is_out;
+mod e127_wait_for_the_feed_ends;
 mod e30;
 mod e36;
 mod e40;

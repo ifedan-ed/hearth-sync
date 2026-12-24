@@ -74,6 +74,10 @@ each with its shortest scene in `the_faults_found_stay_fixed`:
 - E122, E123. A swap broken off because the person removed the items or
   their folder: a folder came back, empty.
 
+- E127. In the first form of E117's fix, never merged: an edit whose answer
+  was lost, of a file somebody else then removed, was never sent. Found by
+  the review, by reading; `e127_*` are the scenes.
+
 Still open, found by the same test (no content seen lost, each read from the
 trace of one or two seeds):
 
