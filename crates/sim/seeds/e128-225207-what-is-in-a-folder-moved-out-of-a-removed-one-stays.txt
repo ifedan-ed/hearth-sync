@@ -1,10 +1,8 @@
-# E128 (quick seed 225207, the engine's; it failed on the code with E120's
-# fix, before the merge, and not on the code before that): the web moves a
-# folder out of another, and before the device has followed, its person
-# removes that other folder. The moved folder stays (R8), and what is in it
-# with it: the device removed the folders in it on Hearth, because only the
-# moved folder's own base went with the removed folder's record
-# (`drop_node`), not the bases below.
+# found: on a65ab9b0 (seed 225207, shrunk), E128:
+# the web moves a folder out of another, and before the device has followed, its person removes that other folder. The moved folder stayed (R8), but the device removed the folders in it on Hearth. New with E120's fix, before its merge; the code before that passes.
+# fixed: the bases below the moved folder go with its own when the removed folder's record goes (`Planner::drop_node`).
+# outcome: pass
+# status: fixed
 hearth-sync-scenario 2
 seed 225207
 device "Lap" ntfs +19800

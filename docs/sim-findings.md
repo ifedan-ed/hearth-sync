@@ -85,7 +85,7 @@ each with its shortest scene in `the_faults_found_stay_fixed`:
   the bases below it (`drop_node`). The gap is older; the wait E120's fix
   brought in made it reachable here. The cause was found by reading, not in
   a trace of the store; the seed passes with the change. Its short form is
-  the simulator's scene `e128-*`; the core's `e128_*` say what must hold,
+  in the simulator's seed archive (`e128-225207-*`); the core's `e128_*` say what must hold,
   and pass without the change too: their timing does not reach the fault.
 
 Still open, found by the same test (no content seen lost, each read from the

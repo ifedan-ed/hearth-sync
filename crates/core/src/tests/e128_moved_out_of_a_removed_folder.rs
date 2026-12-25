@@ -6,8 +6,8 @@
 //! were removed on Hearth.
 //!
 //! These scenes say what must hold and passed before the fix too: their
-//! timing does not reach the fault. The one that failed is the simulator's
-//! `e128-what-is-in-a-folder-moved-out-of-a-removed-one-stays`.
+//! timing does not reach the fault. The one that failed is in the
+//! simulator's seed archive, `e128-225207-*`.
 
 use super::*;
 use crate::engine::Event;
