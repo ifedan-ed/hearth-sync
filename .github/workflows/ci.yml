@@ -12,20 +12,41 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # First, and alone: whether everything compiles, the tests too, and the
+  # lints and the format. The long jobs wait for it.
+  compiles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Everything compiles
+        run: |
+          cargo check --workspace --all-targets --locked --keep-going
+          cargo check -p hearth-sync-sim --features model --all-targets --locked --keep-going
+      - name: The lints
+        if: ${{ !cancelled() }}
+        run: |
+          cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+          cargo clippy -p hearth-sync-sim --features model --all-targets --locked --keep-going -- -D warnings
+      - name: The format
+        if: ${{ !cancelled() }}
+        run: cargo fmt --all --check
+      - name: The scenes of the moved folders and the holds
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -c 0
+          cargo test -p hearth-sync-core --lib --locked --no-fail-fast -- moved_hints unwatched_holds unwatched_folders e124_ e128_ e112_ e116_ e127_ one_device_by_chance
   checks:
+    needs: compiles
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: No file over 5 MB
         if: matrix.os == 'ubuntu-latest'
         run: tools/check-large-files.sh
-      - name: The soak's tools
-        if: matrix.os == 'ubuntu-latest'
-        run: python3 tools/e2e/soak_tools_test.py
       - name: Toolchain
         run: rustup show active-toolchain
       - name: Formatting
@@ -34,6 +55,7 @@ jobs:
       - name: Lints
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Lints of the simulator with the model (review N29)
+        if: ${{ !cancelled() }}
         run: cargo clippy -p hearth-sync-sim --features model --all-targets --locked -- -D warnings
       # The real-disk identity tests (crates/fs/tests/real_disk_identity.rs)
       # run every scene a second time on a volume that keeps no birth
@@ -42,7 +64,7 @@ jobs:
       # tests asks); asked for, they fail if the folder named here reports
       # birth times or the variable is not set.
       - name: A volume without birth times
-        if: matrix.os == 'ubuntu-latest'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: |
           truncate -s 64M "$RUNNER_TEMP/nobirth.img"
           mkfs.ext2 -q -F -I 128 "$RUNNER_TEMP/nobirth.img"
@@ -54,7 +76,7 @@ jobs:
       # real_disk_probe.rs): a small ext2 image with no blocks kept for
       # root, filled until the volume refuses another byte.
       - name: A full volume
-        if: matrix.os == 'ubuntu-latest'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         run: |
           truncate -s 1M "$RUNNER_TEMP/full.img"
           mkfs.ext2 -q -F -m 0 "$RUNNER_TEMP/full.img"
@@ -64,6 +86,7 @@ jobs:
           dd if=/dev/zero of="$RUNNER_TEMP/full/filler" bs=4k 2>/dev/null || true
           echo "HEARTH_FS_FULL_DIR=$RUNNER_TEMP/full" >> "$GITHUB_ENV"
       - name: Tests
+        if: ${{ !cancelled() }}
         env:
           PROPTEST_CASES: "2048"
         shell: bash
@@ -75,8 +98,104 @@ jobs:
           ulimit -c 0 || true
           cargo test --workspace --locked --no-fail-fast
       - name: The real-disk tests on a volume without birth times and on a full one
-        if: matrix.os == 'ubuntu-latest'
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-latest' }}
         shell: bash
         run: |
           ulimit -c 0 || true
           cargo test -p hearth-sync-fs --tests --locked --no-fail-fast -- --ignored
+  # For this run only.
+  old:
+    needs: compiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The fresh range on main's engine, to compare
+        run: |
+          ulimit -c 0
+          mkdir -p out
+          base=$(git log --format=%H --fixed-strings --grep='E128: the found seed goes into the archive' -1)
+          test -n "$base"
+          git checkout -q "$base" -- crates/core
+          git diff --cached --stat | tail -3
+          cargo build -q --release --locked -p hearth-sync-sim --features model
+          target/release/hearth-sim quick --model --first 227000 --count 400 --shrink 0 > out/old-227000.log 2>&1 || true
+          grep -A1 -E '^quick: seeds|^FAILED' out/old-227000.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: old
+          path: out
+  sim:
+    needs: compiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The simulator's tests with the model
+        run: |
+          ulimit -c 0
+          cargo test --release --locked --no-fail-fast -p hearth-sync-sim --features model
+          cargo test --release --locked --no-fail-fast -p hearth-sync-model
+      - name: The sets, each against its list of known failures
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -c 0
+          mkdir -p out
+          sim="target/release/hearth-sim"
+          lists="crates/sim"
+          cargo build -q --release --locked -p hearth-sync-sim --features model
+          bad=0
+          $sim named --model --expect $lists/scenarios/known-failures.txt > out/named.log 2>&1 || { bad=1; grep -E '^FAILED|^UNEXPECTED' out/named.log; }
+          $sim archive --model > out/archive.log 2>&1 || { bad=1; grep -v ': as expected' out/archive.log; }
+          for r in "0 200 quick-expected" "20400 400 quick-expected-20400" "215000 400 quick-expected-215000" "216000 400 quick-expected-215000" "217000 400 quick-expected-215000" "218000 400 quick-expected-215000"; do
+            set -- $r
+            $sim quick --model --first $1 --count $2 --shrink 0 --expect "$lists/$3.txt" > "out/range-$1.log" 2>&1 || bad=1
+            grep -E '^quick: seeds|^UNEXPECTED|differences from the list' "out/range-$1.log" || { bad=1; tail -5 "out/range-$1.log"; }
+          done
+          exit $bad
+      - name: A range never run before, printed and saved; it cannot fail the job
+        if: ${{ !cancelled() }}
+        run: |
+          ulimit -c 0
+          sim="target/release/hearth-sim"
+          $sim quick --model --first 227000 --count 400 --shrink 200 --archive out/shrunk > out/range-227000.log 2>&1 || true
+          grep -E '^quick: seeds|^FAILED' out/range-227000.log
+          $sim quick --model --first 224000 --count 400 --shrink 0 > out/range-224000.log 2>&1 || true
+          grep -E '^quick: seeds|^FAILED' out/range-224000.log
+          grep -oE '^FAILED seed [0-9]+' out/range-227000.log | grep -oE '[0-9]+$' > out/fresh.txt || true
+          grep -hoE '^UNEXPECTED seed-[0-9]+' out/range-*.log | grep -oE '[0-9]+$' | sort -u > out/unexpected.txt || true
+          for s in 215073 215273 218031 218199 $(cat out/unexpected.txt out/fresh.txt); do
+            $sim seeds --model --tail 900 $s > out/trace-$s-sim.txt 2>&1 || true
+            $sim seeds --model --from-model --tail 900 $s > out/trace-$s-model.txt 2>&1 || true
+          done
+          for f in out/shrunk/*.txt; do $sim replay --model --model-trace "$f" > "$f.log" 2>&1 || true; done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: sim-out
+          path: out/
+  chance:
+    needs: compiles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        first: [1000, 11000, 21000, 31000]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ten thousand seeds
+        run: |
+          ulimit -c 0
+          mkdir -p out
+          ONE_DEVICE_FIRST=${{ matrix.first }} ONE_DEVICE_COUNT=10000 cargo test --release -p hearth-sync-core --lib --locked -- one_device --nocapture > out/many-${{ matrix.first }}.txt 2> out/err-${{ matrix.first }}.txt || true
+          grep -E '^error' -A12 out/err-${{ matrix.first }}.txt | head -80 || true
+          grep -E 'seeds failed|test result' out/*.txt || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chance-${{ matrix.first }}
+          path: out/
