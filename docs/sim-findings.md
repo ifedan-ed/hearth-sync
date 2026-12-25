@@ -83,7 +83,10 @@ each with its shortest scene in `the_faults_found_stay_fixed`:
   moved folder stayed, but the folders in it were removed. When the removed
   folder's record went, only the moved folder's own base was forgotten, not
   the bases below it (`drop_node`). The gap is older; the wait E120's fix
-  brought in made it reachable here. `e128_*` are the scenes.
+  brought in made it reachable here. The cause was found by reading, not in
+  a trace of the store; the seed passes with the change. Its short form is
+  the simulator's scene `e128-*`; the core's `e128_*` say what must hold,
+  and pass without the change too: their timing does not reach the fault.
 
 Still open, found by the same test (no content seen lost, each read from the
 trace of one or two seeds):
@@ -97,6 +100,14 @@ trace of one or two seeds):
 - E126. A folder moved into one just made, which was itself swapped with a
   folder inside the first: it ends at its old place, on the disk too, with
   its content (seed 38813).
+- Found by the review of E128's fix, by reading, not tried: somebody moves
+  `a/p` out on Hearth, and before the device has followed, its person
+  removes `a` and makes `a` again on the same record. R8 finds the folder
+  there and takes `p` for removed by itself: it is removed on Hearth. Older
+  than these changes.
+- Known limit, older, reached by one more way with E128's fix: the person
+  removes an item in the moved folder and then the old parent, before the
+  first removal was planned. The item comes back; nothing is lost.
 
 ## The range 223000 to 223399, first run on 2026-12-23
 

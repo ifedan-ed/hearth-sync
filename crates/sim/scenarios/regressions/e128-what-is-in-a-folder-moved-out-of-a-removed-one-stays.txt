@@ -1,0 +1,148 @@
+# E128 (quick seed 225207, the engine's; it failed on the code with E120's
+# fix, before the merge, and not on the code before that): the web moves a
+# folder out of another, and before the device has followed, its person
+# removes that other folder. The moved folder stays (R8), and what is in it
+# with it: the device removed the folders in it on Hearth, because only the
+# moved folder's own base went with the removed folder's record
+# (`drop_node`), not the bases below.
+hearth-sync-scenario 2
+seed 225207
+device "Lap" ntfs +19800
+device "Desk" ntfs +46800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f5.txt" c2
+web create "d1/f6.txt" c3
+web create "d2/f7.txt" c4
+web create "f8.txt" c5
+"Lap" delete "d1/f6.txt"
+"Lap" create "d1/f6.txt" c7
+"Lap" edit "d2/f9.txt" c8
+web retype "d2/f4.txt" c9
+"Lap" edit "f5.txt" c10
+"Lap" edit "f5.txt" c11
+fault "Desk" corrupt 1
+web mkdir "d10"
+web mkdir "d10/level-504"
+web mkdir "d10/level-504/level-840"
+web mkdir "d10/level-504/level-840/level-559"
+web mkdir "d10/level-504/level-840/level-559/level-955"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850/level-120"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850/level-120/level-33"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850/level-120/level-33/level-827"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850/level-120/level-33/level-827/level-728"
+web mkdir "d10/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850/level-120/level-33/level-827/level-728/level-102"
+confirm "Lap"
+confirm "Desk"
+settle
+"Lap" rename "d10" "d11"
+web mkdir "d11/CON"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+confirm "Lap"
+confirm "Desk"
+settle
+wait 3600
+fault "Lap" offline
+fault "Desk" offline
+web mkdir "d12"
+web create "d12/m0.txt" c13
+web create "d12/m1.txt" c14
+web create "d12/m2.txt" c15
+web create "d12/m3.txt" c16
+web create "d12/m4.txt" c17
+web create "d12/m5.txt" c18
+web create "d12/m6.txt" c19
+web create "d12/m7.txt" c20
+web create "d12/m8.txt" c21
+web create "d12/m9.txt" c22
+web create "d12/m10.txt" c23
+web create "d12/m11.txt" c24
+web create "d12/m12.txt" c25
+web create "d12/m13.txt" c26
+web create "d12/m14.txt" c27
+web create "d12/m15.txt" c28
+web create "d12/m16.txt" c29
+web create "d12/m17.txt" c30
+web create "d12/m18.txt" c31
+web create "d12/m19.txt" c32
+web create "d12/m20.txt" c33
+web create "d12/m21.txt" c34
+web create "d12/m22.txt" c35
+web create "d12/m23.txt" c36
+web create "d12/m24.txt" c37
+web create "d12/m25.txt" c38
+web create "d12/m26.txt" c39
+web create "d12/m27.txt" c40
+web create "d12/m28.txt" c41
+web create "d12/m29.txt" c42
+web create "d12/m30.txt" c43
+web create "d12/m31.txt" c44
+web create "d12/m32.txt" c45
+web create "d12/m33.txt" c46
+web create "d12/m34.txt" c47
+web create "d12/m35.txt" c48
+web create "d12/m36.txt" c49
+web create "d12/m37.txt" c50
+web create "d12/m38.txt" c51
+web create "d12/m39.txt" c52
+web create "d12/m40.txt" c53
+web create "d12/m41.txt" c54
+web create "d12/m42.txt" c55
+web create "d12/m43.txt" c56
+web create "d12/m44.txt" c57
+web create "d12/m45.txt" c58
+web create "d12/m46.txt" c59
+web create "d12/m47.txt" c60
+web create "d12/m48.txt" c61
+web create "d12/m49.txt" c62
+web create "d12/m50.txt" c63
+web create "d12/m51.txt" c64
+web create "d12/m52.txt" c65
+web create "d12/m53.txt" c66
+web create "d12/m54.txt" c67
+web create "d12/m55.txt" c68
+web create "d12/m56.txt" c69
+web create "d12/m57.txt" c70
+web create "d12/m58.txt" c71
+web create "d12/m59.txt" c72
+fault "Desk" online
+fault "Lap" online
+web edit "d12/m10.txt" c83
+web edit "d12/m11.txt" c84
+web edit "d12/m12.txt" c85
+web edit "d12/m13.txt" c86
+web edit "d12/m14.txt" c87
+web edit "d12/m15.txt" c88
+web edit "d12/m16.txt" c89
+web edit "d12/m17.txt" c90
+web edit "d12/m18.txt" c91
+web edit "d12/m19.txt" c92
+web edit "d12/m20.txt" c93
+web edit "d12/m21.txt" c94
+web edit "d12/m22.txt" c95
+web edit "d12/m23.txt" c96
+"Desk" create "d2/f4.txt/readme" c136
+"Desk" rename "d11/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850" "d11/level-504/level-840/level-559/level-955/level-523/level-172/d13"
+web rename "d11/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253/level-739/level-850" "d11/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/d14"
+fault "Desk" drop 5
+"Lap" delete "d11/level-504/level-840/level-559/level-955/level-523/level-172/level-625/level-907/level-242/level-14/level-225/level-122/level-470/level-530/level-253"
+fault "Lap" online

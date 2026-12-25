@@ -4,6 +4,10 @@
 //! it. Its base was forgotten with the removed folder's record, but not the
 //! bases of the folders in it: those read as removed by the person, and
 //! were removed on Hearth.
+//!
+//! These scenes say what must hold and passed before the fix too: their
+//! timing does not reach the fault. The one that failed is the simulator's
+//! `e128-what-is-in-a-folder-moved-out-of-a-removed-one-stays`.
 
 use super::*;
 use crate::engine::Event;
@@ -110,6 +114,7 @@ fn e128_moved_on_hearth_while_files_come_down() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The other direction.
 #[test]
 fn e128_moved_by_the_person_out_of_a_folder_removed_on_hearth() {
     none_wrong(|steps, with_a_file| {
