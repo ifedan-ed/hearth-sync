@@ -115,9 +115,11 @@ trace of one or two seeds):
   first to leave it. The planner did not see that circle, because a removed
   folder has no place on the device to follow. Both were listed `stuck`, and
   a listed item counts as one that stays, so the first stepped aside as a
-  conflict copy. Now the first leaves the old folder under a swap's
-  transient name (`Planner::plan_step_out`, a circle of one member), the old
-  folder is removed, and the first takes the name. The scenes are
+  conflict copy. Now the first leaves the old folder by an ordinary move to
+  a free name beside it (`Planner::plan_step_out`), the old folder is
+  removed, and the first takes the name. (Two earlier forms, never merged,
+  used a swap's transient name; the review found loops and items left under
+  that name in both.) The scenes are
   `e124_*` and three in `the_faults_found_stay_fixed`.
 - E126 (an engine fault; no loss), open since the day before (seed 38813).
   A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was

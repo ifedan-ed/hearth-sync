@@ -29,13 +29,6 @@
 //!   that member alone (`OpState::Interrupted`), lists it
 //!   `swap_interrupted`, and moves it to its place on the device as soon
 //!   as that place is free on Hearth (point 6).
-//! - A circle of one member is an item that steps out of a folder the
-//!   person removed, whose name it is to take (E124,
-//!   `Planner::plan_step_out`). Under the transient name it waits for that
-//!   folder's removal, which is planned by itself, and for its own new
-//!   folder to be on Hearth and outside it (`step_out_next`); if the
-//!   removed folder stays after all, the item goes back and is planned
-//!   again.
 
 use super::{Fail, Outcome, fail};
 use crate::engine::{Engine, EngineResult};
@@ -65,22 +58,6 @@ pub(in crate::engine) struct SwapRefusal {
     /// undone on the device at once (R18), with no read of the mounts and
     /// no second try.
     kept_folder: Option<String>,
-}
-
-/// How often an item that stepped out of a removed folder looks whether
-/// its place is free before it is listed (`swap_interrupted`) and waits on
-/// as any interrupted circle's first member.
-const STEP_OUT_WAITS: u32 = 12;
-
-/// What an item under its transient name does next (`step_out_next`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StepOut {
-    /// Its place is free on Hearth.
-    Go,
-    /// Its place is still to be freed, or made.
-    Wait,
-    /// What holds its place stays.
-    Back,
 }
 
 /// Where one step takes a member.
@@ -192,30 +169,10 @@ impl<S: Store> Engine<S> {
         if m.verify {
             return self.swap_verify(env, &op, m);
         }
-        let steps_out = members.len() == 1;
-        if steps_out && dest.at == SwapAt::To {
-            match self.step_out_next(op.node, dest.parent, &dest.name)? {
-                StepOut::Go => {}
-                StepOut::Back => return self.swap_turn_back(op, None),
-                StepOut::Wait if op.attempt >= STEP_OUT_WAITS => {
-                    return self.swap_drop(env, &op, &members);
-                }
-                StepOut::Wait => return fail(Fail::new(Failure::Retry { after_s: None })),
-            }
-        }
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
         match self.swap_send(env, &m, &dest, &epochs)? {
-            Ok(updated) if steps_out && updated.at == SwapAt::Aside => {
-                // The tries of the first move are not the waits to come.
-                let mut op = op;
-                op.attempt = 0;
-                op.next_try_ns = None;
-                let mut b = vec![Write::PutOp(op), Write::PutSwapMember(updated)];
-                self.wake_removed_above(m.from_parent, &mut b)?;
-                Ok(Outcome::Continue(b))
-            }
             Ok(updated) => {
                 if updated.ord == 0 && updated.at == SwapAt::To {
                     let mut all = members;
@@ -248,134 +205,6 @@ impl<S: Store> Engine<S> {
                 self.swap_turn_back(op, Some(refusal))
             }
         }
-    }
-
-    /// The removed folders an item has stepped out of are planned again:
-    /// it was what they waited for.
-    fn wake_removed_above(&self, from: Option<NodeId>, b: &mut Batch) -> EngineResult<()> {
-        let mut cur = from;
-        for _ in 0..10_000 {
-            let Some(n) = cur else {
-                break;
-            };
-            let Some(rec) = self.rec(n)? else {
-                break;
-            };
-            if rec.local.is_some() {
-                break;
-            }
-            b.push(Write::MarkDirty(n));
-            cur = match rec.remote.and_then(|r| r.parent) {
-                Some(id) => self.store.node_by_remote(&id)?,
-                None => None,
-            };
-        }
-        Ok(())
-    }
-
-    /// What `node`, under its transient name, does about its place
-    /// (`name` in `parent`): the folder may still be made there, or stand
-    /// inside `node` itself until its own move out, and the name may be
-    /// held by what is still to leave it.
-    fn step_out_next(
-        &self,
-        node: NodeId,
-        parent: Option<NodeId>,
-        name: &str,
-    ) -> EngineResult<StepOut> {
-        let Some(folder) = self.remote_id(parent)? else {
-            let still_made = match parent {
-                Some(p) => self.rec(p)?.is_some_and(|r| r.local.is_some()),
-                None => false,
-            };
-            // Neither made there nor to be made: the step finds that out.
-            return Ok(if still_made {
-                StepOut::Wait
-            } else {
-                StepOut::Go
-            });
-        };
-        if self.inside_on_hearth(node, parent)? {
-            return Ok(StepOut::Wait);
-        }
-        Ok(match self.remote_name_holder(&folder, name, node)? {
-            None => StepOut::Go,
-            Some(holder) if self.leaves_its_name(holder)? => StepOut::Wait,
-            Some(_) => StepOut::Back,
-        })
-    }
-
-    /// Whether the folder `start` is `node` or stands inside it on Hearth.
-    fn inside_on_hearth(&self, node: NodeId, start: Option<NodeId>) -> EngineResult<bool> {
-        let mut cur = start;
-        for _ in 0..10_000 {
-            let Some(n) = cur else {
-                return Ok(false);
-            };
-            if n == node {
-                return Ok(true);
-            }
-            cur = match self.rec(n)?.and_then(|r| r.remote).and_then(|r| r.parent) {
-                Some(id) => self.store.node_by_remote(&id)?,
-                None => None,
-            };
-        }
-        Ok(false)
-    }
-
-    /// Whether the item that holds a name on Hearth is still to leave it:
-    /// moved away on the device and not on Hearth, or removed on the device
-    /// with nothing in it on Hearth that the device has not seen. Not one
-    /// that is listed: it stays while it is, unless the slow timer sends its
-    /// step again (a lock), as the planner has it.
-    fn leaves_its_name(&self, holder: NodeId) -> EngineResult<bool> {
-        let Some(rec) = self.rec(holder)? else {
-            return Ok(false);
-        };
-        let (Some(r), Some(base)) = (&rec.remote, crate::view::base_place(&rec)) else {
-            return Ok(false);
-        };
-        if self
-            .store
-            .problem(&Subject::Node(holder))?
-            .is_some_and(|p| !p.kind.retried_by_slow_timer())
-            || self.remote_id(base.parent)?.as_ref() != r.parent.as_ref()
-            || to_nfc(&base.name) != r.name
-        {
-            return Ok(false);
-        }
-        if rec.local.is_some() {
-            return Ok(crate::view::local_place(&rec).as_ref() != Some(&base));
-        }
-        let mut left = vec![holder];
-        while let Some(n) = left.pop() {
-            let Some(rec) = self.rec(n)? else {
-                return Ok(false);
-            };
-            let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
-                return Ok(false);
-            };
-            if n != holder && self.store.problem(&Subject::Node(n))?.is_some() {
-                return Ok(false);
-            }
-            // Moved out by the person: it leaves by its own move.
-            if rec.local.is_some() {
-                continue;
-            }
-            match r.kind {
-                Kind::Folder => left.extend(self.store.remote_children(&r.id)?),
-                Kind::File => {
-                    let as_synced = match r.hash {
-                        Some(h) => Some(h) == s.hash,
-                        None => r.etag == s.remote_etag,
-                    };
-                    if !as_synced {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        Ok(true)
     }
 
     /// Turns the operation back (R53 point 4), keeping its first refusal
@@ -941,19 +770,7 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
-        // An item that stepped out of a removed folder stands under its
-        // transient name outside the folder its base names. Removed by the
-        // person now, and planned from there, it was read as moved out on
-        // Hearth and came back; so it goes to its place first, which its
-        // base then names, and its removal follows from there.
-        let stepped_out = m.from_parent != op.target_parent;
-        let place = crate::view::local_place(&rec).or_else(|| {
-            stepped_out.then(|| crate::view::Place {
-                parent: m.to_parent,
-                name: m.to_name.clone(),
-            })
-        });
-        let (Some(r), Some(place)) = (rec.remote.clone(), place) else {
+        let (Some(r), Some(place)) = (rec.remote.clone(), crate::view::local_place(&rec)) else {
             return Ok(Outcome::Done(Vec::new()));
         };
         let aside_parent = self.remote_id(op.target_parent)?;
@@ -962,32 +779,10 @@ impl<S: Store> Engine<S> {
         if !still_aside {
             return Ok(Outcome::Done(Vec::new()));
         }
-        if stepped_out {
-            match self.step_out_next(op.node, place.parent, &place.name)? {
-                // What holds its place stays after all: back to where it
-                // was, if that is still there, and planned again. Not at
-                // the first look: the way back may have been refused just
-                // before.
-                StepOut::Back if op.attempt > 0 && self.remote_id(m.from_parent)?.is_some() => {
-                    return self.swap_turn_back(op.clone(), None);
-                }
-                StepOut::Back | StepOut::Wait => {
-                    return fail(Fail::new(Failure::Retry { after_s: None }));
-                }
-                StepOut::Go => {}
-            }
-        }
         let Some(parent) = self.remote_id(place.parent)? else {
-            // The person removed the item, and its folder is gone too:
-            // nothing to wait for.
-            if rec.local.is_none() {
-                return Ok(Outcome::Done(Vec::new()));
-            }
             return fail(Fail::new(Failure::Retry { after_s: None }));
         };
-        if self.inside_on_hearth(op.node, place.parent)?
-            || self.remote_name_taken(&parent, &place.name, op.node)?
-        {
+        if self.remote_name_taken(&parent, &place.name, op.node)? {
             return fail(Fail::new(Failure::Retry { after_s: None }));
         }
         let Some(condition) = move_condition(m.condition.as_ref()) else {
@@ -1079,16 +874,6 @@ impl<S: Store> Engine<S> {
     /// Whether another node's picture of Hearth holds this name in this
     /// folder there (as Hearth compares names: NFC, exact case).
     fn remote_name_taken(&self, parent: &RemoteId, name: &str, me: NodeId) -> EngineResult<bool> {
-        Ok(self.remote_name_holder(parent, name, me)?.is_some())
-    }
-
-    /// The node that does, if one does.
-    fn remote_name_holder(
-        &self,
-        parent: &RemoteId,
-        name: &str,
-        me: NodeId,
-    ) -> EngineResult<Option<NodeId>> {
         let name = to_nfc(name);
         for c in self.store.remote_children(parent)? {
             if c != me
@@ -1098,10 +883,10 @@ impl<S: Store> Engine<S> {
                     .and_then(|x| x.remote)
                     .is_some_and(|x| x.name == name)
             {
-                return Ok(Some(c));
+                return Ok(true);
             }
         }
-        Ok(None)
+        Ok(false)
     }
 }
 

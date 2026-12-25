@@ -4332,10 +4332,12 @@ impl<'a> Planner<'a> {
     /// (E124): the person moved `rec` out of the folder `removed` and gave
     /// it, or an item that waits for it, that folder's name. `rec` waits for
     /// the name, and the folder can go from Hearth only when `rec` has left
-    /// it. So `rec` leaves it first, to R53's transient name beside the
-    /// folder; the folder is then removed as any other, and `rec` takes its
-    /// place when that is free (`swap.rs`: a circle of one member). None
-    /// where such a step may not be sent; the node then waits.
+    /// it. So `rec` leaves it first, by an ordinary move to a free name
+    /// beside the folder, which its base then has as after any move. From
+    /// there nothing is special: the folder is removed as any other, `rec`
+    /// is an item the person moved from the place beside it, and goes to
+    /// its own when that is free. None where the move may not be sent; the
+    /// node then waits.
     fn plan_step_out(&self, rec: &NodeRecord, removed: NodeId) -> StoreResult<Option<Decision>> {
         let listed_for_good = self
             .problems
@@ -4344,51 +4346,94 @@ impl<'a> Planner<'a> {
         if self.busy(rec.node) || listed_for_good || !self.is_swap_move(rec)? {
             return Ok(None);
         }
-        let Some(mount) = self.mounts.get(&rec.mount) else {
+        let (Some(folder), Some(mount)) =
+            (self.store.node(removed)?, self.mounts.get(&rec.mount))
+        else {
             return Ok(None);
         };
-        if matches!(mount.kind, MountKind::External | MountKind::Remote)
+        if folder.mount != rec.mount
+            || mount.root_node == removed
             || !mount.perms.allows(Perms::DELETE | Perms::CREATE)
         {
             return Ok(None);
         }
-        let Some(folder) = self.store.node(removed)? else {
-            return Ok(None);
-        };
         let beside = match folder.remote.as_ref().and_then(|r| r.parent.as_ref()) {
-            Some(id) if folder.mount == rec.mount => self.store.node_by_remote(id)?,
-            _ => None,
+            Some(id) => self.store.node_by_remote(id)?,
+            None => None,
         };
-        let (Some(beside), Some(r), Some(to), Some(from)) = (
-            beside,
-            &rec.remote,
-            self.local_place(rec),
-            view::base_place(rec),
-        ) else {
+        let (Some(beside), Some(r)) = (beside, &rec.remote) else {
             return Ok(None);
         };
-        let Some(aside) = self.transient_place(rec, beside)? else {
+        let Some(place) = self.free_place_in(rec, beside)? else {
             return Ok(None);
         };
         let condition = match r.kind {
             Kind::Folder => Some(Condition::IfSeq(r.seq)),
             Kind::File => file_condition(r),
         };
-        let mut op = PlannedOp::new(OpKind::SwapRemote).to(&aside);
-        op.swap = vec![SwapMemberRow {
-            op: crate::ids::OpId(0),
-            ord: 0,
-            node: rec.node,
-            step: SwapStep::Move,
-            from_parent: from.parent,
-            from_name: Some(from.name),
-            to_parent: to.parent,
-            to_name: to.name,
-            condition,
-            at: SwapAt::From,
-            verify: false,
-        }];
-        Ok(Some(Decision::Op(op)))
+        Ok(condition.map(|c| {
+            Decision::Op(PlannedOp::new(OpKind::MoveRemote).cond(c).to(&place))
+        }))
+    }
+
+    /// A place for an item in the folder `pn` under a name that is free
+    /// both on Hearth and on the device, that Hearth accepts and this device
+    /// can hold and does not ignore: the name the item has on Hearth, or
+    /// else a conflict copy's of it.
+    fn free_place_in(&self, rec: &NodeRecord, pn: NodeId) -> StoreResult<Option<Place>> {
+        let Some(r) = &rec.remote else {
+            return Ok(None);
+        };
+        let Some(folder) = self.folder_remote_path(pn)? else {
+            return Ok(None);
+        };
+        let Some(pr) = self.store.node(pn)?.and_then(|p| p.remote) else {
+            return Ok(None);
+        };
+        let mut taken = BTreeSet::new();
+        for c in self.store.remote_children(&pr.id)? {
+            if let Some(x) = self.store.node(c)?.and_then(|x| x.remote) {
+                taken.insert(key_of_str(&x.name, &self.cfg.volume));
+            }
+        }
+        let device = crate::names::device_label(&self.cfg.device_name);
+        let at_root = pn == self.root;
+        for k in 0..100 {
+            let name = if k == 0 {
+                Some(r.name.clone())
+            } else {
+                crate::names::conflict_name(
+                    &r.name,
+                    &device,
+                    self.planned_local_s,
+                    k,
+                    self.name_bytes_max,
+                )
+            };
+            let Some(name) = name else {
+                return Ok(None);
+            };
+            let mut path: Vec<&str> = folder.iter().map(String::as_str).collect();
+            path.push(&name);
+            let key = key_of_str(&name, &self.cfg.volume);
+            let usable = !taken.contains(&key)
+                && self.store.local_child_by_key(pn, &key)?.is_none()
+                && remote_refusal(
+                    &crate::names::LocalName::from_str_nfc(&name),
+                    self.name_bytes_max,
+                )
+                .is_none()
+                && hold_refusal(&name, &self.cfg.volume, at_root).is_none()
+                && !self.engine_names.matches(&name, at_root)
+                && !self.ignore.is_ignored(&path, r.kind == Kind::Folder);
+            if usable {
+                return Ok(Some(Place {
+                    parent: Some(pn),
+                    name,
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// R53's one operation for a circle of waits on Hearth's side
@@ -4475,15 +4520,7 @@ impl<'a> Planner<'a> {
             i = (i + recs.len() - 1) % recs.len();
             order.push(i);
         }
-        let own_folder = match recs[first].remote.as_ref().and_then(|r| r.parent.as_ref()) {
-            Some(id) => self.store.node_by_remote(id)?,
-            None => None,
-        };
-        let aside = match own_folder {
-            Some(folder) => self.transient_place(&recs[first], folder)?,
-            None => None,
-        };
-        let Some(aside) = aside else {
+        let Some(aside) = self.transient_place(&recs[first])? else {
             return Ok(None);
         };
         let mut members = Vec::with_capacity(order.len());
@@ -4607,15 +4644,20 @@ impl<'a> Planner<'a> {
     }
 
     /// The transient place of a circle's first member on Hearth (R53 point
-    /// 2): in the folder `pn` there (its own, or the one it steps out to,
-    /// `plan_step_out`), `names::swap_name` with the time of
+    /// 2): in its own folder there, `names::swap_name` with the time of
     /// this pass, the first number whose name is free in that folder on
     /// Hearth, accepted by Hearth, holdable on this device, not ignored by
     /// the root's rules and not one of the engine's own (another device
     /// would take that for a removal, R21). None when no such name is
     /// found.
-    fn transient_place(&self, rec: &NodeRecord, pn: NodeId) -> StoreResult<Option<Place>> {
+    fn transient_place(&self, rec: &NodeRecord) -> StoreResult<Option<Place>> {
         let Some(r) = &rec.remote else {
+            return Ok(None);
+        };
+        let Some(rp) = &r.parent else {
+            return Ok(None);
+        };
+        let Some(pn) = self.store.node_by_remote(rp)? else {
             return Ok(None);
         };
         let Some(folder) = self.folder_remote_path(pn)? else {

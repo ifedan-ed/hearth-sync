@@ -5316,7 +5316,10 @@ impl<S: Store> Engine<S> {
                     _ => fail(Fail::replan()),
                 }
             }
-            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => self.undo_kept_move(op, &e),
+            Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => {
+                let change = self.persons_move(op, &r, &l)?;
+                self.undo_kept_move(op, change, &e)
+            }
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
                 // A refusal the rights the device holds do not explain, the first since
                 // they were confirmed, has not shown that the rights
@@ -5328,7 +5331,7 @@ impl<S: Store> Engine<S> {
                 // refuses again) the local move is undone (R18); the
                 // mounts are read for a refusal the rights held explain,
                 // as before, and not for the repeat (no further request).
-                let change = super::RefusedChange::of(op);
+                let change = self.persons_move(op, &r, &l)?;
                 if self.held_rights_allow(op)? {
                     if super::RefusedChange::note_first(&mut self.refused_against_held_rights, op) {
                         self.mounts_stale = true;
@@ -5347,12 +5350,43 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// The person's move that a refused `MoveRemote` stands for: the one
+    /// sent. Where the item was to leave a folder the person removed, it is
+    /// the one that put it where it is on the device: the move sent may have
+    /// been its step out of that folder (`Planner::plan_step_out`), to a
+    /// place the person never gave it, and noted by that place the refusal
+    /// was forgotten at once and the move sent again without end.
+    fn persons_move(
+        &self,
+        op: &OpRow,
+        r: &crate::tree::RemoteRow,
+        l: &LocalRow,
+    ) -> EngineResult<super::RefusedChange> {
+        let mut change = super::RefusedChange::of(op);
+        let from = match &r.parent {
+            Some(id) => self.store.node_by_remote(id)?,
+            None => None,
+        };
+        if let Some(from) = from
+            && self.rec(from)?.is_some_and(|f| f.local.is_none())
+            && let Some(name) = l.name.as_str()
+        {
+            change.target_parent = l.parent;
+            change.target_name = Some(to_nfc(name));
+        }
+        Ok(change)
+    }
+
     /// A move Hearth refused 403 `kept_folder` (changelog (v)): the folder
     /// is kept where it is whatever the rights, so the move is undone at
     /// once (R18's undo through `refused_moves`), with no read of the
     /// mounts and no second try.
-    fn undo_kept_move(&mut self, op: &OpRow, e: &RemoteError) -> EngineResult<Outcome> {
-        let mut change = super::RefusedChange::of(op);
+    fn undo_kept_move(
+        &mut self,
+        op: &OpRow,
+        mut change: super::RefusedChange,
+        e: &RemoteError,
+    ) -> EngineResult<Outcome> {
         change.words = super::kept_folder_words(e);
         self.refused_moves.insert(op.node, change);
         let mut f = Fail::replan();

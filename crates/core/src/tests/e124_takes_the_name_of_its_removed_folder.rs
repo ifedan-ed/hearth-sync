@@ -80,8 +80,7 @@ fn e124_a_circle_through_a_third_folder() {
 }
 
 /// Somebody else puts a file into the old folder, at every point of the
-/// way: that file stays, nothing is lost, and nothing is left under a
-/// swap's transient name.
+/// way: that file stays, and nothing is lost.
 #[test]
 fn e124_the_old_folder_is_kept_by_somebody_else() {
     for steps in 0..60 {
@@ -102,8 +101,7 @@ fn e124_the_old_folder_is_kept_by_somebody_else() {
         let all = names(&w);
         assert!(
             all.iter().any(|n| n.ends_with("in/f.txt"))
-                && all.iter().any(|n| n.ends_with("new.txt"))
-                && !all.iter().any(|n| n.contains("(swap ")),
+                && all.iter().any(|n| n.ends_with("new.txt")),
             "{steps} steps: {all:?}"
         );
     }
@@ -260,4 +258,71 @@ fn e124_then_removed_by_the_person() {
             );
         }
     }
+}
+
+/// The removed folder is locked for hours, and somebody else then puts a
+/// file at the item's old place in it: all settles, and nothing is lost.
+#[test]
+fn e124_locked_and_then_kept_by_somebody_else() {
+    let (mut w, mut e) = world(12_409);
+    w.remote.lock(&["top", "p"]);
+    takes_the_name(&mut w, &mut e);
+    for _ in 0..12 {
+        settle(&mut w, &mut e);
+        w.clock.advance(600 * SECOND);
+    }
+    w.remote.client_write(&["top", "p", "sub", "new.txt"], b"new");
+    w.remote.locked.clear();
+    e.notify(Event::RemoteHint);
+    for _ in 0..4 {
+        settle(&mut w, &mut e);
+        w.clock.advance(9 * 3_600 * SECOND);
+    }
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"f", b"new"]);
+    let all = names(&w);
+    assert!(
+        all.iter().any(|n| n.ends_with("in/f.txt")) && all.iter().any(|n| n.ends_with("new.txt")),
+        "{all:?}"
+    );
+}
+
+/// Its new folder is removed with it before Hearth has that folder.
+#[test]
+fn e124_removed_with_its_new_folder() {
+    for steps in 0..60 {
+        let (mut w, mut e) = world(12_410);
+        w.remote.client_write(&["top", "t", "g.txt"], b"g");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.fs.rename(&["top", "p", "sub"], &["top", "z"]);
+        w.fs.remove(&["top", "p"]);
+        w.fs.rename(&["top", "t"], &["top", "p"]);
+        w.fs.mkdir_all(&["top", "t"]);
+        w.fs.rename(&["top", "z"], &["top", "t", "sub"]);
+        e.notify(Event::WatcherOverflow);
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.remove(&["top", "t"]);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(names(&w), ["top/p/g.txt"], "{steps} steps");
+        let folders: Vec<String> = w.fs.user_folders().into_iter().collect();
+        assert_eq!(folders, ["top", "top/p"], "{steps} steps");
+    }
+}
+
+/// Hearth keeps the item where it is (403 `kept_folder`): the refused step
+/// out is not sent again and again, and the item is not lost.
+#[test]
+fn e124_a_folder_hearth_keeps() {
+    let (mut w, mut e) = world(12_411);
+    w.remote.keep(&["top", "p", "sub"]);
+    takes_the_name(&mut w, &mut e);
+    settle(&mut w, &mut e);
+    assert_nothing_lost(&w, &[b"f"]);
+    assert_eq!(names(&w), ["top/p/sub/in/f.txt"]);
 }
