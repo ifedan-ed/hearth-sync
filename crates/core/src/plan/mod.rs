@@ -4350,8 +4350,7 @@ impl<'a> Planner<'a> {
         if self.busy(rec.node) || listed_for_good || !self.is_swap_move(rec)? {
             return Ok(None);
         }
-        let (Some(folder), Some(mount)) =
-            (self.store.node(removed)?, self.mounts.get(&rec.mount))
+        let (Some(folder), Some(mount)) = (self.store.node(removed)?, self.mounts.get(&rec.mount))
         else {
             return Ok(None);
         };
@@ -4375,9 +4374,7 @@ impl<'a> Planner<'a> {
             Kind::Folder => Some(Condition::IfSeq(r.seq)),
             Kind::File => file_condition(r),
         };
-        Ok(condition.map(|c| {
-            Decision::Op(PlannedOp::new(OpKind::MoveRemote).cond(c).to(&place))
-        }))
+        Ok(condition.map(|c| Decision::Op(PlannedOp::new(OpKind::MoveRemote).cond(c).to(&place))))
     }
 
     /// A place for an item in the folder `pn` under a name that is free

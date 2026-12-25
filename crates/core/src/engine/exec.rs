@@ -5317,8 +5317,7 @@ impl<S: Store> Engine<S> {
                 }
             }
             Err(e) if e.code() == Some(&ErrorCode::KeptFolder) => {
-                let change = self.persons_move(op, &r, &l)?;
-                self.undo_kept_move(op, change, &e)
+                self.undo_kept_move(op, &r, &l, &e)
             }
             Err(e) if e.code() == Some(&ErrorCode::NoPermission) => {
                 // A refusal the rights the device holds do not explain, the first since
@@ -5384,9 +5383,11 @@ impl<S: Store> Engine<S> {
     fn undo_kept_move(
         &mut self,
         op: &OpRow,
-        mut change: super::RefusedChange,
+        r: &crate::tree::RemoteRow,
+        l: &LocalRow,
         e: &RemoteError,
     ) -> EngineResult<Outcome> {
+        let mut change = self.persons_move(op, r, l)?;
         change.words = super::kept_folder_words(e);
         self.refused_moves.insert(op.node, change);
         let mut f = Fail::replan();

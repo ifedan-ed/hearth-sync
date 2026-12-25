@@ -268,11 +268,15 @@ fn e124_locked_and_then_kept_by_somebody_else() {
     let (mut w, mut e) = world(12_409);
     w.remote.lock(&["top", "p"]);
     takes_the_name(&mut w, &mut e);
-    for _ in 0..12 {
-        settle(&mut w, &mut e);
-        w.clock.advance(600 * SECOND);
+    // Twelve hours, stepped in place: `settle` jumps from timer to timer,
+    // and two hourly ones out of step (the slow timer's tick, the locked
+    // folder's own) never let it rest.
+    for _ in 0..1_440 {
+        let _ = e.step(&mut w.env()).expect("no store failure");
+        w.clock.advance(30 * SECOND);
     }
-    w.remote.client_write(&["top", "p", "sub", "new.txt"], b"new");
+    w.remote
+        .client_write(&["top", "p", "sub", "new.txt"], b"new");
     w.remote.locked.clear();
     e.notify(Event::RemoteHint);
     for _ in 0..4 {
