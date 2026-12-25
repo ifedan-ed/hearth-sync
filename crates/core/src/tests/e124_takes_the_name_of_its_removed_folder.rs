@@ -224,8 +224,8 @@ fn e124_the_removed_folder_is_locked() {
     }
 }
 
-/// The person removes the folder too, at every point of the way and after
-/// it was listed under its transient name: nothing of it comes back.
+/// The person removes the folder too, at every point of the way, also while
+/// the old one is locked: nothing of it comes back.
 #[test]
 fn e124_then_removed_by_the_person() {
     for steps in 0..60 {
@@ -322,7 +322,84 @@ fn e124_a_folder_hearth_keeps() {
     let (mut w, mut e) = world(12_411);
     w.remote.keep(&["top", "p", "sub"]);
     takes_the_name(&mut w, &mut e);
+    let from = w.remote.log.len();
     settle(&mut w, &mut e);
     assert_nothing_lost(&w, &[b"f"]);
     assert_eq!(names(&w), ["top/p/sub/in/f.txt"]);
+    assert!(w.fs.exists(&["top", "p", "sub", "in", "f.txt"]));
+    let moves = w.remote.log[from..].iter().filter(|r| *r == "move").count();
+    assert!(moves <= 2, "{moves} moves sent");
+}
+
+/// The item's own name is taken beside the removed folder, by the folder
+/// itself: `p/p` becomes `p`.
+#[test]
+fn e124_of_the_same_name_as_its_folder() {
+    let (mut w, mut e) = setup(12_412, VolumeRules::LINUX);
+    w.remote.client_write(&["top", "p", "p", "f.txt"], b"f");
+    settle(&mut w, &mut e);
+    w.fs.rename(&["top", "p", "p"], &["top", "x"]);
+    w.fs.remove(&["top", "p"]);
+    w.fs.rename(&["top", "x"], &["top", "p"]);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    assert_eq!(names(&w), ["top/p/f.txt"]);
+    let folders: Vec<String> = w.remote.folders().into_iter().collect();
+    assert_eq!(folders, ["top", "top/p"]);
+}
+
+/// The item's own name beside the removed folder is the place of a mount
+/// this device does not sync: the step out goes to another name.
+#[test]
+fn e124_beside_a_mount_not_synced() {
+    let (mut w, mut e) = setup(12_413, VolumeRules::LINUX);
+    let i = w
+        .remote
+        .add_mount("team:1", "share", "team:1", "sub", "ada");
+    w.remote.mounts[i].prompt = "ask".into();
+    w.remote.client_write(&["p", "sub", "f.txt"], b"f");
+    settle(&mut w, &mut e);
+    let sub = w.remote.id_at(&["p", "sub"]);
+    w.fs.rename(&["p", "sub"], &["x"]);
+    w.fs.remove(&["p"]);
+    w.fs.rename(&["x"], &["p"]);
+    e.notify(Event::WatcherOverflow);
+    let from = w.remote.log.len();
+    settle(&mut w, &mut e);
+    assert_eq!(
+        w.fs.user_files().into_keys().collect::<Vec<_>>(),
+        ["p/f.txt"]
+    );
+    assert_eq!(w.remote.id_at(&["p"]), sub);
+    let moves = w.remote.log[from..].iter().filter(|r| *r == "move").count();
+    assert_eq!(moves, 2, "out, and to its place");
+}
+
+/// The answer to the step out is lost, and the person then moves the item
+/// on, or removes it.
+#[test]
+fn e124_the_answer_to_the_step_out_is_lost() {
+    for removed in [false, true] {
+        for steps in 0..40 {
+            let (mut w, mut e) = world(12_414);
+            w.remote
+                .faults
+                .push_back(Fault::LoseAnswerTo("move".into()));
+            takes_the_name(&mut w, &mut e);
+            for _ in 0..steps {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+            }
+            if removed {
+                w.fs.remove(&["top", "p"]);
+            } else {
+                w.fs.rename(&["top", "p"], &["top", "z"]);
+            }
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            assert_converged(&w, &e);
+            let wanted: &[&str] = if removed { &[] } else { &["top/z/in/f.txt"] };
+            assert_eq!(names(&w), wanted, "{steps} steps, removed {removed}");
+        }
+    }
 }

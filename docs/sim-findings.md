@@ -121,6 +121,10 @@ trace of one or two seeds):
   used a swap's transient name; the review found loops and items left under
   that name in both.) The scenes are
   `e124_*` and three in `the_faults_found_stay_fixed`.
+- E129, open, found by the review of E124's fix, by reading (no loss): the
+  same acts while something inside the moved folder is locked on Hearth, an
+  open document say. The step out is refused, the folder is listed, and it
+  still ends under a conflict copy's name, as before the fix.
 - E126 (an engine fault; no loss), open since the day before (seed 38813).
   A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was
   then moved into `r`. While the swap was under way on Hearth, `r` stood

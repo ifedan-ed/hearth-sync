@@ -4242,6 +4242,7 @@ impl<'a> Planner<'a> {
             holds_a_name.insert(o);
         }
         let mut cur = o;
+        let mut through_removed = false;
         for _ in 0..64 {
             let blocker = match self.remote_blocker(cur)? {
                 Some(b) => Some(b),
@@ -4256,6 +4257,8 @@ impl<'a> Planner<'a> {
                         None => Target::Wait(Some(o)),
                     });
                 }
+                // The step out is another's (`Blocked::Holds`).
+                Some((next, _)) if next == me && through_removed => break,
                 Some((next, kind)) if next == me => {
                     if kind == Blocked::Name {
                         holds_a_name.insert(me);
@@ -4270,6 +4273,7 @@ impl<'a> Planner<'a> {
                     if kind == Blocked::Name {
                         holds_a_name.insert(next);
                     }
+                    through_removed |= kind == Blocked::Holds;
                     cycle.push(next);
                     cur = next;
                 }
@@ -4378,10 +4382,11 @@ impl<'a> Planner<'a> {
 
     /// A place for an item in the folder `pn` under a name that is free
     /// both on Hearth and on the device, that Hearth accepts and this device
-    /// can hold and does not ignore: the name the item has on Hearth, or
-    /// else a conflict copy's of it.
+    /// can hold and does not ignore, and that no mount waits for: the name
+    /// the item has on Hearth, or else a conflict copy's of it, with the
+    /// item's own time, so that every pass finds the same one.
     fn free_place_in(&self, rec: &NodeRecord, pn: NodeId) -> StoreResult<Option<Place>> {
-        let Some(r) = &rec.remote else {
+        let (Some(r), Some(l)) = (&rec.remote, &rec.local) else {
             return Ok(None);
         };
         let Some(folder) = self.folder_remote_path(pn)? else {
@@ -4405,7 +4410,7 @@ impl<'a> Planner<'a> {
                 crate::names::conflict_name(
                     &r.name,
                     &device,
-                    self.planned_local_s,
+                    l.mtime_ns.div_euclid(1_000_000_000),
                     k,
                     self.name_bytes_max,
                 )
@@ -4426,11 +4431,13 @@ impl<'a> Planner<'a> {
                 && hold_refusal(&name, &self.cfg.volume, at_root).is_none()
                 && !self.engine_names.matches(&name, at_root)
                 && !self.ignore.is_ignored(&path, r.kind == Kind::Folder);
-            if usable {
-                return Ok(Some(Place {
-                    parent: Some(pn),
-                    name,
-                }));
+            let place = Place {
+                parent: Some(pn),
+                name,
+            };
+            // A mount's root is no child of the folder it is placed in.
+            if usable && !self.at_a_pending_mount_place(&place)? {
+                return Ok(Some(place));
             }
         }
         Ok(None)
