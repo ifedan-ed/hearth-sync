@@ -31,8 +31,8 @@ of 40,000 seeds on that code. The causes are in docs/sim-findings.md.
 - The simulator then found E128 in this code, before the merge: folders in
   a folder moved elsewhere on Hearth were removed with its old parent. Fixed
   in `Planner::drop_node`.
-- Left, found by the same test and older: E125, E126 (E124 is fixed since:
-  the soak met it on 2026-12-25).
+- Left, found by the same test and older: E125 (E124 and E126 are
+  fixed since: the soak met E124 on 2026-12-25).
 
 Next: review, the full check, then the soak again from its first round.
 

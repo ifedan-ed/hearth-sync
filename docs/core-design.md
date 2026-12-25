@@ -919,8 +919,12 @@ has no step of its own in the circle, so the item steps out alone
 (`Planner::plan_step_out`): a `SwapRemote` of one member, to the transient
 name beside the removed folder. The folder's removal is then planned as any
 other, and the item, which holds the operation, moves to its place when the
-name is free. If the folder stays after all (something new in it), the item
-goes back and is planned again.
+name is free and the folder it goes into is on Hearth and no longer inside
+the item (`step_out_next`). If the removed folder stays after all (something
+new in it), the item goes back and is planned again. After twelve looks it
+is listed `swap_interrupted` and waits on. Known limit: while the engine is
+paused by a question in between, the item stands under the transient name
+on Hearth, unlisted.
 
 The operation and every member (`SwapMemberRow`, schema 7) are written in
 the batch that journals it, before the first request; no member is

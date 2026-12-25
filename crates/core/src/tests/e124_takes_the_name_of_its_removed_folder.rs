@@ -6,8 +6,11 @@
 
 use super::delta_review::restart;
 use super::*;
-use crate::engine::Event;
+use crate::engine::{Event, StepOutcome};
+use crate::env::{Clock as _, FirstReady};
 use crate::names::LocalPath;
+
+const SECOND: i64 = 1_000_000_000;
 
 /// `top/p/sub/in/f.txt` and `top/p/old.txt`, synced.
 fn world(seed: u64) -> (World, Engine<MemStore>) {
@@ -120,5 +123,141 @@ fn e124_over_a_restart() {
         settle(&mut w, &mut e);
         assert_converged(&w, &e);
         assert_eq!(names(&w), ["top/p/in/f.txt"], "{steps} steps");
+    }
+}
+
+/// Steps with the program's own choice of what runs next (the lowest
+/// operation first), waiting for timers as it does.
+fn run_as_the_program(w: &mut World, e: &mut Engine<MemStore>, steps: usize) {
+    for _ in 0..steps {
+        let out = {
+            let mut first = FirstReady;
+            let mut env = w.env();
+            env.scheduler = &mut first;
+            e.step(&mut env).expect("no store failure")
+        };
+        if let StepOutcome::Idle { wake_at } = out {
+            e.wait_remote(&mut w.env(), 0).expect("no store failure");
+            match wake_at {
+                Some(t) if t - w.clock.now_ns() < 600 * SECOND => {
+                    if t > w.clock.now_ns() {
+                        w.clock.set(t);
+                    }
+                }
+                _ => return,
+            }
+        }
+    }
+    panic!("still at work after {steps} steps: {:?}", w.remote.files());
+}
+
+/// The folder that was between the two goes into the one that takes the
+/// name: on Hearth its new folder is still inside it when it steps out.
+#[test]
+fn e124_into_the_folder_that_was_inside_it() {
+    for as_the_program in [true, false] {
+        let (mut w, mut e) = setup(12_405, VolumeRules::LINUX);
+        w.remote
+            .client_write(&["top", "x", "a", "q", "f.txt"], b"f");
+        settle(&mut w, &mut e);
+        w.fs.rename(&["top", "x", "a", "q"], &["top", "q"]);
+        w.fs.rename(&["top", "x", "a"], &["top", "q", "a"]);
+        w.fs.remove(&["top", "x"]);
+        w.fs.rename(&["top", "q"], &["top", "x"]);
+        e.notify(Event::WatcherOverflow);
+        if as_the_program {
+            run_as_the_program(&mut w, &mut e, 2_000);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(names(&w), ["top/x/f.txt"]);
+        let folders = w.fs.user_folders();
+        assert!(folders.contains("top/x/a"), "{folders:?}");
+        assert!(!folders.iter().any(|f| f.contains('(')), "{folders:?}");
+        assert_eq!(w.remote.folders(), folders);
+    }
+}
+
+/// It goes into a folder that is new too, where another took the removed
+/// one's name.
+#[test]
+fn e124_into_a_new_folder_of_a_freed_name() {
+    for as_the_program in [true, false] {
+        let (mut w, mut e) = world(12_406);
+        w.remote.client_write(&["top", "t", "g.txt"], b"g");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.fs.rename(&["top", "p", "sub"], &["top", "z"]);
+        w.fs.remove(&["top", "p"]);
+        w.fs.rename(&["top", "t"], &["top", "p"]);
+        w.fs.mkdir_all(&["top", "t"]);
+        w.fs.rename(&["top", "z"], &["top", "t", "sub"]);
+        e.notify(Event::WatcherOverflow);
+        if as_the_program {
+            run_as_the_program(&mut w, &mut e, 2_000);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(names(&w), ["top/p/g.txt", "top/t/sub/in/f.txt"]);
+    }
+}
+
+/// The removed folder is locked on Hearth for a while: once the lock is
+/// over, all ends as the person left it.
+#[test]
+fn e124_the_removed_folder_is_locked() {
+    for hours in [0, 9] {
+        let (mut w, mut e) = world(12_407);
+        w.remote.lock(&["top", "p"]);
+        takes_the_name(&mut w, &mut e);
+        for _ in 0..400 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+            w.clock.advance(SECOND);
+        }
+        w.clock.advance(hours * 3_600 * SECOND);
+        w.remote.locked.clear();
+        for _ in 0..4 {
+            settle(&mut w, &mut e);
+            w.clock.advance(9 * 3_600 * SECOND);
+        }
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        assert_eq!(names(&w), ["top/p/in/f.txt"], "{hours} hours");
+    }
+}
+
+/// The person removes the folder too, at every point of the way and after
+/// it was listed under its transient name: nothing of it comes back.
+#[test]
+fn e124_then_removed_by_the_person() {
+    for steps in 0..60 {
+        for locked in [false, true] {
+            let (mut w, mut e) = world(12_408);
+            if locked {
+                w.remote.lock(&["top", "p"]);
+            }
+            takes_the_name(&mut w, &mut e);
+            for _ in 0..steps * if locked { 20 } else { 1 } {
+                let _ = e.step(&mut w.env()).expect("no store failure");
+                if locked {
+                    w.clock.advance(5 * SECOND);
+                }
+            }
+            w.fs.remove(&["top", "p"]);
+            e.notify(Event::WatcherOverflow);
+            w.remote.locked.clear();
+            for _ in 0..4 {
+                settle(&mut w, &mut e);
+                w.clock.advance(9 * 3_600 * SECOND);
+            }
+            settle(&mut w, &mut e);
+            assert_converged(&w, &e);
+            let folders = w.fs.user_folders();
+            assert!(
+                names(&w).is_empty() && folders.iter().all(|f| f == "top"),
+                "{steps} steps, locked {locked}: {:?} {folders:?}",
+                names(&w)
+            );
+        }
     }
 }

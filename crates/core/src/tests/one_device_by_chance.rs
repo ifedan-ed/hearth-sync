@@ -831,6 +831,25 @@ fn scenes() -> Vec<(&'static str, u64, Case)> {
                 ],
             ),
         ),
+        (
+            "E126: a folder moved into one that a swap has under way",
+            38813,
+            c(
+                true,
+                false,
+                vec![
+                    mkdir("top/q/q"),
+                    mkdir("top/p/sub/sub"),
+                    Tell,
+                    Steps(1),
+                    mkdir("top/r"),
+                    remove("top/q"),
+                    Steps(10),
+                    swap("top/r", "top/p/sub/sub"),
+                    rename("top/p/sub", "top/r/p"),
+                ],
+            ),
+        ),
     ]
 }
 

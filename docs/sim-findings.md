@@ -95,9 +95,7 @@ trace of one or two seeds):
 - E125. The disk is read at a path before a batch that may concern it is
   durable; the test's own check stops there (seeds 1785, 5067, 7185, 9997,
   24648). Matters only for a power cut at that moment.
-- E126. A folder moved into one just made, which was itself swapped with a
-  folder inside the first: it ends at its old place, on the disk too, with
-  its content (seed 38813).
+- E126: fixed on 2026-12-25, see below.
 - Found by the review of E128's fix, by reading, not tried: somebody moves
   `a/p` out on Hearth, and before the device has followed, its person
   removes `a` and makes `a` again on the same record. R8 finds the folder
@@ -121,6 +119,13 @@ trace of one or two seeds):
   transient name (`Planner::plan_step_out`, a circle of one member), the old
   folder is removed, and the first takes the name. The scenes are
   `e124_*` and three in `the_faults_found_stay_fixed`.
+- E126 (an engine fault; no loss), open since the day before (seed 38813).
+  A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was
+  then moved into `r`. While the swap was under way on Hearth, `r` stood
+  there under its transient name, still in `p/sub`. The planner took that
+  for a move made on Hearth, and so the person's move of `p/sub` into `r`
+  was undone on the device. A folder that an operation of this device is
+  moving is now waited for (`Planner::remote_cycle`).
 
 ## The range 223000 to 223399, first run on 2026-12-23
 

@@ -4294,7 +4294,10 @@ impl<'a> Planner<'a> {
         };
         if r.kind != Kind::Folder
             || self.busy(n)
-            || self.problems.contains_key(&n)
+            || self
+                .problems
+                .get(&n)
+                .is_some_and(|k| !k.retried_by_slow_timer())
             || self.remote_place(&rec)? != view::base_place(&rec)
             || self.remote_children_stay(&r.id)? != Stays::No
         {
@@ -6049,6 +6052,21 @@ impl<'a> Planner<'a> {
         }
         if !found {
             return Ok(RemoteCycle::None);
+        }
+        // A folder on the way that an operation of this device has moved on
+        // Hearth and not recorded yet (a circle's member, under its
+        // transient name or already at its place): that move is nobody
+        // else's, and where the folder ends is known when the operation
+        // does. Taken for a move made on Hearth, it undid the person's own
+        // move of `node` (E126).
+        for (p, rec, _) in &chain {
+            if self.busy(*p)
+                && let Some(rec) = rec
+                && rec.synced.is_some()
+                && self.remote_place(rec)? != view::base_place(rec)
+            {
+                return Ok(RemoteCycle::WaitsFor(*p));
+            }
         }
         if chain.iter().any(|(_, rec, rp)| {
             rec.as_ref()
