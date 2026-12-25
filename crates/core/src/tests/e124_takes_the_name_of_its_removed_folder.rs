@@ -4,6 +4,7 @@
 //! the old folder goes only when the first has left it: each waited for the
 //! other, both were listed, and the first then got a conflict copy's name.
 
+use super::delta_review::restart;
 use super::*;
 use crate::engine::Event;
 use crate::names::LocalPath;
