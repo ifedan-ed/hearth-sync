@@ -9,6 +9,7 @@ use super::*;
 use crate::engine::{Event, StepOutcome};
 use crate::env::{Clock as _, FirstReady};
 use crate::names::LocalPath;
+use crate::testkit::Fault;
 
 const SECOND: i64 = 1_000_000_000;
 
