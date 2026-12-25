@@ -2380,11 +2380,7 @@ impl<'a> Planner<'a> {
 
     /// The writes of `forget_bases_below`, or the node whose operation has
     /// to end first.
-    fn bases_below(
-        &self,
-        rec: &NodeRecord,
-        gone: Side,
-    ) -> StoreResult<Result<Vec<Write>, NodeId>> {
+    fn bases_below(&self, rec: &NodeRecord, gone: Side) -> StoreResult<Result<Vec<Write>, NodeId>> {
         let mut w = Vec::new();
         let mut stack = vec![rec.node];
         let mut seen = BTreeSet::new();

@@ -68,8 +68,7 @@ fn none_wrong(run: impl Fn(usize, bool) -> Option<String>) {
 fn e128_moved_on_hearth_out_of_a_folder_the_person_removes() {
     none_wrong(|steps, with_a_file| {
         let (mut w, mut e) = world(12_800, with_a_file);
-        w.remote
-            .client_move(&["top", "a", "m", "p"], &["top", "n"]);
+        w.remote.client_move(&["top", "a", "m", "p"], &["top", "n"]);
         e.notify(Event::RemoteHint);
         for _ in 0..steps {
             // Once the device has followed the move, there is nothing left
@@ -82,6 +81,33 @@ fn e128_moved_on_hearth_out_of_a_folder_the_person_removes() {
         w.fs.remove(&["top", "a"]);
         wrong(&mut w, &mut e, with_a_file)
     });
+}
+
+/// The same while the device has files to fetch: its own move of the folder
+/// stands in the journal behind them when the person removes the old one.
+#[test]
+fn e128_moved_on_hearth_while_files_come_down() {
+    let mut failed = Vec::new();
+    for steps in 0..140 {
+        let (mut w, mut e) = world(12_802, false);
+        for n in 0..60 {
+            let name = format!("m{n}.txt");
+            w.remote.client_write(&["many", &name], name.as_bytes());
+        }
+        w.remote.client_move(&["top", "a", "m", "p"], &["top", "n"]);
+        e.notify(Event::RemoteHint);
+        for _ in 0..steps {
+            if w.fs.exists(&["top", "n"]) {
+                break;
+            }
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        w.fs.remove(&["top", "a"]);
+        if let Some(why) = wrong(&mut w, &mut e, false) {
+            failed.push(format!("{steps} steps: {why}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]
