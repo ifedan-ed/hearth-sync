@@ -29,6 +29,11 @@
 //!   that member alone (`OpState::Interrupted`), lists it
 //!   `swap_interrupted`, and moves it to its place on the device as soon
 //!   as that place is free on Hearth (point 6).
+//! - A circle of one member is an item that steps out of a folder the
+//!   person removed, whose name it is to take (E124,
+//!   `Planner::plan_step_out`). Under the transient name it waits for that
+//!   folder's removal, which is planned by itself; if the folder stays
+//!   after all, the item goes back and is planned again.
 
 use super::{Fail, Outcome, fail};
 use crate::engine::{Engine, EngineResult};
@@ -59,6 +64,11 @@ pub(in crate::engine) struct SwapRefusal {
     /// no second try.
     kept_folder: Option<String>,
 }
+
+/// How often an item that stepped out of a removed folder looks whether
+/// that folder has left its name before it is listed (`swap_interrupted`)
+/// and waits on as any interrupted circle's first member.
+const STEP_OUT_WAITS: u32 = 12;
 
 /// Where one step takes a member.
 #[derive(Clone, Debug)]
@@ -169,10 +179,29 @@ impl<S: Store> Engine<S> {
         if m.verify {
             return self.swap_verify(env, &op, m);
         }
+        let steps_out = members.len() == 1;
+        if steps_out
+            && dest.at == SwapAt::To
+            && let Some(parent) = self.remote_id(dest.parent)?
+            && let Some(holder) = self.remote_name_holder(&parent, &dest.name, op.node)?
+        {
+            if !self.leaves_its_name(holder)? {
+                return self.swap_turn_back(op, None);
+            }
+            if op.attempt >= STEP_OUT_WAITS {
+                return self.swap_drop(env, &op, &members);
+            }
+            return fail(Fail::new(Failure::Retry { after_s: None }));
+        }
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
         match self.swap_send(env, &m, &dest, &epochs)? {
+            Ok(updated) if steps_out && updated.at == SwapAt::Aside => {
+                let mut b = vec![Write::PutSwapMember(updated)];
+                self.wake_removed_above(m.from_parent, &mut b)?;
+                Ok(Outcome::Continue(b))
+            }
             Ok(updated) => {
                 if updated.ord == 0 && updated.at == SwapAt::To {
                     let mut all = members;
@@ -205,6 +234,80 @@ impl<S: Store> Engine<S> {
                 self.swap_turn_back(op, Some(refusal))
             }
         }
+    }
+
+    /// The removed folders an item has stepped out of are planned again:
+    /// it was what they waited for.
+    fn wake_removed_above(&self, from: Option<NodeId>, b: &mut Batch) -> EngineResult<()> {
+        let mut cur = from;
+        for _ in 0..10_000 {
+            let Some(n) = cur else {
+                break;
+            };
+            let Some(rec) = self.rec(n)? else {
+                break;
+            };
+            if rec.local.is_some() {
+                break;
+            }
+            b.push(Write::MarkDirty(n));
+            cur = match rec.remote.and_then(|r| r.parent) {
+                Some(id) => self.store.node_by_remote(&id)?,
+                None => None,
+            };
+        }
+        Ok(())
+    }
+
+    /// Whether the item that holds a name on Hearth is still to leave it:
+    /// moved away on the device and not on Hearth, or removed on the device
+    /// with nothing in it on Hearth that the device has not seen. Not one
+    /// that is listed: it stays while it is.
+    fn leaves_its_name(&self, holder: NodeId) -> EngineResult<bool> {
+        let Some(rec) = self.rec(holder)? else {
+            return Ok(false);
+        };
+        let (Some(r), Some(base)) = (&rec.remote, crate::view::base_place(&rec)) else {
+            return Ok(false);
+        };
+        if self.store.problem(&Subject::Node(holder))?.is_some()
+            || self.remote_id(base.parent)?.as_ref() != r.parent.as_ref()
+            || to_nfc(&base.name) != r.name
+        {
+            return Ok(false);
+        }
+        if rec.local.is_some() {
+            return Ok(crate::view::local_place(&rec).as_ref() != Some(&base));
+        }
+        let mut left = vec![holder];
+        while let Some(n) = left.pop() {
+            let Some(rec) = self.rec(n)? else {
+                return Ok(false);
+            };
+            let (Some(r), Some(s)) = (&rec.remote, &rec.synced) else {
+                return Ok(false);
+            };
+            if n != holder && self.store.problem(&Subject::Node(n))?.is_some() {
+                return Ok(false);
+            }
+            // Moved out by the person: it leaves by its own move.
+            if rec.local.is_some() {
+                continue;
+            }
+            match r.kind {
+                Kind::Folder => left.extend(self.store.remote_children(&r.id)?),
+                Kind::File => {
+                    let as_synced = match r.hash {
+                        Some(h) => Some(h) == s.hash,
+                        None => r.etag == s.remote_etag,
+                    };
+                    if !as_synced {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Turns the operation back (R53 point 4), keeping its first refusal
@@ -874,6 +977,16 @@ impl<S: Store> Engine<S> {
     /// Whether another node's picture of Hearth holds this name in this
     /// folder there (as Hearth compares names: NFC, exact case).
     fn remote_name_taken(&self, parent: &RemoteId, name: &str, me: NodeId) -> EngineResult<bool> {
+        Ok(self.remote_name_holder(parent, name, me)?.is_some())
+    }
+
+    /// The node that does, if one does.
+    fn remote_name_holder(
+        &self,
+        parent: &RemoteId,
+        name: &str,
+        me: NodeId,
+    ) -> EngineResult<Option<NodeId>> {
         let name = to_nfc(name);
         for c in self.store.remote_children(parent)? {
             if c != me
@@ -883,10 +996,10 @@ impl<S: Store> Engine<S> {
                     .and_then(|x| x.remote)
                     .is_some_and(|x| x.name == name)
             {
-                return Ok(true);
+                return Ok(Some(c));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 }
 

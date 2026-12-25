@@ -788,6 +788,49 @@ fn scenes() -> Vec<(&'static str, u64, Case)> {
                 ],
             ),
         ),
+        (
+            "E124: a folder takes the name of the one it was in",
+            1075,
+            c(
+                true,
+                false,
+                vec![
+                    swap("top/q", "top/p/sub"),
+                    swap("top/p", "top/q"),
+                    remove("top/q"),
+                ],
+            ),
+        ),
+        (
+            "E124: the same, the folders swapped in another order",
+            3261,
+            c(
+                false,
+                false,
+                vec![
+                    swap("top/q", "top/p/sub"),
+                    swap("top/q", "top/p"),
+                    remove("top/q"),
+                ],
+            ),
+        ),
+        (
+            "E124: a new folder goes up two and takes the name",
+            7000,
+            c(
+                false,
+                true,
+                vec![
+                    mkdir("top/r"),
+                    Tell,
+                    mkdir("top/q/sub"),
+                    rename("top/q", "top/r/sub"),
+                    Steps(6),
+                    rename("top/r/sub/sub", "top/q"),
+                    remove("top/r"),
+                ],
+            ),
+        ),
     ]
 }
 

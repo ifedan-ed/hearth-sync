@@ -20,6 +20,7 @@ mod e109_stopped_before_the_record;
 mod e112_deleted_in_a_folder_moved_to_a_taken_place;
 mod e116_folder_removed_while_an_answer_is_out;
 mod e127_wait_for_the_feed_ends;
+mod e124_takes_the_name_of_its_removed_folder;
 mod e128_moved_out_of_a_removed_folder;
 mod e30;
 mod e36;

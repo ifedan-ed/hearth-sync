@@ -912,6 +912,16 @@ the place the one before freed or into the folder the one before made;
 last the first goes to its place. The whole order is checked against
 Hearth's picture before it is planned (`swap_order_fits`).
 
+A circle can also run through a folder the person removed: an item moved
+out of it takes its name (or the name of one that takes it), and Hearth can
+remove the folder only when the item has left it (E124). The removed folder
+has no step of its own in the circle, so the item steps out alone
+(`Planner::plan_step_out`): a `SwapRemote` of one member, to the transient
+name beside the removed folder. The folder's removal is then planned as any
+other, and the item, which holds the operation, moves to its place when the
+name is free. If the folder stays after all (something new in it), the item
+goes back and is planned again.
+
 The operation and every member (`SwapMemberRow`, schema 7) are written in
 the batch that journals it, before the first request; no member is
 planned on its own meanwhile (`Engine::nodes_in_flight`). Each answer is

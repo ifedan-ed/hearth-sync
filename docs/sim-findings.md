@@ -91,9 +91,7 @@ each with its shortest scene in `the_faults_found_stay_fixed`:
 Still open, found by the same test (no content seen lost, each read from the
 trace of one or two seeds):
 
-- E124. With no cut at all: a folder is moved to the name of the folder it
-  was in, which was removed, and gets a conflict copy's name (seeds 1075,
-  3261, 4142, 7000).
+- E124: fixed on 2026-12-25, see below.
 - E125. The disk is read at a path before a batch that may concern it is
   durable; the test's own check stops there (seeds 1785, 5067, 7185, 9997,
   24648). Matters only for a power cut at that moment.
@@ -108,6 +106,21 @@ trace of one or two seeds):
 - Known limit, older, reached by one more way with E128's fix: the person
   removes an item in the moved folder and then the old parent, before the
   first removal was planned. The item comes back; nothing is lost.
+
+## Found by the soak on 2026-12-25
+
+- E124 (an engine fault; no loss). Round 2 of the soak of 46e50a75 (seed
+  1798183383) failed on it; it had been recorded as open the day before
+  (seeds 1075, 3261, 4142, 7000 of `one_device_by_chance`). The person moves
+  a folder out of another, removes that other one, and gives the first its
+  name. On Hearth the first waited for the name, and the old folder for the
+  first to leave it. The planner did not see that circle, because a removed
+  folder has no place on the device to follow. Both were listed `stuck`, and
+  a listed item counts as one that stays, so the first stepped aside as a
+  conflict copy. Now the first leaves the old folder under a swap's
+  transient name (`Planner::plan_step_out`, a circle of one member), the old
+  folder is removed, and the first takes the name. The scenes are
+  `e124_*` and three in `the_faults_found_stay_fixed`.
 
 ## The range 223000 to 223399, first run on 2026-12-23
 
