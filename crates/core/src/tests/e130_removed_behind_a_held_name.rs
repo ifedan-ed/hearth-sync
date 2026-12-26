@@ -1,0 +1,122 @@
+//! E130, the soak of 2026-12-26 (round 12 of 12): the person moved a folder
+//! `sub` out of `p` to the name of an item `o` that was gone from there, and
+//! removed `p`. Another folder could not be read meanwhile, so that nothing
+//! missing was confirmed deleted, and `sub` was listed: it waits for its
+//! name. Once all could be read again, `p` was decided by that listing, which
+//! was over: "a listed item stays on Hearth". `p` was made again, empty, on
+//! every device.
+
+use super::*;
+use crate::engine::Event;
+use crate::names::{LocalName, LocalPath};
+use crate::tree::ProblemKind;
+
+fn look(w: &mut World, e: &mut Engine<MemStore>) {
+    e.notify(Event::OnlyAFullScanConfirms);
+    e.notify(Event::WatcherOverflow);
+    settle(w, e);
+}
+
+fn waits_for_its_name(e: &Engine<MemStore>) -> bool {
+    let problems = e.observe().expect("observable").problems;
+    problems
+        .iter()
+        .any(|p| p.path == "top/o" && p.kind == ProblemKind::NameClash)
+}
+
+fn restarted(e: Engine<MemStore>) -> Engine<MemStore> {
+    let cfg = e.config().clone();
+    Engine::new(e.into_store(), cfg).expect("valid settings")
+}
+
+fn as_the_person_left_it(w: &World, e: &Engine<MemStore>, files: &[&str], what: &str) {
+    assert_converged(w, e);
+    let there: Vec<String> = w.remote.files().into_keys().collect();
+    assert_eq!(there, files, "{what}");
+    assert!(w.remote.id_at(&["top", "p"]).is_none(), "{what}: on Hearth");
+    assert!(!w.fs.exists(&["top", "p"]), "{what}: on the device");
+    let problems = e.observe().expect("observable").problems;
+    assert!(problems.is_empty(), "{what}: {problems:?}");
+}
+
+/// `o` is removed, or moved to where the device cannot look; `sub` is a
+/// folder or a file; with and without a stop before all can be read again.
+#[test]
+fn e130_removed_while_another_folder_could_not_be_read() {
+    for case in 0..8_u64 {
+        let (moved, file, stop) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
+        let what = format!("o moved {moved}, a file {file}, stopped {stop}");
+        let sub: &[&str] = if file {
+            &["top", "p", "sub"]
+        } else {
+            &["top", "p", "sub", "f.txt"]
+        };
+        let (mut w, mut e) = synced(
+            13_000 + case,
+            VolumeRules::LINUX,
+            &[
+                (sub, b"f"),
+                (&["top", "o", "g.txt"], b"g"),
+                (&["closed", "k.txt"], b"k"),
+            ],
+        );
+        w.fs.denied.push(LocalPath::from_strs(&["closed"]));
+        if moved {
+            w.fs.rename(&["top", "o"], &["closed", "o"]);
+        } else {
+            w.fs.remove(&["top", "o"]);
+        }
+        w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
+        look(&mut w, &mut e);
+        assert!(waits_for_its_name(&e), "{what}: listed meanwhile");
+        w.fs.remove(&["top", "p"]);
+        look(&mut w, &mut e);
+        if stop {
+            e = restarted(e);
+            look(&mut w, &mut e);
+        }
+        w.fs.denied.clear();
+        look(&mut w, &mut e);
+        let mut files = vec!["closed/k.txt"];
+        if moved {
+            files.push("closed/o/g.txt");
+        }
+        files.push(if file { "top/o" } else { "top/o/f.txt" });
+        files.sort_unstable();
+        as_the_person_left_it(&w, &e, &files, &what);
+    }
+}
+
+/// `o` stands under a name that does not sync, for as long as the person
+/// leaves it so, and `p` is confirmed removed meanwhile: it is not made again
+/// for `sub`, which leaves it once `o` can be placed.
+#[test]
+fn e130_removed_while_the_names_holder_is_held() {
+    for stop in [false, true] {
+        let (mut w, mut e) = synced(
+            13_010,
+            VolumeRules::LINUX,
+            &[
+                (&["top", "p", "sub", "f.txt"], b"f"),
+                (&["top", "o", "g.txt"], b"g"),
+            ],
+        );
+        let odd = LocalPath::from_strs(&["top"]).join(&LocalName(b"o\xff".to_vec()));
+        w.fs.rename_path(&LocalPath::from_strs(&["top", "o"]), &odd);
+        w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
+        look(&mut w, &mut e);
+        assert!(waits_for_its_name(&e), "listed meanwhile");
+        w.fs.remove(&["top", "p"]);
+        look(&mut w, &mut e);
+        assert!(!w.fs.exists(&["top", "p"]), "not made again");
+        if stop {
+            e = restarted(e);
+            look(&mut w, &mut e);
+            assert!(!w.fs.exists(&["top", "p"]), "nor after a stop");
+        }
+        w.fs.rename_path(&odd, &LocalPath::from_strs(&["top", "fine"]));
+        look(&mut w, &mut e);
+        let files = ["top/fine/g.txt", "top/o/f.txt"];
+        as_the_person_left_it(&w, &e, &files, "placed again");
+    }
+}
