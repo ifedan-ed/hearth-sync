@@ -2736,7 +2736,11 @@ impl<'a> Planner<'a> {
             && rec.remote.is_some()
             && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
         {
-            return Ok(if kind.waits_for_the_slow_retry() && self.busy(n) {
+            let in_doubt = match kind {
+                ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
+                _ => kind.waits_for_the_slow_retry() && self.busy(n),
+            };
+            return Ok(if in_doubt {
                 Stays::InDoubt(n)
             } else {
                 Stays::Yes
@@ -2786,6 +2790,42 @@ impl<'a> Planner<'a> {
             })),
             Kind::Folder => self.remote_children_stay(&r.id),
         }
+    }
+
+    /// Whether an item listed `name_clash` waits for a name whose holder
+    /// has left it on the device, or is missing there and not confirmed
+    /// gone: the listing ends when the holder's leaving is sent, and says
+    /// nothing about where the item stays. Read as "it stays", the folder it
+    /// was moved out of, which the person had removed, was made again, empty,
+    /// on every device (E130, the soak of 2026-12-26). The holders are
+    /// followed as in `cannot_sync`; after a start, a listing not decided
+    /// again yet may be either.
+    fn waits_for_a_name_that_goes(&self, n: NodeId) -> StoreResult<bool> {
+        let mut cur = n;
+        for _ in 0..=self.listed_against.len() {
+            if self.clash_not_decided.contains(&cur) {
+                return Ok(true);
+            }
+            let Some(holder) = self.listed_against.get(&cur) else {
+                return Ok(false);
+            };
+            if self.unconfirmed.contains(holder) {
+                return Ok(true);
+            }
+            match self.problems.get(holder) {
+                Some(ProblemKind::NameClash) => cur = *holder,
+                Some(_) => return Ok(false),
+                None => {
+                    let Some(h) = self.store.node(*holder)? else {
+                        return Ok(true);
+                    };
+                    return Ok(h.local.is_none()
+                        || (self.local_place(&h) != self.remote_place(&h)?
+                            && self.local_move_is_sent(&h)?));
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a folder deleted locally can go from Hearth in one request:

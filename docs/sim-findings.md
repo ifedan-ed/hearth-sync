@@ -125,6 +125,14 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E130 (an engine fault; no loss), found by the soak on 2026-12-26 (round 12
+  of 12; the core's `e130_*`). A folder `sub` was moved out of `p` to the name
+  of an item gone from there, and `p` was removed, while another folder could
+  not be read: nothing missing is confirmed deleted then, and `sub` was listed
+  as waiting for its name. When all could be read again, `p` was decided by
+  that listing, which was over: a listed item stays on Hearth, so `p` was made
+  again, empty, on every device. A listing for a name whose holder is leaving
+  is now a doubt, and `p` waits for `sub` to be decided.
 - E126 (an engine fault; no loss), open since the day before (seed 38813).
   A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was
   then moved into `r`. While the swap was under way on Hearth, `r` stood
