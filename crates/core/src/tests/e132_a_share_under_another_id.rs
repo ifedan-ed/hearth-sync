@@ -223,6 +223,43 @@ fn e132_one_of_two_mounts_of_a_folder_goes() {
     assert!(bad.is_empty(), "wrong: {bad:#?}");
 }
 
+/// The same, where the mount that goes was not yet resynced after a restore
+/// of Hearth that the one that stays had seen: what is held through it is of
+/// a past Hearth no longer has, and a file absent there now is no removal.
+#[test]
+fn e132_the_mount_that_goes_is_of_before_a_restore() {
+    let (mut w, e) = a_share(13_280);
+    let mut store = e.into_store();
+    let mounts = store.mounts().expect("readable");
+    let m = mounts.iter().find(|m| m.id.0 == "share:1").expect("held");
+    let old = MountId("share:5".into());
+    let mut stays = m.clone();
+    stays.epoch = "e2".into();
+    let mut goes = m.clone();
+    goes.id = old.clone();
+    let mut b = vec![Write::PutMount(stays), Write::PutMount(goes)];
+    for n in store.mount_nodes(&m.id).expect("readable") {
+        b.push(Write::PutNode(n, old.clone()));
+        let r = store.node(n).expect("readable").and_then(|r| r.remote);
+        if let Some(mut r) = r {
+            r.mount = old.clone();
+            b.push(Write::PutRemote(r));
+        }
+    }
+    store.apply(b).expect("ok");
+    // The restored Hearth has no `b.txt`.
+    w.remote.client_delete(&["Team", "d", "b.txt"]);
+    w.remote.new_storage_epoch("home:9", "e2");
+    let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![]);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "d", "b.txt"]).as_deref(),
+        Some(&b"b by ada"[..])
+    );
+}
+
 /// The database is lost, the first answer names `share:1`, and the id
 /// changes after any number of steps: the equal folder is adopted all the
 /// same (Q1), and nothing goes up twice.

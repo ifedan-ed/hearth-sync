@@ -599,14 +599,24 @@ impl<S: Store> Engine<S> {
                 },
             };
             if !row.has_left() && !m.has_left() {
-                // A listing under way that trusts nothing held, or is the
-                // first, stays one: begun again as a `Relist` it kept bases
-                // from a past Hearth no longer has.
+                // A listing under way that trusts nothing held stays one:
+                // begun again as a `Relist` it kept bases from a past
+                // Hearth no longer has. A first one stays so only where
+                // nothing is held through the other mount either.
                 let reasons = [&row.listing, &m.listing].map(|l| l.as_ref().map(|l| l.reason));
-                let reason = [ListReason::Untrusted, ListReason::First]
-                    .into_iter()
-                    .find(|r| reasons.contains(&Some(*r)))
-                    .unwrap_or(ListReason::Relist);
+                let reason = if reasons.contains(&Some(ListReason::Untrusted)) {
+                    ListReason::Untrusted
+                } else if reasons == [Some(ListReason::First); 2] {
+                    ListReason::First
+                } else {
+                    ListReason::Relist
+                };
+                // What is held through `m` is of its epoch: where that is
+                // not the answer's, all is compared by content, as after a
+                // restore (`refresh_mounts`).
+                if m.epoch != info.epoch {
+                    row.epoch.clone_from(&m.epoch);
+                }
                 if reason != ListReason::Relist {
                     row.cursor = None;
                 }
@@ -621,6 +631,8 @@ impl<S: Store> Engine<S> {
             let mut batch = vec![Write::PutMount(row)];
             for n in self.store.mount_nodes(&m.id)? {
                 batch.push(Write::PutNode(n, info.id.clone()));
+                // Under this mount's rights and place it is planned again.
+                batch.push(Write::MarkDirty(n));
                 if let Some(mut r) = self.store.node(n)?.and_then(|rec| rec.remote)
                     && r.mount == m.id
                 {
