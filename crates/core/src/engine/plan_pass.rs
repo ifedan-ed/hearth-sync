@@ -249,6 +249,9 @@ impl<S: Store> Engine<S> {
         let mut cut = false;
         let mut writes = Vec::new();
         let mut record: Option<Vec<Write>> = None;
+        // The listed nodes this pass decides: said only once the pass is
+        // written, for a decision that is dropped decided nothing.
+        let mut decided: Vec<NodeId> = Vec::new();
         let mut problems: Vec<(NodeId, ProblemKind, String)> = Vec::new();
         let mut cleared: Vec<NodeId> = Vec::new();
         let mut unhashed: Vec<NodeId> = Vec::new();
@@ -387,7 +390,7 @@ impl<S: Store> Engine<S> {
                     // by another route than a holder's.
                     self.blocked_on.remove(&n);
                     if listed.contains_key(&n) {
-                        self.decided_again.insert(n);
+                        decided.push(n);
                     }
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
@@ -537,6 +540,9 @@ impl<S: Store> Engine<S> {
             // planned again (its old folder waited for it for ever).
             let mut b = writes;
             b.extend(r);
+            // The operations planned before it are dropped, and what it
+            // changes may end any listing: all are to be decided again.
+            self.decided_again.clear();
             self.commit(b)?;
             return Ok(true);
         }
@@ -561,6 +567,7 @@ impl<S: Store> Engine<S> {
         }
         // Past the guards, the pass is written: its listings with it.
         self.write_listings(listings, &mut writes, now)?;
+        self.decided_again.extend(decided);
         let progressed = !writes.is_empty() || !planned.is_empty();
         for (n, op) in planned {
             let id = self.alloc_op();

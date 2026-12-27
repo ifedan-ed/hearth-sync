@@ -2798,16 +2798,17 @@ impl<'a> Planner<'a> {
     ///
     /// - it, or a folder it stands in on the device, is missing there and
     ///   not confirmed gone: it is gone, or it is elsewhere;
-    /// - it is about to be decided again: the person may have ended the
-    ///   reason;
+    /// - it is about to be decided again, or an operation on it has not
+    ///   ended: the person may have ended the reason, or a slow retry is out;
     /// - the person moved it out, and the listing is for a moment only (the
     ///   file is open in a program, say): its move is sent afterwards. An
     ///   item Hearth put there, or one never here, does stay, and so does
     ///   one listed `Stuck`: it may itself wait for this folder;
-    /// - `waits_for_a_name_that_goes`, and a slow retry that is out.
+    /// - `waits_for_a_name_that_goes`.
     fn listing_in_doubt(&self, rec: &NodeRecord, kind: ProblemKind) -> StoreResult<bool> {
         let n = rec.node;
-        if self.to_be_decided_again(n)?
+        if self.busy(n)
+            || self.to_be_decided_again(n)?
             || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some()
         {
             return Ok(true);
@@ -2824,7 +2825,7 @@ impl<'a> Planner<'a> {
                     && self.remote_place(rec)? == view::base_place(rec)
                     && self.local_move_is_sent(rec)?
             }
-            _ => kind.waits_for_the_slow_retry() && self.busy(n),
+            _ => false,
         })
     }
 
