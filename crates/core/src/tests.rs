@@ -25,6 +25,7 @@ mod e128_moved_out_of_a_removed_folder;
 mod e130_removed_behind_a_held_name;
 mod e132_a_share_under_another_id;
 mod e133_deleted_while_on_its_way;
+mod e134_rest_with_held_steps;
 mod e30;
 mod e36;
 mod e40;
