@@ -35,15 +35,13 @@ fn a_share(seed: u64) -> (World, Engine<MemStore>) {
 }
 
 /// The share holding `Team` ends and `share:2` of the same folder takes
-/// its place, in one answer.
+/// its place, in one answer. Hearth's stand-in finds an entry's mount by its
+/// root, so the one mount there takes the other id: a second one with the
+/// same root was never asked, and no listing of it was answered.
 fn another_id(w: &mut World) {
-    let root = w.remote.mount_mut("share:1").root;
-    w.remote.mount_mut("share:1").listed = false;
-    w.remote
-        .add_mount("share:2", "share", "home:9", "Team", "ada");
-    let m = w.remote.mount_mut("share:2");
-    m.root = root;
-    m.path = "Team".into();
+    let m = w.remote.mount_mut("share:1");
+    m.id = "share:2".into();
+    m.listed = true;
 }
 
 /// What the person does on the device, not yet uploaded.
@@ -175,7 +173,8 @@ fn e132_a_share_that_goes_on_under_another_id() {
 fn e132_adas_changes_while_the_id_changes() {
     let (mut w, mut e) = a_share(13_230);
     w.remote.client_write(&["Team", "a.txt"], b"a again by ada");
-    w.remote.client_write(&["Team", "d", "new.txt"], b"new by ada");
+    w.remote
+        .client_write(&["Team", "d", "new.txt"], b"new by ada");
     another_id(&mut w);
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
