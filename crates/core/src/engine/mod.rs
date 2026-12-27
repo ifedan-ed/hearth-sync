@@ -533,6 +533,10 @@ pub struct Engine<S: Store> {
     /// the engine last rested or did work other than planning: once each,
     /// for the same reason (`wakes_of_ended_listings`).
     end_woken: BTreeSet<NodeId>,
+    /// The listed items planned since the engine last rested or did work
+    /// other than planning: their listings are of now, though the items may
+    /// be dirty again (`Planner::to_be_decided_again`).
+    decided_again: BTreeSet<NodeId>,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -770,6 +774,7 @@ impl<S: Store> Engine<S> {
             rest_checked: false,
             rest_woken: BTreeSet::new(),
             end_woken: BTreeSet::new(),
+            decided_again: BTreeSet::new(),
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -899,6 +904,7 @@ impl<S: Store> Engine<S> {
     fn worked_otherwise(&mut self) -> bool {
         self.rest_woken.clear();
         self.end_woken.clear();
+        self.decided_again.clear();
         true
     }
 
@@ -1476,8 +1482,7 @@ impl<S: Store> Engine<S> {
     /// may move now, so those waiting for it decide again (E130: a hold that
     /// ended by one folder's read woke nobody). Each is woken so once until
     /// the engine rests or does other work (`end_woken`): two items of which
-    /// each is listed while the other waits would wake each other for ever
-    /// (`known_share_leaving`, case 122).
+    /// each is listed while the other waits would wake each other for ever.
     fn wakes_of_ended_listings(
         &mut self,
         batch: &Batch,

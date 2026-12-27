@@ -295,6 +295,7 @@ impl<S: Store> Engine<S> {
                     .collect(),
             );
             planner.listed_against.clone_from(&self.blocked_on);
+            planner.decided_again.clone_from(&self.decided_again);
             planner.own_echoes.clone_from(&echoes);
             planner
                 .clash_not_decided
@@ -385,6 +386,9 @@ impl<S: Store> Engine<S> {
                     // difference: it needs that later listing to come
                     // by another route than a holder's.
                     self.blocked_on.remove(&n);
+                    if listed.contains_key(&n) {
+                        self.decided_again.insert(n);
+                    }
                     self.clash_not_decided.remove(&n);
                     // R10, R42: a name this device cannot hold, or that
                     // another item here holds, is listed while everything
@@ -500,6 +504,7 @@ impl<S: Store> Engine<S> {
             self.rest_checked = true;
             self.rest_woken.clear();
             self.end_woken.clear();
+            self.decided_again.clear();
         }
         if at_rest {
             // At rest the run's count of removals ends, and an answer to

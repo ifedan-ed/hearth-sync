@@ -362,6 +362,9 @@ pub struct Planner<'a> {
     /// `clash_not_decided`): whether one is listed against a holder is
     /// not known until it has.
     pub clash_not_decided: BTreeSet<NodeId>,
+    /// The listed nodes planned since the engine last did other work (the
+    /// engine's `decided_again`).
+    pub decided_again: BTreeSet<NodeId>,
     /// Nodes that may be this device's own creations, heard from Hearth
     /// before their answer was, each with the creating node
     /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
@@ -518,6 +521,7 @@ impl<'a> Planner<'a> {
             ignored_names,
             listed_against: BTreeMap::new(),
             clash_not_decided: BTreeSet::new(),
+            decided_again: BTreeSet::new(),
             own_echoes: BTreeMap::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
@@ -2803,7 +2807,8 @@ impl<'a> Planner<'a> {
     /// - `waits_for_a_name_that_goes`, and a slow retry that is out.
     fn listing_in_doubt(&self, rec: &NodeRecord, kind: ProblemKind) -> StoreResult<bool> {
         let n = rec.node;
-        if self.is_dirty(n)? || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some()
+        if self.to_be_decided_again(n)?
+            || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some()
         {
             return Ok(true);
         }
@@ -2841,7 +2846,7 @@ impl<'a> Planner<'a> {
                 return Ok(false);
             };
             if self.busy(*holder)
-                || self.is_dirty(*holder)?
+                || self.to_be_decided_again(*holder)?
                 || view::local_ancestor_in(self.store, *holder, self.unconfirmed)?.is_some()
             {
                 return Ok(true);
@@ -3385,6 +3390,16 @@ impl<'a> Planner<'a> {
     fn is_dirty(&self, n: NodeId) -> StoreResult<bool> {
         let below = n.0.checked_sub(1).map(NodeId);
         Ok(self.store.dirty(below, 1)?.first() == Some(&n))
+    }
+
+    /// Whether what is recorded of `n` is of before a change: it is dirty,
+    /// and was not planned since the engine last did other work. Dirty again
+    /// after that, it was only woken by another item's listing: two items
+    /// that wait for each other were dirty in every pass, and each waited for
+    /// the other's decision for ever (`known_share_leaving`, case 122, with
+    /// `is_dirty` alone).
+    fn to_be_decided_again(&self, n: NodeId) -> StoreResult<bool> {
+        Ok(!self.decided_again.contains(&n) && self.is_dirty(n)?)
     }
 
     fn mkdir_remote(&self, rec: &NodeRecord, mount: &MountRow) -> StoreResult<Decision> {

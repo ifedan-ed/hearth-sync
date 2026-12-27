@@ -138,6 +138,8 @@ trace of one or two seeds):
   The faster soak of 2026-12-27 found it again within 65 minutes, by the
   hold of a missing item: `sub` was removed as well while a folder was closed,
   and its listing "it may be in there" was read as a reason to stay.
+  A first form of the fix waited for every dirty child, and two items that
+  waited for each other never came to rest (`known_share_leaving`, 122).
 - E126 (an engine fault; no loss), open since the day before (seed 38813).
   A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was
   then moved into `r`. While the swap was under way on Hearth, `r` stood

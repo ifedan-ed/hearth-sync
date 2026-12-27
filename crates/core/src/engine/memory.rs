@@ -181,6 +181,7 @@ impl<S: Store> Engine<S> {
             clash_not_decided,
             rest_woken,
             end_woken,
+            decided_again,
             // By operation.
             aborts_answered,
             runtime,
@@ -225,12 +226,13 @@ impl<S: Store> Engine<S> {
             split_deletes,
             mass_agreed,
         ];
-        let of_the_plan: [&mut dyn Keyed<NodeId>; 5] = [
+        let of_the_plan: [&mut dyn Keyed<NodeId>; 6] = [
             blocked_on,
             plan_listed,
             clash_not_decided,
             rest_woken,
             end_woken,
+            decided_again,
         ];
         let of_operations: [&mut dyn Keyed<OpId>; 6] = [
             aborts_answered,
@@ -334,6 +336,7 @@ mod tests {
             e.clash_not_decided.insert(n);
             e.rest_woken.insert(n);
             e.end_woken.insert(n);
+            e.decided_again.insert(n);
         }
         e.blocked_on.insert(NodeId(7), NodeId(8));
         e.blocked_on.insert(NodeId(8), NodeId(7));
@@ -388,6 +391,7 @@ mod tests {
         note(e.clash_not_decided.contains(&n), "clash_not_decided");
         note(e.rest_woken.contains(&n), "rest_woken");
         note(e.end_woken.contains(&n), "end_woken");
+        note(e.decided_again.contains(&n), "decided_again");
         note(
             e.blocked_on.contains_key(&n) || e.blocked_on.values().any(|h| *h == n),
             "blocked_on",
@@ -405,7 +409,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 25, "{kept:?}");
+        assert_eq!(kept.len(), 26, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -433,6 +437,7 @@ mod tests {
                 "changed_again",
                 "clash_not_decided",
                 "creations_moved",
+                "decided_again",
                 "end_woken",
                 "hash_queue",
                 "hash_tries",
@@ -448,7 +453,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 26);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 27);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.settled_ops.contains(&OpId(3)));
@@ -480,6 +485,7 @@ mod tests {
                 "blocked_on",
                 "circle_refused_first",
                 "clash_not_decided",
+                "decided_again",
                 "end_woken",
                 "lock_ended",
                 "lock_ends",
