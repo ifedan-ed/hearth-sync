@@ -529,6 +529,10 @@ pub struct Engine<S: Store> {
     /// from resting (`plan_pass`). Emptied at every rest and by any other
     /// work (`worked_otherwise`).
     rest_woken: BTreeSet<NodeId>,
+    /// The items woken because a listing they waited behind ended, since
+    /// the engine last rested or did work other than planning: once each,
+    /// for the same reason (`wakes_of_ended_listings`).
+    end_woken: BTreeSet<NodeId>,
     /// The roots of the mounts, each with whether its mount has left,
     /// as the store has them; read once and kept until a batch writes a
     /// mount (`durable`). A read of a folder asks of every folder it
@@ -765,6 +769,7 @@ impl<S: Store> Engine<S> {
             plan_listed: BTreeSet::new(),
             rest_checked: false,
             rest_woken: BTreeSet::new(),
+            end_woken: BTreeSet::new(),
             mount_roots: std::cell::RefCell::new(None),
             clash_not_decided: BTreeSet::new(),
             refused_moves: BTreeMap::new(),
@@ -893,6 +898,7 @@ impl<S: Store> Engine<S> {
     /// note 4). Always true.
     fn worked_otherwise(&mut self) -> bool {
         self.rest_woken.clear();
+        self.end_woken.clear();
         true
     }
 
@@ -1466,8 +1472,37 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// The wakes of a batch that ends listings: a node whose listing ends
+    /// may move now, so those waiting for it decide again (E130: a hold that
+    /// ended by one folder's read woke nobody). Each is woken so once until
+    /// the engine rests or does other work (`end_woken`): two items of which
+    /// each is listed while the other waits would wake each other for ever
+    /// (`known_share_leaving`, case 122).
+    fn wakes_of_ended_listings(
+        &mut self,
+        batch: &Batch,
+        removed: &BTreeSet<NodeId>,
+        parked: &[(NodeId, NodeId)],
+    ) -> EngineResult<Vec<Write>> {
+        let mut woken = Vec::new();
+        for w in batch {
+            let Write::DelProblem(Subject::Node(ended)) = w else {
+                continue;
+            };
+            let mut waiters = self.store.waiters_on(*ended)?;
+            waiters.extend(parked.iter().filter(|(_, t)| t == ended).map(|(n, _)| *n));
+            for n in waiters {
+                if n != *ended && !removed.contains(&n) && self.end_woken.insert(n) {
+                    woken.push(Write::MarkDirty(n));
+                }
+            }
+        }
+        Ok(woken)
+    }
+
     /// Commits a batch, with the id counters it used, and wakes the nodes
-    /// waiting for what it changes: a node marked dirty, listed or removed
+    /// waiting for what it changes: a node marked dirty, listed, no longer
+    /// listed (`wakes_of_ended_listings`) or removed
     /// wakes those waiting for it; a completed operation wakes those
     /// waiting for any (`WAIT_ANY`). The wake is in the same transaction as
     /// the change, so a crash cannot lose it.
@@ -1511,13 +1546,10 @@ impl<S: Store> Engine<S> {
                 Write::DelOp(_) => {
                     targets.insert(crate::store::WAIT_ANY);
                 }
-                // A node listed as a problem will not move, and one whose
-                // listing ends may: those waiting for it decide again.
+                // A node listed as a problem will not move: those waiting
+                // for it decide again.
                 Write::PutProblem(p) => {
                     targets.extend(p.subject.node());
-                }
-                Write::DelProblem(s) => {
-                    targets.extend(s.node());
                 }
                 _ => {}
             }
@@ -1543,6 +1575,7 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        woken.extend(self.wakes_of_ended_listings(&batch, &removed, &parked)?);
         batch.extend(woken);
         if self.ids.changed {
             batch.extend(self.counter_writes());

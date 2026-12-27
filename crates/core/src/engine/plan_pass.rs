@@ -499,6 +499,7 @@ impl<S: Store> Engine<S> {
             }
             self.rest_checked = true;
             self.rest_woken.clear();
+            self.end_woken.clear();
         }
         if at_rest {
             // At rest the run's count of removals ends, and an answer to
