@@ -174,6 +174,8 @@ fn e133_a_file_moved_into_a_folder_deleted_on_its_way() {
             for _ in 0..cut {
                 let _ = step_or_wake(&mut w, &mut e);
             }
+            // Once its move is on Hearth, the file is deleted with the folder.
+            let sent = !w.remote.files().contains_key("W/keep.txt");
             w.remote.client_delete(&["A"]);
             w.remote.client_delete(&["B"]);
             e.notify(Event::RemoteHint);
@@ -181,7 +183,7 @@ fn e133_a_file_moved_into_a_folder_deleted_on_its_way() {
             settle(&mut w, &mut e);
             assert_eq!(moving(&w), None, "{what}: {:?}", w.fs.user_files().keys());
             let kept = w.remote.files().into_values().any(|b| b == b"keep");
-            assert!(kept, "{what}: {:?}", w.remote.files().keys());
+            assert_eq!(kept, !sent, "{what}: {:?}", w.remote.files().keys());
             assert_converged(&w, &e);
         }
     }
@@ -363,7 +365,11 @@ fn e133_a_file_deleted_on_its_way() {
         settle(&mut w, &mut e);
         assert_eq!(on_its_way(&w), None, "keep {keep}");
         let kept = w.remote.files();
-        assert_eq!(kept.len(), if keep { 5 } else { 1 }, "keep {keep}: {kept:?}");
+        assert_eq!(
+            kept.len(),
+            if keep { 5 } else { 1 },
+            "keep {keep}: {kept:?}"
+        );
         if !keep {
             assert!(kept.values().all(|b| b == b"the person's"), "{kept:?}");
         }
