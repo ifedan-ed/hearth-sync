@@ -131,8 +131,10 @@ trace of one or two seeds):
   not be read: nothing missing is confirmed deleted then, and `sub` was listed
   as waiting for its name. When all could be read again, `p` was decided by
   that listing, which was over: a listed item stays on Hearth, so `p` was made
-  again, empty, on every device. A listing for a name whose holder is leaving
-  is now a doubt, and `p` waits for `sub` to be decided.
+  again, empty, on every device. A listing for a name whose holder has left
+  or is leaving, and any listing about to be decided again, is now a doubt,
+  and `p` waits for `sub` to be decided. The review of the first fix found the
+  same after a name Hearth refuses was made good (`e130_removed_as_*`).
 - E126 (an engine fault; no loss), open since the day before (seed 38813).
   A folder `r` made in `p/sub` was swapped with one outside, and `p/sub` was
   then moved into `r`. While the swap was under way on Hearth, `r` stood

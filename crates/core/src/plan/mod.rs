@@ -2732,14 +2732,17 @@ impl<'a> Planner<'a> {
         // One listed for a circle that was broken off, and removed by the
         // person since, is not left: it goes once its operation has ended
         // (listed as staying, it had the folder made again, empty: E123).
+        // A listing about to be decided again says nothing yet: the person
+        // may have ended its reason (E130).
         if let Some(kind) = self.problems.get(&n)
             && rec.remote.is_some()
             && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
         {
-            let in_doubt = match kind {
-                ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
-                _ => kind.waits_for_the_slow_retry() && self.busy(n),
-            };
+            let in_doubt = self.is_dirty(n)?
+                || match kind {
+                    ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
+                    _ => kind.waits_for_the_slow_retry() && self.busy(n),
+                };
             return Ok(if in_doubt {
                 Stays::InDoubt(n)
             } else {
@@ -2793,8 +2796,8 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether an item listed `name_clash` waits for a name whose holder
-    /// has left it on the device, or is missing there and not confirmed
-    /// gone: the listing ends when the holder's leaving is sent, and says
+    /// has left it, is leaving it, or is to be decided again, or is missing
+    /// on the device and not confirmed gone: the listing ends when the holder's leaving is sent, and says
     /// nothing about where the item stays. Read as "it stays", the folder it
     /// was moved out of, which the person had removed, was made again, empty,
     /// on every device (E130, the soak of 2026-12-26). The holders are
@@ -2809,7 +2812,7 @@ impl<'a> Planner<'a> {
             let Some(holder) = self.listed_against.get(&cur) else {
                 return Ok(false);
             };
-            if self.unconfirmed.contains(holder) {
+            if self.unconfirmed.contains(holder) || self.busy(*holder) || self.is_dirty(*holder)? {
                 return Ok(true);
             }
             match self.problems.get(holder) {
@@ -2820,12 +2823,28 @@ impl<'a> Planner<'a> {
                         return Ok(true);
                     };
                     return Ok(h.local.is_none()
+                        || !self.at_one_name(cur, &h)?
                         || (self.local_place(&h) != self.remote_place(&h)?
                             && self.local_move_is_sent(&h)?));
                 }
             }
         }
         Ok(false)
+    }
+
+    /// Whether `holder` stands, on Hearth or on the device, at the name that
+    /// `n` has or wants on the other side.
+    fn at_one_name(&self, n: NodeId, holder: &NodeRecord) -> StoreResult<bool> {
+        let Some(rec) = self.store.node(n)? else {
+            return Ok(false);
+        };
+        let key = |p: Option<Place>| p.map(|p| (p.parent, key_of_str(&p.name, &self.cfg.volume)));
+        let here = [key(self.local_place(&rec)), key(self.remote_place(&rec)?)];
+        let there = [
+            key(self.local_place(holder)),
+            key(self.remote_place(holder)?),
+        ];
+        Ok(there.iter().flatten().any(|h| here.iter().flatten().any(|m| m == h)))
     }
 
     /// Whether a folder deleted locally can go from Hearth in one request:

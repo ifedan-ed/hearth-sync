@@ -176,3 +176,59 @@ fn e130_removed_with_a_short_look_between_two_closed_folders() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
+
+/// The listing's reason ends and `p` goes between two looks: `o` stood under
+/// a name Hearth refuses and gets a good one, or is removed; or `sub` itself
+/// stood under such a name (the review of the first fix, findings 1 and 3).
+#[test]
+fn e130_removed_as_the_listing_ends() {
+    let mut wrong = Vec::new();
+    for case in 0..12_u64 {
+        let (how, first, stop) = (case % 3, case / 3 % 2 == 0, case >= 6);
+        let (mut w, mut e) = synced(
+            13_200 + case,
+            VolumeRules::LINUX,
+            &[
+                (&["top", "p", "sub", "f.txt"], b"f"),
+                (&["top", "o", "g.txt"], b"g"),
+            ],
+        );
+        let files: &[&str] = match how {
+            0 | 1 => {
+                w.fs.rename(&["top", "o"], &["top", "o\\x"]);
+                w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
+                look(&mut w, &mut e);
+                assert!(waits_for_its_name(&e), "case {case}: listed");
+                if how == 0 {
+                    w.fs.rename(&["top", "o\\x"], &["top", "fine"]);
+                    &["top/fine/g.txt", "top/o/f.txt"]
+                } else {
+                    w.fs.remove(&["top", "o\\x"]);
+                    &["top/o/f.txt"]
+                }
+            }
+            _ => {
+                w.fs.rename(&["top", "p", "sub"], &["top", "a\\b"]);
+                look(&mut w, &mut e);
+                w.fs.rename(&["top", "a\\b"], &["top", "ab"]);
+                &["top/ab/f.txt", "top/o/g.txt"]
+            }
+        };
+        if !first {
+            look(&mut w, &mut e);
+        }
+        w.fs.remove(&["top", "p"]);
+        if stop {
+            e = restarted(e);
+        }
+        look(&mut w, &mut e);
+        let there: Vec<String> = w.remote.files().into_keys().collect();
+        if there != files
+            || w.remote.id_at(&["top", "p"]).is_some()
+            || w.fs.exists(&["top", "p"])
+        {
+            wrong.push((case, there));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
