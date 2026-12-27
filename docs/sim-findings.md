@@ -144,6 +144,10 @@ trace of one or two seeds):
   item Hearth deleted on its way takes a name of its own again first
   (`Planner::back_to_a_name_of_its_own`); a file nobody changed leaves by the
   ordinary row, so that the mass-removal question counts it.
+  Open, found by the review (no loss): an item whose Hearth name this device
+  cannot hold stays under its moving name while its entry lives, and what is
+  inside it waits (E135); one that lost its base on its way ("keep", or Hearth
+  restored) comes back as "Moved item N", beside Hearth's own if that is there.
 - E132 (an engine fault; no loss), found by a scene for Hearth's contract
   of 2026-12-27 (aa): an item shared with a person several times is one
   mount, and when the share that names it ends, its next id is in the same
