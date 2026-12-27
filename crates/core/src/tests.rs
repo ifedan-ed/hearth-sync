@@ -23,6 +23,7 @@ mod e124_takes_the_name_of_its_removed_folder;
 mod e127_wait_for_the_feed_ends;
 mod e128_moved_out_of_a_removed_folder;
 mod e130_removed_behind_a_held_name;
+mod e132_a_share_under_another_id;
 mod e30;
 mod e36;
 mod e40;
