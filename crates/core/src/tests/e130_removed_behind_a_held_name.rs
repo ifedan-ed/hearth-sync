@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::fs::FsError;
 use crate::names::{LocalName, LocalPath};
 use crate::tree::ProblemKind;
 
@@ -366,44 +367,49 @@ fn e130_removed_and_then_the_moved_folder_is_held() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
-/// Other listings of a moment: the file moved out of `p` is open in a
-/// program, or the folder `d` that `sub` went to is itself missing (the third
-/// review's findings). `p` is not made again for either.
+/// The file moved out of `p` cannot be read for a moment: a program holds it
+/// open, or its rights are gone (the third review's finding 1). It is listed
+/// for that, and `p` is not made again for it.
 #[test]
 fn e130_removed_behind_a_listing_of_a_moment() {
     let mut wrong = Vec::new();
-    for cut in 0..40_usize {
+    for case in 0..8_u64 {
+        let (used, late, stop) = (case & 1 != 0, case & 2 != 0, case & 4 != 0);
         let (mut w, mut e) = synced(
-            13_800 + cut as u64,
+            13_800 + case,
             VolumeRules::LINUX,
-            &[
-                (&["top", "p", "f.txt"], b"f"),
-                (&["top", "q", "sub", "g.txt"], b"g"),
-                (&["d", "k.txt"], b"k"),
-            ],
+            &[(&["top", "p", "f.txt"], b"f"), (&["top", "k.txt"], b"k")],
         );
-        e.notify(Event::OnlyAFullScanConfirms);
+        let why = if used {
+            FsError::InUse
+        } else {
+            FsError::PermissionDenied
+        };
         w.fs.rename(&["top", "p", "f.txt"], &["top", "f.txt"]);
         w.fs.write(&["top", "f.txt"], b"written by a program");
-        w.fs.in_use.push(LocalPath::from_strs(&["top", "f.txt"]));
-        w.fs.rename(&["top", "q", "sub"], &["d", "s\\x"]);
-        look(&mut w, &mut e);
-        w.fs.remove(&["top", "p"]);
-        w.fs.remove(&["top", "q"]);
-        e.notify(Event::WatcherOverflow);
-        for _ in 0..cut {
-            step_or_wake(&mut w, &mut e);
+        w.fs.refuse_calls.push(("read", why));
+        if !late {
+            w.fs.remove(&["top", "p"]);
         }
-        w.fs.remove(&["d"]);
+        look(&mut w, &mut e);
+        let listed = e.observe().expect("observable").problems;
+        if late {
+            w.fs.remove(&["top", "p"]);
+        }
+        if stop {
+            e = restarted(e);
+        }
         look(&mut w, &mut e);
         let back = w.fs.exists(&["top", "p"]);
-        w.fs.in_use.clear();
+        w.fs.refuse_calls.clear();
         look(&mut w, &mut e);
         let there: Vec<String> = w.remote.files().into_keys().collect();
-        // `q` may be back while `sub` stands under a refused name; it goes
-        // with nothing in it only where `d` was gone in the same look.
-        if back || there != ["top/f.txt"] || w.remote.id_at(&["top", "p"]).is_some() {
-            wrong.push((cut, back, there));
+        if listed.is_empty()
+            || back
+            || there != ["top/f.txt", "top/k.txt"]
+            || w.remote.id_at(&["top", "p"]).is_some()
+        {
+            wrong.push((case, listed, back, there));
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());

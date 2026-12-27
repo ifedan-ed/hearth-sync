@@ -2802,7 +2802,8 @@ impl<'a> Planner<'a> {
     /// - `waits_for_a_name_that_goes`, and a slow retry that is out.
     fn listing_in_doubt(&self, rec: &NodeRecord, kind: ProblemKind) -> StoreResult<bool> {
         let n = rec.node;
-        if self.is_dirty(n)? || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some() {
+        if self.is_dirty(n)? || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some()
+        {
             return Ok(true);
         }
         Ok(match kind {
