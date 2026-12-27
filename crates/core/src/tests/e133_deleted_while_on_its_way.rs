@@ -140,9 +140,12 @@ fn e133_the_persons_work_in_a_folder_deleted_on_its_way() {
             settle(&mut w, &mut e);
             assert_eq!(moving(&w), None, "{what}: {:?}", w.fs.user_files().keys());
             let there = w.remote.files();
-            let kept: Vec<_> = there.iter().filter(|(_, b)| *b == b"the person's").collect();
+            let kept: Vec<_> = there
+                .iter()
+                .filter(|(_, b)| *b == b"the person's")
+                .collect();
             assert_eq!(kept.len(), usize::from(act < 3), "{what}: {there:?}");
-            let named = kept.iter().all(|(p, _)| p.starts_with("A") || p.starts_with("B"));
+            let named = kept.iter().all(|(p, _)| p.starts_with(['A', 'B']));
             assert!(named, "{what}: under a name of its own: {there:?}");
             let problems = e.observe().expect("observable").problems;
             assert!(problems.is_empty(), "{what}: {problems:?}");

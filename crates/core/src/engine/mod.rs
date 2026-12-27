@@ -1433,19 +1433,25 @@ impl<S: Store> Engine<S> {
             let Write::DelRemote(n) = w else {
                 continue;
             };
-            let decided = batch.iter().any(|x| match x {
-                Write::PutSynced(s) => s.node == *n,
-                Write::DelSynced(m) | Write::DelNode(m) => m == n,
-                _ => false,
-            });
+            let gone = batch
+                .iter()
+                .any(|x| matches!(x, Write::DelSynced(m) | Write::DelNode(m) if m == n));
             let Some(rec) = self.store.node(*n)? else {
                 continue;
             };
-            if let (false, Some(r), Some(mut s)) = (decided, rec.remote, rec.synced)
-                && crate::names::is_moving_name(&s.name)
-            {
-                s.name = r.name;
-                named.push(Write::PutSynced(s));
+            let (false, Some(r), Some(held)) = (gone, rec.remote, rec.synced) else {
+                continue;
+            };
+            // The batch's own picture of the base, if it writes one (what
+            // Hearth put in its trash is noted there).
+            let written = batch.iter().rev().find_map(|x| match x {
+                Write::PutSynced(s) if s.node == *n => Some(s.clone()),
+                _ => None,
+            });
+            let mut base = written.unwrap_or(held);
+            if crate::names::is_moving_name(&base.name) {
+                base.name = r.name;
+                named.push(Write::PutSynced(base));
             }
         }
         batch.extend(named);

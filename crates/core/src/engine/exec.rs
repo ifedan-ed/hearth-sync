@@ -5111,7 +5111,15 @@ impl<S: Store> Engine<S> {
         }
         // A move that follows Hearth, not yet begun: Hearth must still
         // hold the entry in the folder the move takes it to (F3).
+        // One that Hearth deleted on its way follows nothing: it takes a
+        // name of its own again (`Planner::back_to_a_name_of_its_own`), for
+        // as long as Hearth has no entry of it.
+        let back = rec.remote.is_none()
+            && l.parent == op.target_parent
+            && l.name.as_str().is_some_and(crate::names::is_moving_name)
+            && !crate::names::is_moving_name(op.target_name.as_deref().unwrap_or_default());
         if op.state == OpState::Planned
+            && !back
             && !self.hearth_still_holds_it_there(&rec, &op, None, false)?
         {
             return fail(Fail::replan());

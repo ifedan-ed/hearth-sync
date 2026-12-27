@@ -4505,10 +4505,12 @@ impl<'a> Planner<'a> {
         mount: &MountRow,
     ) -> StoreResult<Option<Decision>> {
         let is_moving = |n: &str| crate::names::is_moving_name(n);
-        let Some(l) = &rec.local else {
+        let (Some(l), None, Some(s)) = (&rec.local, &rec.remote, &rec.synced) else {
+            // Without a base (Hearth's history is not trusted any more) its
+            // entry may still be listed: nothing says that it is gone.
             return Ok(None);
         };
-        let (None, Some(parent)) = (&rec.remote, l.parent) else {
+        let Some(parent) = l.parent else {
             return Ok(None);
         };
         if !l.name.as_str().is_some_and(is_moving)
@@ -4517,9 +4519,11 @@ impl<'a> Planner<'a> {
         {
             return Ok(None);
         }
-        let last = rec.synced.as_ref().map(|s| s.name.clone());
-        let last = last.filter(|n| !is_moving(n));
-        let last = last.unwrap_or_else(|| format!("Moved item {}", rec.node.0));
+        let last = if is_moving(&s.name) {
+            format!("Moved item {}", rec.node.0)
+        } else {
+            s.name.clone()
+        };
         let device = crate::names::device_label(&self.cfg.device_name);
         for k in 0..100 {
             let name = if k == 0 {
