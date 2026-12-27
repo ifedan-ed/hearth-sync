@@ -83,9 +83,12 @@ fn wrong(w: &World, e: &Engine<MemStore>, what: &str) -> Option<String> {
 
 const EDITS: [&str; 4] = ["nothing", "edited", "added", "renamed"];
 
+/// (z): the share goes, the person works in its folder, and it is back. A
+/// share that comes back is compared by content (R6, R5): nothing is lost
+/// on either side, both contents of an edited file are kept, and a file
+/// renamed meanwhile is there under both names.
 #[test]
 fn e132_a_share_that_goes_and_comes_back_under_its_id() {
-    let mut bad = Vec::new();
     for (seed, what) in (13_200..).zip(EDITS) {
         let (mut w, mut e) = a_share(seed);
         w.remote.mount_mut("share:1").listed = false;
@@ -98,22 +101,90 @@ fn e132_a_share_that_goes_and_comes_back_under_its_id() {
         w.remote.mount_mut("share:1").listed = true;
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
-        bad.extend(wrong(&w, &e, what));
+        nothing_lost(&w, &e, what);
     }
-    assert!(bad.is_empty(), "wrong: {bad:#?}");
 }
 
+/// The same, back under another id: another share of the folder was made.
+#[test]
+fn e132_a_share_that_went_comes_back_under_another_id() {
+    for (seed, what) in (13_220..).zip(EDITS) {
+        let (mut w, mut e) = a_share(seed);
+        w.remote.mount_mut("share:1").listed = false;
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        edits(&mut w, what);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        another_id(&mut w);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        nothing_lost(&w, &e, what);
+    }
+}
+
+/// At rest, the same on both sides, nothing listed, and every content that
+/// was on either side is still there.
+fn nothing_lost(w: &World, e: &Engine<MemStore>, what: &str) {
+    assert_eq!(listed(e), vec![], "{what}");
+    assert_converged(w, e);
+    let here = w.fs.user_files();
+    let mine: &[u8] = match what {
+        "edited" => b"a edited here",
+        "added" => b"mine",
+        _ => b"a by ada",
+    };
+    for content in [&b"a by ada"[..], b"b by ada", mine] {
+        assert!(here.values().any(|c| c == content), "{what}: {here:?}");
+    }
+}
+
+/// (aa): with the person's edits read before, in the same step as, or
+/// after the answer that has the new id.
 #[test]
 fn e132_a_share_that_goes_on_under_another_id() {
     let mut bad = Vec::new();
     for (seed, what) in (13_210..).zip(EDITS) {
-        let (mut w, mut e) = a_share(seed);
-        edits(&mut w, what);
-        another_id(&mut w);
-        e.notify(Event::RemoteHint);
-        e.notify(Event::WatcherOverflow);
-        settle(&mut w, &mut e);
-        bad.extend(wrong(&w, &e, what));
+        for order in ["before", "with", "after"] {
+            let (mut w, mut e) = a_share(seed);
+            if order != "after" {
+                edits(&mut w, what);
+                e.notify(Event::WatcherOverflow);
+            }
+            if order == "before" {
+                for _ in 0..3 {
+                    step_or_wake(&mut w, &mut e);
+                }
+            }
+            another_id(&mut w);
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            if order == "after" {
+                edits(&mut w, what);
+                e.notify(Event::WatcherOverflow);
+                settle(&mut w, &mut e);
+            }
+            bad.extend(wrong(&w, &e, what).map(|b| format!("{order}, {b}")));
+        }
     }
     assert!(bad.is_empty(), "wrong: {bad:#?}");
+}
+
+/// What Ada does while the id changes comes down, with no conflict copy.
+#[test]
+fn e132_adas_changes_while_the_id_changes() {
+    let (mut w, mut e) = a_share(13_230);
+    w.remote.client_write(&["Team", "a.txt"], b"a again by ada");
+    w.remote.client_write(&["Team", "d", "new.txt"], b"new by ada");
+    another_id(&mut w);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), vec![]);
+    assert_converged(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "a.txt"]).as_deref(),
+        Some(&b"a again by ada"[..])
+    );
+    assert!(w.fs.read_file(&["Team", "d", "new.txt"]).is_some());
+    assert!(conflict_copies(&w).is_empty());
 }

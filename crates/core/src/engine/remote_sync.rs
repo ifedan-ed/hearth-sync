@@ -334,6 +334,7 @@ impl<S: Store> Engine<S> {
         };
         self.remote_ok();
         let now = self.timeline.now(env.clock);
+        self.mounts_under_another_id(&ans.mounts)?;
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
@@ -539,6 +540,87 @@ impl<S: Store> Engine<S> {
         self.commit(batch)?;
         self.mounts_stale = false;
         self.wake_all_mounts();
+        Ok(())
+    }
+
+    /// The mounts that go on under another id (sync-api.md 4, changelog
+    /// (aa) of 2026-12-27): an item shared with the person several times is
+    /// one mount, named by the share that holds its place, and when that
+    /// share ends the same answer has the old id gone and another in it,
+    /// with the same `storage` and `root`. It is the same folder with the
+    /// same entries, so the mount held takes the new id with everything
+    /// held of it, bases too, and what the person did in it goes up as
+    /// before. Only its cursor names the old mount: it is listed again, and
+    /// what the listing lacks is held as departed (`ListReason::Relist`).
+    ///
+    /// A mount that left earlier (R6) takes the new id as it is, and comes
+    /// back as under its own (`refresh_mounts`).
+    ///
+    /// Taken for a mount of its own, the new one had the root node of the
+    /// one that left (`new_mount` finds it by its entry): one node was the
+    /// root of a synced and of a shut-out mount, and the engine never came
+    /// to rest (E132).
+    ///
+    /// A batch of its own, before the answer is acted on: a stop after it
+    /// leaves a mount to be listed, and the answer's tag is not yet kept.
+    fn mounts_under_another_id(
+        &mut self,
+        answered: &[crate::remote::MountInfo],
+    ) -> EngineResult<()> {
+        let mut held = self.store.mounts()?;
+        // One still synced before one that left earlier.
+        held.sort_by_key(MountRow::has_left);
+        let mut taken = std::collections::BTreeSet::new();
+        for info in answered {
+            if info.path.is_empty()
+                || MountKind::parse(&info.kind).is_none()
+                || held.iter().any(|m| m.id == info.id)
+            {
+                continue;
+            }
+            let Some(m) = held.iter().find(|m| {
+                Some(m.root_node) != self.root
+                    && m.storage == info.storage
+                    && m.root_remote == info.root
+                    && !taken.contains(&m.id)
+                    && !answered.iter().any(|i| i.id == m.id)
+            }) else {
+                continue;
+            };
+            taken.insert(m.id.clone());
+            let mut row = m.clone();
+            row.id = info.id.clone();
+            if !m.has_left() {
+                row.cursor = None;
+                row.caught_up = false;
+                row.listing = Some(Listing {
+                    reason: ListReason::Relist,
+                    page: None,
+                    cursor: None,
+                    generation: self.new_generation(),
+                });
+            }
+            let mut batch = vec![Write::PutMount(row)];
+            for n in self.store.mount_nodes(&m.id)? {
+                batch.push(Write::PutNode(n, info.id.clone()));
+                if let Some(mut r) = self.store.node(n)?.and_then(|rec| rec.remote)
+                    && r.mount == m.id
+                {
+                    r.mount = info.id.clone();
+                    batch.push(Write::PutRemote(r));
+                }
+            }
+            // The whole listing brings what these were to bring.
+            for f in self.store.folder_lists()? {
+                if f.mount == m.id {
+                    batch.push(Write::DelFolderList(f.mount, f.folder));
+                }
+            }
+            batch.push(Write::DelMount(m.id.clone()));
+            self.wake.remove(&m.id);
+            self.mount_holds.remove(&m.id);
+            self.commit(batch)?;
+        }
         Ok(())
     }
 
