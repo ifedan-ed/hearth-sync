@@ -237,16 +237,16 @@ fn e132_the_mount_that_goes_is_of_before_a_restore() {
     stays.epoch = "e2".into();
     let mut goes = m.clone();
     goes.id = old.clone();
-    let mut b = vec![Write::PutMount(stays), Write::PutMount(goes)];
-    for n in store.mount_nodes(&m.id).expect("readable") {
-        b.push(Write::PutNode(n, old.clone()));
-        let r = store.node(n).expect("readable").and_then(|r| r.remote);
-        if let Some(mut r) = r {
-            r.mount = old.clone();
-            b.push(Write::PutRemote(r));
+    let mut batch = vec![Write::PutMount(stays), Write::PutMount(goes)];
+    for node in store.mount_nodes(&m.id).expect("readable") {
+        batch.push(Write::PutNode(node, old.clone()));
+        let held = store.node(node).expect("readable");
+        if let Some(mut remote) = held.and_then(|h| h.remote) {
+            remote.mount = old.clone();
+            batch.push(Write::PutRemote(remote));
         }
     }
-    store.apply(b).expect("ok");
+    store.apply(batch).expect("ok");
     // The restored Hearth has no `b.txt`.
     w.remote.client_delete(&["Team", "d", "b.txt"]);
     w.remote.new_storage_epoch("home:9", "e2");
