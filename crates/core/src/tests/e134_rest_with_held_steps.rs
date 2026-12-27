@@ -7,6 +7,7 @@
 use super::*;
 use crate::engine::Event;
 use crate::names::{LocalName, LocalPath};
+use crate::store::Store;
 use crate::tree::OpKind;
 
 /// A name that does not sync: it is not UTF-8.
