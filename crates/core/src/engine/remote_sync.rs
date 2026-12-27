@@ -562,40 +562,59 @@ impl<S: Store> Engine<S> {
     /// renamed or edited there did not go up, mostly with nothing listed
     /// (E132).
     ///
-    /// A batch of its own, before the answer is acted on: a stop after it
+    /// Two mounts held with one root node (an answer from before (aa) named
+    /// both): when one goes and the other stays, or takes its new id, what
+    /// is held of the one that goes passes to it. Left as a mount that was
+    /// withdrawn, it shut the shared root node out of sync, and everything
+    /// in the folder of the mount that stays with it.
+    ///
+    /// Batches of their own, before the answer is acted on: a stop after one
     /// leaves a mount to be listed, and the answer's tag is not yet kept.
     fn mounts_under_another_id(
         &mut self,
         answered: &[crate::remote::MountInfo],
     ) -> EngineResult<()> {
-        let mut held = self.store.mounts()?;
+        let mut going = self.store.mounts()?;
+        going.retain(|m| {
+            Some(m.root_node) != self.root && !answered.iter().any(|i| i.id == m.id)
+        });
         // One still synced before one that left earlier.
-        held.sort_by_key(MountRow::has_left);
-        let mut taken = std::collections::BTreeSet::new();
-        for info in answered {
-            if info.path.is_empty()
-                || MountKind::parse(&info.kind).is_none()
-                || held.iter().any(|m| m.id == info.id)
-            {
-                continue;
-            }
-            let Some(m) = held.iter().find(|m| {
-                Some(m.root_node) != self.root
-                    && m.storage == info.storage
-                    && m.root_remote == info.root
-                    && !taken.contains(&m.id)
-                    && !answered.iter().any(|i| i.id == m.id)
+        going.sort_by_key(MountRow::has_left);
+        for m in going {
+            let Some(info) = answered.iter().find(|i| {
+                !i.path.is_empty()
+                    && MountKind::parse(&i.kind).is_some()
+                    && i.storage == m.storage
+                    && i.root == m.root_remote
             }) else {
                 continue;
             };
-            taken.insert(m.id.clone());
-            let mut row = m.clone();
-            row.id = info.id.clone();
-            if !m.has_left() {
-                row.cursor = None;
+            let mounts = self.store.mounts()?;
+            let mut row = match mounts.into_iter().find(|h| h.id == info.id) {
+                // A folder of its own, or one that left earlier: R6.
+                Some(h) if m.has_left() || h.root_node != m.root_node => continue,
+                Some(h) => h,
+                None => MountRow {
+                    id: info.id.clone(),
+                    cursor: None,
+                    ..m.clone()
+                },
+            };
+            if !row.has_left() && !m.has_left() {
+                // A listing under way that trusts nothing held, or is the
+                // first, stays one: begun again as a `Relist` it kept bases
+                // from a past Hearth no longer has.
+                let reasons = [&row.listing, &m.listing].map(|l| l.as_ref().map(|l| l.reason));
+                let reason = [ListReason::Untrusted, ListReason::First]
+                    .into_iter()
+                    .find(|r| reasons.contains(&Some(*r)))
+                    .unwrap_or(ListReason::Relist);
+                if reason != ListReason::Relist {
+                    row.cursor = None;
+                }
                 row.caught_up = false;
                 row.listing = Some(Listing {
-                    reason: ListReason::Relist,
+                    reason,
                     page: None,
                     cursor: None,
                     generation: self.new_generation(),
@@ -616,6 +635,17 @@ impl<S: Store> Engine<S> {
                 if f.mount == m.id {
                     batch.push(Write::DelFolderList(f.mount, f.folder));
                 }
+            }
+            // Q1's marker names the mounts known before a lost database.
+            if let Some(known) = self.store.meta(MetaKey::LostDatabaseMounts)?
+                && known.lines().any(|id| id == m.id.0)
+            {
+                let ids: std::collections::BTreeSet<&str> = known
+                    .lines()
+                    .map(|id| if id == m.id.0 { info.id.0.as_str() } else { id })
+                    .collect();
+                let ids: Vec<&str> = ids.into_iter().collect();
+                batch.push(Write::PutMeta(MetaKey::LostDatabaseMounts, ids.join("\n")));
             }
             batch.push(Write::DelMount(m.id.clone()));
             self.wake.remove(&m.id);

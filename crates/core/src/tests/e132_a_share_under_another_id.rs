@@ -11,6 +11,8 @@
 
 use super::*;
 use crate::engine::Event;
+use crate::ids::MountId;
+use crate::store::{Store, Write};
 use crate::tree::ProblemKind;
 
 fn listed(e: &Engine<MemStore>) -> Vec<(ProblemKind, String)> {
@@ -186,4 +188,112 @@ fn e132_adas_changes_while_the_id_changes() {
     );
     assert!(w.fs.read_file(&["Team", "d", "new.txt"]).is_some());
     assert!(conflict_copies(&w).is_empty());
+}
+
+/// Two mounts of one root, held from an answer before (aa): one goes and
+/// the other stays (or both go, and one takes a third id). The folder that
+/// stays is synced as before, and nothing in it is removed.
+#[test]
+fn e132_one_of_two_mounts_of_a_folder_goes() {
+    let mut bad = Vec::new();
+    for renamed in [false, true] {
+        for (seed, what) in (13_240..).zip(EDITS) {
+            let (mut w, e) = a_share(seed);
+            let mut store = e.into_store();
+            let mut twin = store
+                .mounts()
+                .expect("readable")
+                .into_iter()
+                .find(|m| m.id.0 == "share:1")
+                .expect("held");
+            twin.id = MountId("share:5".into());
+            twin.local_path = vec!["Team (2)".into()];
+            store.apply(vec![Write::PutMount(twin)]).expect("ok");
+            let mut e = Engine::new(store, World::config(VolumeRules::LINUX)).expect("ok");
+            if renamed {
+                another_id(&mut w);
+            }
+            settle(&mut w, &mut e);
+            edits(&mut w, what);
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            bad.extend(wrong(&w, &e, what).map(|b| format!("renamed {renamed}, {b}")));
+        }
+    }
+    assert!(bad.is_empty(), "wrong: {bad:#?}");
+}
+
+/// The database is lost, the first answer names `share:1`, and the id
+/// changes after any number of steps: the equal folder is adopted all the
+/// same (Q1), and nothing goes up twice.
+#[test]
+fn e132_the_id_changes_after_a_lost_database() {
+    for steps in 0..12 {
+        let (mut w, e) = a_share(13_250);
+        drop(e);
+        let mut e =
+            Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
+        for _ in 0..steps {
+            step_or_wake(&mut w, &mut e);
+        }
+        another_id(&mut w);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(listed(&e), vec![], "after {steps} steps");
+        assert_converged(&w, &e);
+        assert!(conflict_copies(&w).is_empty(), "after {steps} steps");
+    }
+}
+
+/// Hearth is restored (its past is not to be trusted, R22) while the person
+/// has edited a file, and the id changes after any number of steps: both
+/// contents are kept.
+#[test]
+fn e132_the_id_changes_while_a_restored_hearth_is_listed() {
+    for steps in 0..14 {
+        let (mut w, mut e) = a_share(13_260);
+        w.fs.write(&["Team", "a.txt"], b"a edited here");
+        w.remote.new_storage_epoch("home:9", "e2");
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        for _ in 0..steps {
+            step_or_wake(&mut w, &mut e);
+        }
+        another_id(&mut w);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(listed(&e), vec![], "after {steps} steps");
+        assert_converged(&w, &e);
+        let here = w.fs.user_files();
+        assert!(
+            here.values().any(|c| c == b"a edited here")
+                && here.values().any(|c| c == b"b by ada"),
+            "after {steps} steps: {here:?}"
+        );
+    }
+}
+
+/// The id changes after any number of steps of a large file's upload.
+#[test]
+fn e132_the_id_changes_while_a_file_goes_up() {
+    let big: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+    for steps in 0..14 {
+        let (mut w, mut e) = a_share(13_270);
+        w.fs.write(&["Team", "d", "big.bin"], &big);
+        e.notify(Event::WatcherOverflow);
+        for _ in 0..steps {
+            step_or_wake(&mut w, &mut e);
+        }
+        another_id(&mut w);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        assert_eq!(listed(&e), vec![], "after {steps} steps");
+        assert_converged(&w, &e);
+        assert_eq!(
+            w.remote.read_path(&["Team", "d", "big.bin"]).as_deref(),
+            Some(&big[..]),
+            "after {steps} steps"
+        );
+        assert!(conflict_copies(&w).is_empty(), "after {steps} steps");
+    }
 }
