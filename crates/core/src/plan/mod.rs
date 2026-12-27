@@ -2732,20 +2732,12 @@ impl<'a> Planner<'a> {
         // One listed for a circle that was broken off, and removed by the
         // person since, is not left: it goes once its operation has ended
         // (listed as staying, it had the folder made again, empty: E123).
-        // A listing about to be decided again says nothing yet: the person
-        // may have ended its reason (E130). Nor does the hold of an item
-        // that is missing on the device: it is gone, or it is elsewhere.
+        // Nor one whose listing is over or will be (`listing_in_doubt`).
         if let Some(kind) = self.problems.get(&n)
             && rec.remote.is_some()
             && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
         {
-            let in_doubt = self.unconfirmed.contains(&n)
-                || self.is_dirty(n)?
-                || match kind {
-                    ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
-                    _ => kind.waits_for_the_slow_retry() && self.busy(n),
-                };
-            return Ok(if in_doubt {
+            return Ok(if self.listing_in_doubt(&rec, *kind)? {
                 Stays::InDoubt(n)
             } else {
                 Stays::Yes
@@ -2797,6 +2789,38 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// Whether the listing of an item inside a folder deleted locally says
+    /// nothing about where the item stays (E130):
+    ///
+    /// - it, or a folder it stands in on the device, is missing there and
+    ///   not confirmed gone: it is gone, or it is elsewhere;
+    /// - it is about to be decided again: the person may have ended the
+    ///   reason;
+    /// - the person moved it out, and the listing is for a moment only (the
+    ///   file is open in a program, say): its move is sent afterwards. An
+    ///   item Hearth put there, or one never here, does stay;
+    /// - `waits_for_a_name_that_goes`, and a slow retry that is out.
+    fn listing_in_doubt(&self, rec: &NodeRecord, kind: ProblemKind) -> StoreResult<bool> {
+        let n = rec.node;
+        if self.is_dirty(n)? || view::local_ancestor_in(self.store, n, self.unconfirmed)?.is_some() {
+            return Ok(true);
+        }
+        Ok(match kind {
+            ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
+            ProblemKind::InUse
+            | ProblemKind::Denied
+            | ProblemKind::StillChanging
+            | ProblemKind::HashMismatch
+            | ProblemKind::NoSpace
+            | ProblemKind::Stuck => {
+                rec.local.is_some()
+                    && rec.synced.is_some()
+                    && self.remote_place(rec)? == view::base_place(rec)
+            }
+            _ => kind.waits_for_the_slow_retry() && self.busy(n),
+        })
+    }
+
     /// Whether an item listed `name_clash` waits for a name whose holder
     /// has left it, is leaving it, or is to be decided again, or is missing
     /// on the device and not confirmed gone: the listing ends when the holder's leaving is sent, and says
@@ -2814,7 +2838,10 @@ impl<'a> Planner<'a> {
             let Some(holder) = self.listed_against.get(&cur) else {
                 return Ok(false);
             };
-            if self.unconfirmed.contains(holder) || self.busy(*holder) || self.is_dirty(*holder)? {
+            if self.busy(*holder)
+                || self.is_dirty(*holder)?
+                || view::local_ancestor_in(self.store, *holder, self.unconfirmed)?.is_some()
+            {
                 return Ok(true);
             }
             match self.problems.get(holder) {
