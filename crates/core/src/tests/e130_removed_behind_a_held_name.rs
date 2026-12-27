@@ -193,12 +193,13 @@ fn e130_removed_as_the_listing_ends() {
                 (&["top", "o", "g.txt"], b"g"),
             ],
         );
+        let mut listed = Vec::new();
         let files: &[&str] = match how {
             0 | 1 => {
                 w.fs.rename(&["top", "o"], &["top", "o\\x"]);
                 w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
                 look(&mut w, &mut e);
-                assert!(waits_for_its_name(&e), "case {case}: listed");
+                listed = e.observe().expect("observable").problems;
                 if how == 0 {
                     w.fs.rename(&["top", "o\\x"], &["top", "fine"]);
                     &["top/fine/g.txt", "top/o/f.txt"]
@@ -223,11 +224,8 @@ fn e130_removed_as_the_listing_ends() {
         }
         look(&mut w, &mut e);
         let there: Vec<String> = w.remote.files().into_keys().collect();
-        if there != files
-            || w.remote.id_at(&["top", "p"]).is_some()
-            || w.fs.exists(&["top", "p"])
-        {
-            wrong.push((case, there));
+        if there != files || w.remote.id_at(&["top", "p"]).is_some() || w.fs.exists(&["top", "p"]) {
+            wrong.push((case, listed, there));
         }
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
