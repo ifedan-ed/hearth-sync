@@ -1499,14 +1499,25 @@ impl<S: Store> Engine<S> {
                 Write::DelNode(n) => {
                     targets.insert(*n);
                     targets.insert(crate::store::WAIT_ANY);
+                    // Those listed for its name are decided again now: until
+                    // then their listing would read as a reason to stay (E130).
+                    let listed = self.blocked_on.iter().filter(|(_, holder)| *holder == n);
+                    woken.extend(
+                        listed
+                            .filter(|(l, _)| !removed.contains(l))
+                            .map(|(l, _)| Write::MarkDirty(*l)),
+                    );
                 }
                 Write::DelOp(_) => {
                     targets.insert(crate::store::WAIT_ANY);
                 }
-                // A node listed as a problem will not move: those waiting
-                // for it decide again.
+                // A node listed as a problem will not move, and one whose
+                // listing ends may: those waiting for it decide again.
                 Write::PutProblem(p) => {
                     targets.extend(p.subject.node());
+                }
+                Write::DelProblem(s) => {
+                    targets.extend(s.node());
                 }
                 _ => {}
             }
