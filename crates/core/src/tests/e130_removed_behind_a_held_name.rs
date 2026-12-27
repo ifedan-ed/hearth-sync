@@ -120,3 +120,59 @@ fn e130_removed_while_the_names_holder_is_held() {
         as_the_person_left_it(&w, &e, &files, "placed again");
     }
 }
+
+/// The soak's own order: the closed folder is opened, and another is closed
+/// again after each number of steps, so that some of what is missing is
+/// confirmed gone and some is not. `p` goes before the first opening, or while
+/// the second folder is closed.
+#[test]
+fn e130_removed_with_a_short_look_between_two_closed_folders() {
+    let mut wrong = Vec::new();
+    for cut in 0..60_usize {
+        for late in [false, true] {
+            let (mut w, mut e) = synced(
+                13_100 + cut as u64,
+                VolumeRules::LINUX,
+                &[
+                    (&["top", "p", "sub", "in", "f.txt"], b"f"),
+                    (&["top", "p", "x.txt"], b"x"),
+                    (&["top", "o", "g.txt"], b"g"),
+                    (&["one", "k.txt"], b"k"),
+                    (&["two", "m.txt"], b"m"),
+                ],
+            );
+            w.fs.denied.push(LocalPath::from_strs(&["one"]));
+            look(&mut w, &mut e);
+            w.fs.remove(&["top", "o"]);
+            w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
+            look(&mut w, &mut e);
+            if !late {
+                w.fs.remove(&["top", "p"]);
+                look(&mut w, &mut e);
+            }
+            w.fs.denied.clear();
+            e.notify(Event::OnlyAFullScanConfirms);
+            e.notify(Event::WatcherOverflow);
+            for _ in 0..cut {
+                step_or_wake(&mut w, &mut e);
+            }
+            w.fs.denied.push(LocalPath::from_strs(&["two"]));
+            if late {
+                w.fs.remove(&["top", "p"]);
+            }
+            look(&mut w, &mut e);
+            w.fs.rename(&["top", "o", "in"], &["top", "o", "again"]);
+            look(&mut w, &mut e);
+            w.fs.denied.clear();
+            look(&mut w, &mut e);
+            let there: Vec<String> = w.remote.files().into_keys().collect();
+            if there != ["one/k.txt", "top/o/again/f.txt", "two/m.txt"]
+                || w.remote.id_at(&["top", "p"]).is_some()
+                || w.fs.exists(&["top", "p"])
+            {
+                wrong.push((cut, late, there));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
