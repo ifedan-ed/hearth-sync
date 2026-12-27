@@ -1166,6 +1166,30 @@ impl<S: Store> Engine<S> {
         Ok(known)
     }
 
+    /// The folder under one of the engine's moving names that `dir` is, or
+    /// is in at any depth: it is on its way between two places.
+    fn on_its_way(&self, dir: NodeId, root: NodeId) -> EngineResult<Option<NodeId>> {
+        let mut cur = dir;
+        // No tree is deeper than its nodes; the bound only ends a walk
+        // through pictures that are not a tree.
+        for _ in 0..10_000 {
+            if cur == root {
+                return Ok(None);
+            }
+            let Some(l) = self.store.node(cur)?.and_then(|r| r.local) else {
+                return Ok(None);
+            };
+            if l.name.as_str().is_some_and(crate::names::is_moving_name) {
+                return Ok(Some(cur));
+            }
+            let Some(up) = l.parent else {
+                return Ok(None);
+            };
+            cur = up;
+        }
+        Ok(None)
+    }
+
     /// Reads one folder and brings the local picture in line with it.
     // One folder's read: 3.4's matching rules in their order, each settled
     // before the next.
@@ -1177,20 +1201,16 @@ impl<S: Store> Engine<S> {
             return Ok(());
         };
         // A folder under one of the engine's moving names is on its way
-        // between two places (R15's parking name): what is in it keeps its
-        // pictures and is read when the folder arrives (`op_move_local`
-        // queues that read). Read here, every item in it would sit below
-        // a name the ignore rules match (`*.hearthtmp`), go missing and be
-        // taken for deleted.
-        if dir != root
-            && dir_rec
-                .local
-                .as_ref()
-                .and_then(|l| l.name.as_str())
-                .is_some_and(crate::names::is_moving_name)
-        {
+        // between two places (R15's parking name): what is in it, at any
+        // depth, keeps its pictures and is read when the folder arrives
+        // (`op_move_local` queues that read). Read here, every item in it
+        // would sit below a name the ignore rules match (`*.hearthtmp`),
+        // go missing and be taken for deleted; or, Hearth having deleted
+        // the folder meanwhile, be held for a move that never ends, while
+        // the folder waits for it to go (E133).
+        if let Some(moving) = self.on_its_way(dir, root)? {
             // Not read: nothing is confirmed gone on such a scan.
-            self.parked.insert(dir);
+            self.parked.insert(moving);
             return Ok(());
         }
         self.parked.remove(&dir);
