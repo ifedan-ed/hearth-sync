@@ -879,9 +879,12 @@ place for the scanner while its node's local picture holds it, or while
 a move on the disk in the journal targets it (a crash between the rename
 and its record: the start's read finds the item there by rule 3, and the
 kept operation records it, `op_move_local`). A folder under such a name
-is not read inside while it waits (every item in it would sit below an
-ignored name and be taken for deleted); it is read through when it
-arrives. One that no node or operation names (a crash and a lost
+is not read inside while it waits, at any depth (every item in it would
+sit below an ignored name and be taken for deleted); it is read through
+when it arrives. One whose entry Hearth deletes meanwhile has nowhere to
+arrive: it takes a name of its own again, the one Hearth had it by or a
+conflict copy's of it, and the ordinary rows decide from there (E133).
+One that no node or operation names (a crash and a lost
 database) is the person's item with nothing left to name it: each file
 in it goes to `.hearthsync/recovered/`, listed `recovered`
 (`recover_stray_moving`, R14 with R17), and the emptied folders under

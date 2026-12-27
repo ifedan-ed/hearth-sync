@@ -125,6 +125,24 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E134 (an engine fault; no loss), found by the same round as E133 (the
+  core's `e134_*`). Two removals from the disk stood in the journal for files
+  held as missing. The rest check, which decides again what waits, ran only
+  with no step of the journal due, and these were due and held: thirty items
+  the person had deleted elsewhere stayed on Hearth, listed nowhere. A file
+  below a name that does not sync did the same for as long as it stood there.
+  Fixed: a step that waits for a held item does not hold the check back
+  (`Engine::none_can_run`).
+- E133 (an engine fault; no loss), found by the soak on 2026-12-27 (round 2 of
+  2+2+4 hours; the core's `e133_*`). A folder stood under a moving name (R15)
+  when Hearth deleted it. A folder inside it was read, its last files were
+  hidden by the moving name and held "in a folder this device is moving", and
+  the folder waited for them to go: the device never came to rest, and the
+  folder stayed. Fixed: nothing inside such a folder is read, at any depth.
+  Found with it: what the person changed or added in such a folder stayed
+  hidden under the moving name, or was planned again without end. Fixed: an
+  item Hearth deleted on its way takes a name of its own again first
+  (`Planner::back_to_a_name_of_its_own`).
 - E132 (an engine fault; no loss), found by a scene for Hearth's contract
   of 2026-12-27 (aa): an item shared with a person several times is one
   mount, and when the share that names it ends, its next id is in the same
