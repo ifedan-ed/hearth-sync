@@ -2798,7 +2798,8 @@ impl<'a> Planner<'a> {
     ///   reason;
     /// - the person moved it out, and the listing is for a moment only (the
     ///   file is open in a program, say): its move is sent afterwards. An
-    ///   item Hearth put there, or one never here, does stay;
+    ///   item Hearth put there, or one never here, does stay, and so does
+    ///   one listed `Stuck`: it may itself wait for this folder;
     /// - `waits_for_a_name_that_goes`, and a slow retry that is out.
     fn listing_in_doubt(&self, rec: &NodeRecord, kind: ProblemKind) -> StoreResult<bool> {
         let n = rec.node;
@@ -2812,11 +2813,11 @@ impl<'a> Planner<'a> {
             | ProblemKind::Denied
             | ProblemKind::StillChanging
             | ProblemKind::HashMismatch
-            | ProblemKind::NoSpace
-            | ProblemKind::Stuck => {
+            | ProblemKind::NoSpace => {
                 rec.local.is_some()
                     && rec.synced.is_some()
                     && self.remote_place(rec)? == view::base_place(rec)
+                    && self.local_move_is_sent(rec)?
             }
             _ => kind.waits_for_the_slow_retry() && self.busy(n),
         })
