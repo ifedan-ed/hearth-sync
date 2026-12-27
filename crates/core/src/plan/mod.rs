@@ -793,6 +793,9 @@ impl<'a> Planner<'a> {
         if let Some(root) = self.moved_into_a_removed_mount(&rec)? {
             return Ok(Decision::Wait(Some(root)));
         }
+        if let Some(back) = self.back_to_a_name_of_its_own(&rec, mount)? {
+            return Ok(back);
+        }
         // A mount that left is shut out by R6 below, also when its folder
         // is gone from the disk: then nothing of it is listed (E55).
         let absent = self.root_absent(mount)?;
@@ -4484,6 +4487,71 @@ impl<'a> Planner<'a> {
             Kind::File => file_condition(r),
         };
         Ok(condition.map(|c| Decision::Op(PlannedOp::new(OpKind::MoveRemote).cond(c).to(&place))))
+    }
+
+    /// An item under one of the engine's moving names that Hearth deleted
+    /// meanwhile goes on to no place of Hearth's any more: it takes a name
+    /// of its own again, where it stands, before anything is decided about
+    /// it. From there the ordinary rows remove it, or keep what the person
+    /// did in it: under the moving name nothing in it is read, and it would
+    /// have stayed there, hidden, for good (E133).
+    ///
+    /// The name is the one Hearth last had it by, which its base was given
+    /// as the entry went (`Engine::names_of_items_on_their_way`), or where
+    /// that is taken a conflict copy's of it.
+    fn back_to_a_name_of_its_own(
+        &self,
+        rec: &NodeRecord,
+        mount: &MountRow,
+    ) -> StoreResult<Option<Decision>> {
+        let is_moving = |n: &str| crate::names::is_moving_name(n);
+        let Some(l) = &rec.local else {
+            return Ok(None);
+        };
+        let (None, Some(parent)) = (&rec.remote, l.parent) else {
+            return Ok(None);
+        };
+        if !l.name.as_str().is_some_and(is_moving)
+            || mount.has_left()
+            || mount.root_node == rec.node
+        {
+            return Ok(None);
+        }
+        let last = rec.synced.as_ref().map(|s| s.name.clone());
+        let last = last.filter(|n| !is_moving(n));
+        let last = last.unwrap_or_else(|| format!("Moved item {}", rec.node.0));
+        let device = crate::names::device_label(&self.cfg.device_name);
+        for k in 0..100 {
+            let name = if k == 0 {
+                Some(last.clone())
+            } else {
+                crate::names::conflict_name(
+                    &last,
+                    &device,
+                    l.mtime_ns.div_euclid(1_000_000_000),
+                    k,
+                    self.name_bytes_max,
+                )
+            };
+            let Some(name) = name else {
+                break;
+            };
+            let key = key_of_str(&name, &self.cfg.volume);
+            if hold_refusal(&name, &self.cfg.volume, parent == self.root).is_none()
+                && self.store.local_child_by_key(parent, &key)?.is_none()
+                && self.ignored_holder(parent, &key).is_none()
+                && self.claim(parent, key, rec.node).is_none()
+            {
+                let place = Place {
+                    parent: Some(parent),
+                    name,
+                };
+                return Ok(Some(Decision::Op(
+                    PlannedOp::new(OpKind::MoveLocal).to(&place),
+                )));
+            }
+        }
+        Ok(None)
     }
 
     /// A place for an item in the folder `pn` under a name that is free

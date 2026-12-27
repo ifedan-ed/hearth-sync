@@ -1422,6 +1422,36 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// An item under one of the engine's moving names whose entry leaves
+    /// Hearth's picture: its base, which has the moving name too, takes the
+    /// name Hearth had it by. Nothing else would know that name when the
+    /// item is to have one of its own again (E133,
+    /// `Planner::back_to_a_name_of_its_own`).
+    fn names_of_items_on_their_way(&self, batch: &mut Batch) -> EngineResult<()> {
+        let mut named = Vec::new();
+        for w in batch.iter() {
+            let Write::DelRemote(n) = w else {
+                continue;
+            };
+            let decided = batch.iter().any(|x| match x {
+                Write::PutSynced(s) => s.node == *n,
+                Write::DelSynced(m) | Write::DelNode(m) => m == n,
+                _ => false,
+            });
+            let Some(rec) = self.store.node(*n)? else {
+                continue;
+            };
+            if let (false, Some(r), Some(mut s)) = (decided, rec.remote, rec.synced)
+                && crate::names::is_moving_name(&s.name)
+            {
+                s.name = r.name;
+                named.push(Write::PutSynced(s));
+            }
+        }
+        batch.extend(named);
+        Ok(())
+    }
+
     /// The listings by path below a folder follow that folder's listing
     /// for the encryption policy (I10: such a folder is listed once, as
     /// the folder; E97, the simulator's seed 90935, where a second
@@ -1521,6 +1551,7 @@ impl<S: Store> Engine<S> {
     fn commit(&mut self, mut batch: Batch) -> EngineResult<()> {
         let mut woken = Vec::new();
         self.locks_gone_with_their_entries(&mut batch)?;
+        self.names_of_items_on_their_way(&mut batch)?;
         self.path_listings_follow_a_policy_listing(&mut batch)?;
         let removed: BTreeSet<NodeId> = batch
             .iter()

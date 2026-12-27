@@ -122,25 +122,28 @@ fn e133_the_persons_work_in_a_folder_deleted_on_its_way() {
             for _ in 0..cut {
                 let _ = step_or_wake(&mut w, &mut e);
             }
-            let sub = [name.as_str(), "sub"];
-            if !w.fs.exists(&sub) {
+            let on = name.as_str();
+            if !w.fs.exists(&[on, "sub"]) {
                 continue;
             }
             match act {
-                0 => w.fs.write(&[name.as_str(), "sub", "1.txt"], b"the person's"),
-                1 => w.fs.write(&[name.as_str(), "sub", "new.txt"], b"the person's"),
-                2 => w.fs.write(&[name.as_str(), "new.txt"], b"the person's"),
+                0 => w.fs.write(&[on, "sub", "1.txt"], b"the person's"),
+                1 => w.fs.write(&[on, "sub", "new.txt"], b"the person's"),
+                2 => w.fs.write(&[on, "new.txt"], b"the person's"),
                 _ => {
-                    if w.fs.exists(&[name.as_str(), "sub", "2.txt"]) {
-                        w.fs.remove(&[name.as_str(), "sub", "2.txt"]);
+                    if w.fs.exists(&[on, "sub", "2.txt"]) {
+                        w.fs.remove(&[on, "sub", "2.txt"]);
                     }
                 }
             }
             the_folders_inside_are_read(&mut e, &name);
             settle(&mut w, &mut e);
             assert_eq!(moving(&w), None, "{what}: {:?}", w.fs.user_files().keys());
-            let kept = w.remote.files().into_values().any(|b| b == b"the person's");
-            assert_eq!(kept, act < 3, "{what}: {:?}", w.remote.files().keys());
+            let there = w.remote.files();
+            let kept: Vec<_> = there.iter().filter(|(_, b)| *b == b"the person's").collect();
+            assert_eq!(kept.len(), usize::from(act < 3), "{what}: {there:?}");
+            let named = kept.iter().all(|(p, _)| p.starts_with("A") || p.starts_with("B"));
+            assert!(named, "{what}: under a name of its own: {there:?}");
             let problems = e.observe().expect("observable").problems;
             assert!(problems.is_empty(), "{what}: {problems:?}");
             assert_converged(&w, &e);
