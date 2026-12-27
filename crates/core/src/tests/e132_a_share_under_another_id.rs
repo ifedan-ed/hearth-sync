@@ -231,8 +231,7 @@ fn e132_the_id_changes_after_a_lost_database() {
     for steps in 0..12 {
         let (mut w, e) = a_share(13_250);
         drop(e);
-        let mut e =
-            Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
+        let mut e = Engine::new(new_store(&mut w), World::config(VolumeRules::LINUX)).expect("ok");
         for _ in 0..steps {
             step_or_wake(&mut w, &mut e);
         }
@@ -266,8 +265,7 @@ fn e132_the_id_changes_while_a_restored_hearth_is_listed() {
         assert_converged(&w, &e);
         let here = w.fs.user_files();
         assert!(
-            here.values().any(|c| c == b"a edited here")
-                && here.values().any(|c| c == b"b by ada"),
+            here.values().any(|c| c == b"a edited here") && here.values().any(|c| c == b"b by ada"),
             "after {steps} steps: {here:?}"
         );
     }

@@ -575,9 +575,7 @@ impl<S: Store> Engine<S> {
         answered: &[crate::remote::MountInfo],
     ) -> EngineResult<()> {
         let mut going = self.store.mounts()?;
-        going.retain(|m| {
-            Some(m.root_node) != self.root && !answered.iter().any(|i| i.id == m.id)
-        });
+        going.retain(|m| Some(m.root_node) != self.root && !answered.iter().any(|i| i.id == m.id));
         // One still synced before one that left earlier.
         going.sort_by_key(MountRow::has_left);
         for m in going {
