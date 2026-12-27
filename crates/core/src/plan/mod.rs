@@ -4496,18 +4496,23 @@ impl<'a> Planner<'a> {
     /// did in it: under the moving name nothing in it is read, and it would
     /// have stayed there, hidden, for good (E133).
     ///
+    /// A file the person did not change is not moved first: it leaves by
+    /// the ordinary row, counted with the other removals, so that the answer
+    /// "keep" to the mass-removal question covers it.
+    ///
     /// The name is the one Hearth last had it by, which its base was given
     /// as the entry went (`Engine::names_of_items_on_their_way`), or where
-    /// that is taken a conflict copy's of it.
+    /// that is taken a conflict copy's of it. Where nothing says that name
+    /// any more (the base was dropped, Hearth restored from a backup), or
+    /// this device cannot hold it or leaves it out of sync, it is a plain
+    /// one that says what happened.
     fn back_to_a_name_of_its_own(
         &self,
         rec: &NodeRecord,
         mount: &MountRow,
     ) -> StoreResult<Option<Decision>> {
         let is_moving = |n: &str| crate::names::is_moving_name(n);
-        let (Some(l), None, Some(s)) = (&rec.local, &rec.remote, &rec.synced) else {
-            // Without a base (Hearth's history is not trusted any more) its
-            // entry may still be listed: nothing says that it is gone.
+        let (Some(l), None) = (&rec.local, &rec.remote) else {
             return Ok(None);
         };
         let Some(parent) = l.parent else {
@@ -4519,11 +4524,31 @@ impl<'a> Planner<'a> {
         {
             return Ok(None);
         }
-        let last = if is_moving(&s.name) {
-            format!("Moved item {}", rec.node.0)
-        } else {
-            s.name.clone()
+        if let Some(s) = &rec.synced
+            && l.kind == Kind::File
+            && (l.hash.is_none() || l.hash == s.hash)
+        {
+            return Ok(None);
+        }
+        // The folder's path without the moving names in it, which every
+        // ignore list leaves out.
+        let folder = view::local_path(self.store, parent)?.unwrap_or_else(|| LocalPath(Vec::new()));
+        let folder: Vec<&str> = folder
+            .0
+            .iter()
+            .filter_map(crate::names::LocalName::as_str)
+            .filter(|n| !is_moving(n))
+            .collect();
+        let holdable = |n: &str| {
+            let mut path = folder.clone();
+            path.push(n);
+            hold_refusal(n, &self.cfg.volume, parent == self.root).is_none()
+                && !self.ignore.is_ignored(&path, l.kind == Kind::Folder)
         };
+        let last = rec.synced.as_ref().map(|s| s.name.clone());
+        let last = last
+            .filter(|n| !is_moving(n) && holdable(n))
+            .unwrap_or_else(|| format!("Moved item {}", rec.node.0));
         let device = crate::names::device_label(&self.cfg.device_name);
         for k in 0..100 {
             let name = if k == 0 {
@@ -4541,15 +4566,15 @@ impl<'a> Planner<'a> {
                 break;
             };
             let key = key_of_str(&name, &self.cfg.volume);
-            if hold_refusal(&name, &self.cfg.volume, parent == self.root).is_none()
-                && self.store.local_child_by_key(parent, &key)?.is_none()
+            let place = Place {
+                parent: Some(parent),
+                name,
+            };
+            if self.store.local_child_by_key(parent, &key)?.is_none()
                 && self.ignored_holder(parent, &key).is_none()
+                && !self.at_a_pending_mount_place(&place)?
                 && self.claim(parent, key, rec.node).is_none()
             {
-                let place = Place {
-                    parent: Some(parent),
-                    name,
-                };
                 return Ok(Some(Decision::Op(
                     PlannedOp::new(OpKind::MoveLocal).to(&place),
                 )));

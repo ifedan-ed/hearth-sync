@@ -275,6 +275,10 @@ impl Fail {
     }
 }
 
+/// How often the removal of a folder is tried while a folder above it is on
+/// its way between two places (`Engine::op_remove_local_folder`).
+const TRIES_ON_ITS_WAY: u32 = 10;
+
 /// Whether a creation's file on the device is as its operation planned
 /// it: hashed, with the content planned, at the folder and the name (in
 /// NFC, as Hearth compares names) it is to be made at.
@@ -5199,6 +5203,23 @@ impl<S: Store> Engine<S> {
         }
         match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => finish(self, env),
+            // Something that does not sync has the name (a link, say), which
+            // no plan sees: the item going back to a name of its own takes
+            // one that is free on the disk.
+            Err(FsError::Exists) if back => {
+                let (Some(parent), Some(dir), Some(asked)) =
+                    (op.target_parent, to.parent(), op.target_name.clone())
+                else {
+                    return fail(Fail::replan());
+                };
+                match self.local_conflict_name(env, parent, &dir, &asked, l.mtime_ns)? {
+                    Some(free) => {
+                        op.target_name = Some(free);
+                        Ok(Outcome::Continue(vec![Write::PutOp(op)]))
+                    }
+                    None => fail(Fail::new(Failure::Retry { after_s: None })),
+                }
+            }
             Err(FsError::Exists) => fail(Fail::replan().rescan(op.target_parent)),
             // The item was at its old name a moment ago (the look above),
             // so what is not there is the folder it goes into: the person
@@ -5805,12 +5826,14 @@ impl<S: Store> Engine<S> {
                 // In a folder on its way between two places nothing is read,
                 // and the moving name in its path says of nothing in it that
                 // it is ignored: what is inside is not known until the folder
-                // has a name of its own, and the removal is tried again
+                // has a name of its own, and the removal is tried again, a
+                // few times: the way may be barred for long, and then it is
+                // listed, never left to try for good
                 // (E133: a file the person had moved in was taken for an
                 // ignored one, and the folder listed for it for good).
                 let on_its_way =
                     |n: &LocalName| n.as_str().is_some_and(crate::names::is_moving_name);
-                if path.0.iter().any(on_its_way) {
+                if op.attempt < TRIES_ON_ITS_WAY && path.0.iter().any(on_its_way) {
                     return fail(Fail::new(Failure::Retry { after_s: None }));
                 }
                 // Something the engine does not sync is inside (ignored

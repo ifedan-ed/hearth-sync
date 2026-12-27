@@ -6,7 +6,7 @@
 //! go, and the files for the folder to arrive.
 
 use super::*;
-use crate::engine::Event;
+use crate::engine::{Event, PauseReason, StepOutcome};
 use crate::names::LocalPath;
 
 /// The folder at the root under one of the engine's moving names, if any.
@@ -21,9 +21,17 @@ fn moving(w: &World) -> Option<String> {
 
 /// Two folders that trade names on Hearth, one of them on its way.
 fn one_on_its_way(seed: u64, told: bool) -> (World, Engine<MemStore>, String) {
+    one_on_its_way_on(seed, told, VolumeRules::LINUX)
+}
+
+fn one_on_its_way_on(
+    seed: u64,
+    told: bool,
+    rules: VolumeRules,
+) -> (World, Engine<MemStore>, String) {
     let (mut w, mut e) = synced(
         seed,
-        VolumeRules::LINUX,
+        rules,
         &[
             (&["A", "sub", "1.txt"], b"a1"),
             (&["A", "sub", "2.txt"], b"a2"),
@@ -176,5 +184,189 @@ fn e133_a_file_moved_into_a_folder_deleted_on_its_way() {
             assert!(kept, "{what}: {:?}", w.remote.files().keys());
             assert_converged(&w, &e);
         }
+    }
+}
+
+fn restarted(e: Engine<MemStore>) -> Engine<MemStore> {
+    let cfg = e.config().clone();
+    Engine::new(e.into_store(), cfg).expect("valid settings")
+}
+
+/// What the person wrote in it is on Hearth, once, and in a folder with a
+/// name of its own.
+fn the_persons_file_is_kept(w: &World, e: &Engine<MemStore>, what: &str) {
+    assert_eq!(moving(w), None, "{what}: {:?}", w.fs.user_files().keys());
+    let there = w.remote.files();
+    let kept = there.values().filter(|b| *b == b"the person's").count();
+    assert_eq!(kept, 1, "{what}: {there:?}");
+    assert_converged(w, e);
+}
+
+/// The engine stops at any step after the deletion.
+#[test]
+fn e133_a_stop_while_a_deleted_folder_is_on_its_way() {
+    for edited in [false, true] {
+        for cut in 0..40 {
+            let what = format!("edited {edited}, stopped after {cut} steps");
+            let (mut w, mut e, name) = one_on_its_way(13_304, false);
+            if edited {
+                w.fs.write(&[name.as_str(), "sub", "1.txt"], b"the person's");
+            }
+            w.remote.client_delete(&["A"]);
+            w.remote.client_delete(&["B"]);
+            e.notify(Event::RemoteHint);
+            for _ in 0..cut {
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            e = restarted(e);
+            settle(&mut w, &mut e);
+            if edited {
+                the_persons_file_is_kept(&w, &e, &what);
+            } else {
+                assert_eq!(moving(&w), None, "{what}");
+                assert_eq!(w.fs.user_files().len(), 1, "{what}");
+                assert_converged(&w, &e);
+            }
+        }
+    }
+}
+
+/// Hearth is restored from a backup that does not have the folder: its
+/// entry goes and its base with it.
+#[test]
+fn e133_hearth_restored_while_a_folder_is_on_its_way() {
+    for cut in [0, 1, 3, 6, 10] {
+        let what = format!("after {cut} steps");
+        let (mut w, mut e, name) = one_on_its_way(13_305, false);
+        w.fs.write(&[name.as_str(), "sub", "1.txt"], b"the person's");
+        w.remote.client_delete(&["A"]);
+        w.remote.client_delete(&["B"]);
+        w.remote.new_epoch("restored");
+        e.notify(Event::RemoteHint);
+        for _ in 0..cut {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        settle(&mut w, &mut e);
+        the_persons_file_is_kept(&w, &e, &what);
+    }
+}
+
+/// A link stands at both names it could take: no plan sees a link.
+#[test]
+fn e133_a_link_has_the_name_it_would_take() {
+    for told in [false, true] {
+        let (mut w, mut e, name) = one_on_its_way(13_306, told);
+        w.fs.write(&[name.as_str(), "sub", "1.txt"], b"the person's");
+        w.remote.client_delete(&["A"]);
+        w.remote.client_delete(&["B"]);
+        for at in ["A", "B"] {
+            if w.fs.exists(&[at]) {
+                w.fs.remove(&[at]);
+            }
+            w.fs.symlink(&[at], "W");
+        }
+        e.notify(Event::RemoteHint);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(moving(&w), None, "told {told}");
+        let there = w.remote.files();
+        assert!(
+            there.values().any(|b| b == b"the person's"),
+            "told {told}: {there:?}"
+        );
+    }
+}
+
+/// Hearth gave it a name this device cannot hold before deleting it.
+#[test]
+fn e133_a_name_this_device_cannot_hold() {
+    for edited in [false, true] {
+        let what = format!("edited {edited}");
+        let (mut w, mut e, name) = one_on_its_way_on(13_307, false, VolumeRules::WINDOWS);
+        if edited {
+            w.fs.write(&[name.as_str(), "sub", "1.txt"], b"the person's");
+        }
+        w.remote.client_move(&["A"], &["a:1"]);
+        w.remote.client_move(&["B"], &["b:1"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        w.remote.client_delete(&["a:1"]);
+        w.remote.client_delete(&["b:1"]);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        if edited {
+            the_persons_file_is_kept(&w, &e, &what);
+        } else {
+            assert_eq!(moving(&w), None, "{what}");
+            assert_converged(&w, &e);
+        }
+    }
+}
+
+/// Two files that trade names, one of them on its way, and Hearth deletes
+/// more than the device removes without asking: "keep" keeps that one too.
+/// With no question, one the person edited goes up again.
+#[test]
+fn e133_a_file_deleted_on_its_way() {
+    for keep in [false, true] {
+        let mut files: Vec<(Vec<String>, Vec<u8>)> = Vec::new();
+        for n in ["x.txt", "y.txt", "1.txt", "2.txt", "3.txt"] {
+            files.push((vec!["d".into(), n.into()], n.as_bytes().to_vec()));
+        }
+        let (mut w, e) = setup(13_308, VolumeRules::LINUX);
+        let mut cfg = e.config().clone();
+        cfg.mass_change_count = if keep { 2 } else { 100 };
+        let mut e = Engine::new(e.into_store(), cfg).expect("valid settings");
+        w.remote.client_write_new_files(&files);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        w.remote.client_move(&["d", "x.txt"], &["d", "t.txt"]);
+        w.remote.client_move(&["d", "y.txt"], &["d", "x.txt"]);
+        w.remote.client_move(&["d", "t.txt"], &["d", "y.txt"]);
+        e.notify(Event::RemoteHint);
+        let on_its_way = |w: &World| {
+            let files = w.fs.files();
+            let mut names = files.iter().filter_map(|f| f.path.0.last());
+            names
+                .find(|n| n.as_str().is_some_and(crate::names::is_moving_name))
+                .map(crate::names::LocalName::display)
+        };
+        let mut steps = 0;
+        while on_its_way(&w).is_none() {
+            let _ = step_or_wake(&mut w, &mut e);
+            steps += 1;
+            assert!(steps < BOUND, "neither was parked");
+        }
+        let name = on_its_way(&w).expect("just seen");
+        if !keep {
+            w.fs.write(&["d", name.as_str()], b"the person's");
+            e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+        }
+        for (path, _) in &files {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            w.remote.client_delete(&path);
+        }
+        e.notify(Event::RemoteHint);
+        if keep {
+            let mut steps = 0;
+            let token = loop {
+                if let StepOutcome::Paused(PauseReason::MassChange(v)) =
+                    step_or_wake(&mut w, &mut e)
+                {
+                    break v.token;
+                }
+                steps += 1;
+                assert!(steps < BOUND, "no question");
+            };
+            e.keep_mass_change(token).expect("ok");
+        }
+        settle(&mut w, &mut e);
+        assert_eq!(on_its_way(&w), None, "keep {keep}");
+        let kept = w.remote.files();
+        assert_eq!(kept.len(), if keep { 5 } else { 1 }, "keep {keep}: {kept:?}");
+        if !keep {
+            assert!(kept.values().all(|b| b == b"the person's"), "{kept:?}");
+        }
+        assert_converged(&w, &e);
     }
 }
