@@ -2844,7 +2844,10 @@ impl<'a> Planner<'a> {
             key(self.local_place(holder)),
             key(self.remote_place(holder)?),
         ];
-        Ok(there.iter().flatten().any(|h| here.iter().flatten().any(|m| m == h)))
+        Ok(there
+            .iter()
+            .flatten()
+            .any(|h| here.iter().flatten().any(|m| m == h)))
     }
 
     /// Whether a folder deleted locally can go from Hearth in one request:

@@ -177,9 +177,13 @@ fn e130_removed_with_a_short_look_between_two_closed_folders() {
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
 
-/// The listing's reason ends and `p` goes between two looks: `o` stood under
-/// a name Hearth refuses and gets a good one, or is removed; or `sub` itself
-/// stood under such a name (the review of the first fix, findings 1 and 3).
+/// Where `sub` goes when the name it was given is kept on Hearth by an item
+/// that cannot leave it (R11).
+const ASIDE: &str = "top/o (conflict Laptop, 1970-01-01 00.00.01)/f.txt";
+
+/// The listing's reason ends and `p` goes between two looks: `sub` stood
+/// under a name Hearth refuses and gets a good one (the review of the first
+/// fix, finding 3), or `o` did, and gets a good one or is removed.
 #[test]
 fn e130_removed_as_the_listing_ends() {
     let mut wrong = Vec::new();
@@ -202,10 +206,10 @@ fn e130_removed_as_the_listing_ends() {
                 listed = e.observe().expect("observable").problems;
                 if how == 0 {
                     w.fs.rename(&["top", "o\\x"], &["top", "fine"]);
-                    &["top/fine/g.txt", "top/o/f.txt"]
+                    &["top/fine/g.txt", ASIDE]
                 } else {
                     w.fs.remove(&["top", "o\\x"]);
-                    &["top/o/f.txt"]
+                    &[ASIDE]
                 }
             }
             _ => {
