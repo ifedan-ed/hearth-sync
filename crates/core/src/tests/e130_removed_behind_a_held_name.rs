@@ -299,3 +299,69 @@ fn e130_removed_while_only_hints_are_read() {
     }
     assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
 }
+
+/// The soak of 2026-12-27: `sub` waits for its new name, `p` is confirmed
+/// removed, and then `sub` goes too while another folder is closed: it is
+/// listed as held ("it may be in there"), which is no reason to stay.
+#[test]
+fn e130_removed_and_then_the_moved_folder_is_held() {
+    let mut wrong = Vec::new();
+    for case in 0..240_u64 {
+        let (cut, full, late) = (case / 4, case & 1 != 0, case & 2 != 0);
+        let (mut w, mut e) = synced(
+            13_500 + case,
+            VolumeRules::LINUX,
+            &[
+                (&["top", "p", "sub", "f.txt"], b"f"),
+                (&["top", "o", "g.txt"], b"g"),
+                (&["one", "k.txt"], b"k"),
+                (&["two", "m.txt"], b"m"),
+            ],
+        );
+        let hint = |e: &mut Engine<MemStore>, p: &[&str]| {
+            e.notify(Event::FolderChanged(LocalPath::from_strs(p)));
+            if full {
+                e.notify(Event::WatcherOverflow);
+            }
+        };
+        e.notify(Event::OnlyAFullScanConfirms);
+        w.fs.denied.push(LocalPath::from_strs(&["one"]));
+        hint(&mut e, &["one"]);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["top", "o"]);
+        w.fs.rename(&["top", "p", "sub"], &["top", "o"]);
+        if !late {
+            w.fs.remove(&["top", "p"]);
+        }
+        hint(&mut e, &["top"]);
+        settle(&mut w, &mut e);
+        w.fs.denied.clear();
+        if late {
+            w.fs.remove(&["top", "p"]);
+        }
+        hint(&mut e, &["one"]);
+        hint(&mut e, &["top"]);
+        for _ in 0..cut {
+            step_or_wake(&mut w, &mut e);
+        }
+        w.fs.remove(&["top", "o"]);
+        w.fs.denied.push(LocalPath::from_strs(&["two"]));
+        hint(&mut e, &["top"]);
+        hint(&mut e, &["two"]);
+        settle(&mut w, &mut e);
+        let back = w.fs.exists(&["top", "p"]);
+        w.fs.denied.clear();
+        hint(&mut e, &["two"]);
+        settle(&mut w, &mut e);
+        look(&mut w, &mut e);
+        let there: Vec<String> = w.remote.files().into_keys().collect();
+        if back
+            || there != ["one/k.txt", "two/m.txt"]
+            || w.remote.id_at(&["top", "p"]).is_some()
+            || w.fs.exists(&["top", "p"])
+        {
+            wrong.push((cut, full, late, back, there));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}

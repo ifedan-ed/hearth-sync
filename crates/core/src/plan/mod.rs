@@ -2733,12 +2733,14 @@ impl<'a> Planner<'a> {
         // person since, is not left: it goes once its operation has ended
         // (listed as staying, it had the folder made again, empty: E123).
         // A listing about to be decided again says nothing yet: the person
-        // may have ended its reason (E130).
+        // may have ended its reason (E130). Nor does the hold of an item
+        // that is missing on the device: it is gone, or it is elsewhere.
         if let Some(kind) = self.problems.get(&n)
             && rec.remote.is_some()
             && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
         {
-            let in_doubt = self.is_dirty(n)?
+            let in_doubt = self.unconfirmed.contains(&n)
+                || self.is_dirty(n)?
                 || match kind {
                     ProblemKind::NameClash => self.waits_for_a_name_that_goes(n)?,
                     _ => kind.waits_for_the_slow_retry() && self.busy(n),
