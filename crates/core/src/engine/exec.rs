@@ -5802,6 +5802,17 @@ impl<S: Store> Engine<S> {
                 }
             }
             Err(FsError::NotEmpty) => {
+                // In a folder on its way between two places nothing is read,
+                // and the moving name in its path says of nothing in it that
+                // it is ignored: what is inside is not known until the folder
+                // has a name of its own, and the removal is tried again
+                // (E133: a file the person had moved in was taken for an
+                // ignored one, and the folder listed for it for good).
+                let on_its_way =
+                    |n: &LocalName| n.as_str().is_some_and(crate::names::is_moving_name);
+                if path.0.iter().any(on_its_way) {
+                    return fail(Fail::new(Failure::Retry { after_s: None }));
+                }
                 // Something the engine does not sync is inside (ignored
                 // files): the folder stays, holding just them (3.14).
                 let entries = match self.outside(env)?.fs.list_dir(&path) {
