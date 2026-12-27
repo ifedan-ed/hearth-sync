@@ -4521,6 +4521,9 @@ impl<'a> Planner<'a> {
         if !l.name.as_str().is_some_and(is_moving)
             || mount.has_left()
             || mount.root_node == rec.node
+            // With the mount's folder removed from the device there is
+            // nothing to move, and the item waits with the mount.
+            || self.root_absent(mount)?
         {
             return Ok(None);
         }
@@ -4550,6 +4553,7 @@ impl<'a> Planner<'a> {
             .filter(|n| !is_moving(n) && holdable(n))
             .unwrap_or_else(|| format!("Moved item {}", rec.node.0));
         let device = crate::names::device_label(&self.cfg.device_name);
+        let volume_max = self.cfg.volume.max_name_bytes.unwrap_or(usize::MAX);
         for k in 0..100 {
             let name = if k == 0 {
                 Some(last.clone())
@@ -4559,7 +4563,7 @@ impl<'a> Planner<'a> {
                     &device,
                     l.mtime_ns.div_euclid(1_000_000_000),
                     k,
-                    self.name_bytes_max,
+                    self.name_bytes_max.min(volume_max),
                 )
             };
             let Some(name) = name else {

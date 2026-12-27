@@ -8,6 +8,7 @@
 use super::*;
 use crate::engine::{Event, PauseReason, StepOutcome};
 use crate::names::LocalPath;
+use crate::tree::ProblemKind;
 
 /// The folder at the root under one of the engine's moving names, if any.
 fn moving(w: &World) -> Option<String> {
@@ -175,7 +176,11 @@ fn e133_a_file_moved_into_a_folder_deleted_on_its_way() {
                 let _ = step_or_wake(&mut w, &mut e);
             }
             // Once its move is on Hearth, the file is deleted with the folder.
-            let sent = !w.remote.files().contains_key("W/keep.txt");
+            let before = w.remote.files();
+            let at = before.iter().find(|(_, b)| *b == b"keep").map(|(p, _)| p);
+            let at = at.unwrap_or_else(|| panic!("{what}: lost: {before:?}"));
+            let sent = at != "W/keep.txt";
+            assert!(!sent || at.starts_with(['A', 'B']), "{what}: {at}");
             w.remote.client_delete(&["A"]);
             w.remote.client_delete(&["B"]);
             e.notify(Event::RemoteHint);
@@ -375,4 +380,68 @@ fn e133_a_file_deleted_on_its_way() {
         }
         assert_converged(&w, &e);
     }
+}
+
+/// The folder on its way is in a share, and the person removes the share's
+/// folder from the device before Hearth deletes it: nothing is sent, the
+/// device comes to rest, and the share's folder alone is listed.
+#[test]
+fn e133_the_shares_folder_is_removed_while_one_in_it_is_on_its_way() {
+    let (mut w, mut e) = setup(13_309, VolumeRules::LINUX);
+    w.remote
+        .add_mount("team:1", "share", "team:1", "team", "ada");
+    for at in ["A", "B"] {
+        w.remote.client_write(&["team", at, "1.txt"], at.as_bytes());
+    }
+    w.remote.client_write(&["team", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    for (from, to) in [("A", "C"), ("B", "A"), ("C", "B")] {
+        w.remote.client_move(&["team", from], &["team", to]);
+    }
+    e.notify(Event::RemoteHint);
+    let on_its_way = |w: &World| {
+        let files = w.fs.files();
+        let mut names = files.iter().filter_map(|f| f.path.0.get(1));
+        names.any(|n| n.as_str().is_some_and(crate::names::is_moving_name))
+    };
+    let mut steps = 0;
+    while !on_its_way(&w) {
+        let _ = step_or_wake(&mut w, &mut e);
+        steps += 1;
+        assert!(steps < BOUND, "neither was parked");
+    }
+    w.fs.remove(&["team"]);
+    let from = w.remote.log.len();
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    w.remote.client_delete(&["team", "A"]);
+    w.remote.client_delete(&["team", "B"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.clock.advance(3_600_000_000_000);
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    let asked = &w.remote.log[from..];
+    assert!(
+        !asked
+            .iter()
+            .any(|r| r.starts_with("delete") || r.starts_with("move") || r == "make_folder"),
+        "{asked:?}"
+    );
+    assert_eq!(
+        w.remote.read_path(&["team", "keep.txt"]).as_deref(),
+        Some(&b"keep"[..])
+    );
+    let listed: Vec<_> = e
+        .observe()
+        .expect("observable")
+        .problems
+        .into_iter()
+        .map(|p| (p.kind, p.path))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![(ProblemKind::MountRootMissing, "team".to_owned())]
+    );
 }
