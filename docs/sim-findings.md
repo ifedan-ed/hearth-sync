@@ -129,8 +129,9 @@ trace of one or two seeds):
   of 2026-12-27 (aa): an item shared with a person several times is one
   mount, and when the share that names it ends, its next id is in the same
   answer with the same storage and root. The engine took it for a new mount,
-  gave it the root node of the one that left, and never came to rest.
-  Fixed: the held mount takes the new id with all that is held of it and is
+  gave it the root node of the one that left, and what the person added,
+  renamed or edited in the folder did not go up, mostly with nothing listed
+  (six of twelve cases). Fixed: the held mount takes the new id with all that is held of it and is
   listed again (`mounts_under_another_id`;
   `tests::e132_a_share_under_another_id`).
 - E130 (an engine fault; no loss), found by the soak on 2026-12-26 (round 12

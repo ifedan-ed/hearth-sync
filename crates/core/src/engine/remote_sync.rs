@@ -558,8 +558,9 @@ impl<S: Store> Engine<S> {
     ///
     /// Taken for a mount of its own, the new one had the root node of the
     /// one that left (`new_mount` finds it by its entry): one node was the
-    /// root of a synced and of a shut-out mount, and the engine never came
-    /// to rest (E132).
+    /// root of a synced and of a shut-out mount, and what the person added,
+    /// renamed or edited there did not go up, mostly with nothing listed
+    /// (E132).
     ///
     /// A batch of its own, before the answer is acted on: a stop after it
     /// leaves a mount to be listed, and the answer's tag is not yet kept.
