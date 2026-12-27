@@ -33,8 +33,9 @@
 //!   of another item has to be placed where that change is made. The
 //!   check runs whenever nothing can run now: nothing to plan, nothing
 //!   missing, and no operation of the journal due (one that waits for its
-//!   retry, a mount held back for days, does not hold the check back: the
-//!   review of the simplification, finding 2).
+//!   retry, a mount held back for days, or for an item held as missing,
+//!   does not hold the check back: the review of the simplification,
+//!   finding 2; E134).
 //! - The rest check wakes an item at most once until the engine rests or
 //!   does other work than planning (`rest_woken`): should the check and the pass ever disagree about an
 //!   item, the pass's answer stands and the engine still comes to rest
@@ -266,9 +267,10 @@ impl<S: Store> Engine<S> {
         let nothing_to_plan = nothing_missing && self.store.dirty(None, 1)?.is_empty();
         let at_rest = ops.is_empty() && nothing_to_plan;
         // Nothing can run now: the journal holds only operations that wait
-        // for their retry. The rest check runs then too (finding 2).
+        // for their retry or for an item that is held. The rest check runs
+        // then too (finding 2; E134).
         let due_at = self.timeline.now(env.clock);
-        let quiet = nothing_to_plan && ops.iter().all(|o| !o.runnable_at(due_at));
+        let quiet = nothing_to_plan && self.none_can_run(&ops, due_at)?;
         let mut rest_wakes: Vec<NodeId> = Vec::new();
         {
             let mut planner = Planner::new(

@@ -124,6 +124,41 @@ impl<S: Store> Engine<S> {
         self.not_held(runnable, listing, now)
     }
 
+    /// Whether an operation waits for one of the items `missing` to be found
+    /// or confirmed gone (`not_held` says why).
+    fn waits_for_a_missing(&self, op: &OpRow, missing: &BTreeSet<NodeId>) -> EngineResult<bool> {
+        if matches!(
+            op.state,
+            OpState::Swapping | OpState::Swapped | OpState::Restoring | OpState::Aborting
+        ) {
+            return Ok(false);
+        }
+        if view::local_ancestor_in(&self.store, op.node, missing)?.is_some() {
+            return Ok(true);
+        }
+        Ok(match op.target_parent {
+            Some(p) => view::local_ancestor_in(&self.store, p, missing)?.is_some(),
+            None => false,
+        })
+    }
+
+    /// Whether none of these operations can run now: each waits for its
+    /// retry, or for an item held as missing, listed, which may stay so for
+    /// as long as the person leaves it (E134).
+    pub(super) fn none_can_run(&self, ops: &[OpRow], now: i64) -> EngineResult<bool> {
+        let held: BTreeSet<NodeId> = if self.missing_is_held() {
+            self.missing.keys().copied().collect()
+        } else {
+            BTreeSet::new()
+        };
+        for op in ops.iter().filter(|o| o.runnable_at(now)) {
+            if held.is_empty() || !self.waits_for_a_missing(op, &held)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// The runnable operations (in id order) less those a hold of the
     /// engine's keeps back now (the module's list), in the same order.
     fn not_held(&self, ops: Vec<OpRow>, listing: bool, now: i64) -> EngineResult<Vec<OpRow>> {
@@ -152,17 +187,7 @@ impl<S: Store> Engine<S> {
             let missing: BTreeSet<NodeId> = self.missing.keys().copied().collect();
             let mut free = Vec::with_capacity(ready.len());
             for op in ready {
-                let holdable = !matches!(
-                    op.state,
-                    OpState::Swapping | OpState::Swapped | OpState::Restoring | OpState::Aborting
-                );
-                let mut on_the_way = view::local_ancestor_in(&self.store, op.node, &missing)?;
-                if on_the_way.is_none()
-                    && let Some(p) = op.target_parent
-                {
-                    on_the_way = view::local_ancestor_in(&self.store, p, &missing)?;
-                }
-                if !(holdable && on_the_way.is_some()) {
+                if !self.waits_for_a_missing(&op, &missing)? {
                     free.push(op);
                 }
             }
