@@ -10,6 +10,7 @@ use super::delta_review::{power_cut, restart};
 use super::*;
 use crate::engine::Event;
 use crate::names::LocalPath;
+use crate::tree::ProblemKind;
 
 /// `top/p/m/sub/in/f.txt` and `top/p/old.txt`, synced.
 fn world(seed: u64) -> (World, Engine<MemStore>) {
@@ -47,6 +48,12 @@ fn folders(w: &World) -> Vec<String> {
     let here: Vec<String> = w.fs.user_folders().into_iter().collect();
     assert_eq!(here, there, "folders on the disk and on Hearth");
     here
+}
+
+/// Whether something of the person's stands under one of the engine's names.
+fn hidden(w: &World) -> bool {
+    let files = w.fs.files();
+    files.iter().any(|f| f.path.display().contains(".moving."))
 }
 
 fn nothing_listed(e: &Engine<MemStore>) {
@@ -174,8 +181,7 @@ fn e137_into_a_new_folder_of_the_removed_ones_name() {
 #[test]
 fn e137_two_leave_the_removed_folder() {
     let (mut w, mut e) = world(13_706);
-    w.remote
-        .client_write(&["top", "p", "q", "two.txt"], b"two");
+    w.remote.client_write(&["top", "p", "q", "two.txt"], b"two");
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     w.remote.client_move(&["top", "p", "q"], &["top", "z"]);
@@ -247,10 +253,7 @@ fn e137_the_person_works_in_it_meanwhile() {
                 files.keys().any(|n| n.ends_with("in/f.txt")),
                 "{steps} steps, {what}: {files:?}"
             );
-            assert!(
-                !w.fs.files().iter().any(|f| f.path.display().contains(".moving.")),
-                "{steps} steps, {what}"
-            );
+            assert!(!hidden(&w), "{steps} steps, {what}");
         }
     }
 }
@@ -285,25 +288,66 @@ fn e137_hearth_goes_on_meanwhile() {
     }
 }
 
-/// The old folder holds an ignored file, which is never touched.
+/// The old folder holds an ignored file, which is never touched: Hearth's
+/// folder joins the one that stays for it.
 #[test]
 fn e137_the_old_folder_holds_an_ignored_file() {
-    for at in [
-        &["top", "p", ".DS_Store"][..],
-        &["top", "p", "m", ".DS_Store"],
-    ] {
-        let (mut w, mut e) = world(13_710);
-        w.fs.write(at, b"mine");
+    let (mut w, mut e) = world(13_710);
+    let at = ["top", "p", ".DS_Store"];
+    w.fs.write(&at, b"mine");
+    read_all(&mut e);
+    settle(&mut w, &mut e);
+    takes_the_name(&mut w, &mut e);
+    settle(&mut w, &mut e);
+    read_all(&mut e);
+    settle(&mut w, &mut e);
+    let files = w.fs.user_files();
+    assert!(w.fs.exists(&at), "{files:?}");
+    assert!(files.contains_key("top/p/in/f.txt"), "{files:?}");
+    assert_eq!(names(&w), ["top/p/in/f.txt"]);
+    assert!(!hidden(&w));
+}
+
+/// The ignored file is further down, so the old folder stays and is no folder
+/// to join (R44): the one that should have its name is listed for it, under a
+/// name the person sees, and takes its place once the ignored file is gone.
+#[test]
+fn e137_a_folder_in_the_old_one_holds_an_ignored_file() {
+    for steps in 0..60 {
+        let (mut w, mut e) = world(13_711);
+        let at = ["top", "p", "m", ".DS_Store"];
+        w.fs.write(&at, b"mine");
         read_all(&mut e);
         settle(&mut w, &mut e);
         takes_the_name(&mut w, &mut e);
+        for _ in 0..steps {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        let mut e = restart(e);
+        read_all(&mut e);
         settle(&mut w, &mut e);
         read_all(&mut e);
         settle(&mut w, &mut e);
         let files = w.fs.user_files();
-        assert!(w.fs.exists(at), "{at:?}: {files:?}");
-        assert!(files.contains_key("top/p/in/f.txt"), "{at:?}: {files:?}");
-        assert_eq!(names(&w), ["top/p/in/f.txt"], "{at:?}");
-        assert!(!w.fs.files().iter().any(|f| f.path.display().contains(".moving.")));
+        assert!(w.fs.exists(&at), "{steps} steps: {files:?}");
+        assert!(
+            files.keys().any(|n| n.ends_with("in/f.txt")),
+            "{steps} steps: {files:?}"
+        );
+        assert!(!hidden(&w), "{steps} steps");
+        assert_eq!(names(&w), ["top/p/in/f.txt"], "{steps} steps");
+        let listed = e.observe().expect("observable").problems;
+        assert!(
+            listed.iter().any(|p| p.kind == ProblemKind::NameClash),
+            "{steps} steps: {listed:#?}"
+        );
+        w.fs.remove(&at);
+        read_all(&mut e);
+        settle(&mut w, &mut e);
+        read_all(&mut e);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        nothing_listed(&e);
+        assert_eq!(folders(&w), ["top", "top/p", "top/p/in"], "{steps} steps");
     }
 }

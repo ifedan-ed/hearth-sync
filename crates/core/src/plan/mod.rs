@@ -92,7 +92,7 @@ use crate::names::{
 };
 use crate::store::{MetaKey, Store, StoreResult, Write};
 use crate::tree::{
-    Condition, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, Subject, SwapAt,
+    Condition, LocalRow, MountKind, MountRow, NodeRecord, OpKind, ProblemKind, Subject, SwapAt,
     SwapMemberRow, SwapStep, SyncedRow,
 };
 use crate::view::{self, Place};
@@ -1161,10 +1161,11 @@ impl<'a> Planner<'a> {
                 }
             }
         }
-        match &rec.synced {
+        let decision = match &rec.synced {
             Some(s) => self.plan_with_base(&rec, s, mount),
             None => self.plan_creation(&rec, mount),
-        }
+        }?;
+        self.seen_when_listed(&rec, decision)
     }
 
     /// The mount of the folder the base has a node in, when that folder
@@ -4638,6 +4639,48 @@ impl<'a> Planner<'a> {
         {
             return Ok(None);
         }
+        let last = rec.synced.as_ref().map(|s| s.name.clone());
+        self.to_a_name_beside(rec, l, parent, last)
+    }
+
+    /// An item under a moving name whose place on Hearth is held here by one
+    /// that stays (`name_clash`) takes a name of its own first, beside where
+    /// it stands, and is listed there. The folder it stepped out of may stay
+    /// after all, for an ignored file further down in it that only its
+    /// removal finds (E137): listed under the moving name, the item was
+    /// hidden from the person for as long as that lasts.
+    fn seen_when_listed(&self, rec: &NodeRecord, decision: Decision) -> StoreResult<Decision> {
+        let (Decision::Problem(ProblemKind::NameClash, _), Some(l), Some(r)) =
+            (&decision, &rec.local, &rec.remote)
+        else {
+            return Ok(decision);
+        };
+        let (Some(parent), true) = (
+            l.parent,
+            l.name.as_str().is_some_and(crate::names::is_moving_name),
+        ) else {
+            return Ok(decision);
+        };
+        let Some(own) = self.to_a_name_beside(rec, l, parent, Some(r.name.clone()))? else {
+            return Ok(decision);
+        };
+        // Not listed yet, so nothing it is listed against or noted with.
+        self.blockers.borrow_mut().remove(&rec.node);
+        self.notes.borrow_mut().remove(&rec.node);
+        Ok(own)
+    }
+
+    /// The move of an item under a moving name to a free name of its own in
+    /// the folder it stands in: `last`, or a conflict copy's of it, or where
+    /// this device cannot hold `last` or leaves it out of sync, a plain one.
+    fn to_a_name_beside(
+        &self,
+        rec: &NodeRecord,
+        l: &LocalRow,
+        parent: NodeId,
+        last: Option<String>,
+    ) -> StoreResult<Option<Decision>> {
+        let is_moving = |n: &str| crate::names::is_moving_name(n);
         // The folder's path without the moving names in it, which every
         // ignore list leaves out.
         let folder = view::local_path(self.store, parent)?.unwrap_or_else(|| LocalPath(Vec::new()));
@@ -4653,7 +4696,6 @@ impl<'a> Planner<'a> {
             hold_refusal(n, &self.cfg.volume, parent == self.root).is_none()
                 && !self.ignore.is_ignored(&path, l.kind == Kind::Folder)
         };
-        let last = rec.synced.as_ref().map(|s| s.name.clone());
         let last = last
             .filter(|n| !is_moving(n) && holdable(n))
             .unwrap_or_else(|| format!("Moved item {}", rec.node.0));

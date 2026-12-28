@@ -125,6 +125,19 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E137 (an engine fault; no loss), found by the soak's trial on 2026-12-28 (seed
+  1798450933; the core's `e137_*`): E124 on the device that receives it. On
+  Hearth a folder moved out of another, that one was deleted, and the first got
+  its name. On the disk the first waited for the name and the deleted folder for
+  the first to leave it; the circle was not seen, as a deleted folder has no
+  place on Hearth to follow. Both were listed `stuck`, and the deleted folder
+  came back, empty, as a conflict copy, on every device. The same where a third
+  folder, or a new one with the first inside it, took the name. Fixed: the item
+  leaves the deleted folder first, for a parking name beside it
+  (`Planner::last_out_of_deleted`), and takes a name the person sees where the
+  old folder has to stay after all (`Planner::seen_when_listed`). Open: a kept
+  folder with an ignored file further down (a `.DS_Store` on a Mac) is no folder
+  to join (R44), so there the new one is listed `name_clash` beside it.
 - E136 (an engine fault; no loss), found by the soak on 2026-12-27 (the 4 hour
   round of 2+2+4 hours; the core's `e136_*`). A device with more to do than its
   journal takes was not done after 15 minutes, seven of them without a step.
