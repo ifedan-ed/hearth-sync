@@ -37,12 +37,13 @@
 //!   does not hold the check back: the review of the simplification,
 //!   finding 2; E134).
 //! - A decision that only records something ends its pass, and the next
-//!   one goes on from that node (`Engine::plan_from`) and journals
-//!   nothing; the pass after it begins from the first node again. Begun
-//!   there each time, a pile of records behind a pile of operations was
-//!   planned once for each pair of them (E136). The nodes planned before
-//!   a node can change its answer (names taken, nodes marked busy), but
-//!   only as another order of the nodes would, and nothing rests on it.
+//!   one looks from that node on (`Engine::plan_from`) for the next such
+//!   decision alone (`next_record`); with none left, the ordinary pass
+//!   from the first node follows in the same step. Begun there each time,
+//!   a pile of records behind a pile of operations was planned once for
+//!   each pair of them (E136). The nodes planned before a node can change
+//!   its answer (names taken, nodes marked busy), but only as another
+//!   order of the nodes would, and nothing rests on it.
 //! - The rest check wakes an item at most once until the engine rests or
 //!   does other work than planning (`rest_woken`): should the check and the pass ever disagree about an
 //!   item, the pass's answer stands and the engine still comes to rest
@@ -348,8 +349,15 @@ impl<S: Store> Engine<S> {
                 // Once each until the engine rests (note 4).
                 rest_wakes.retain(|n| self.rest_woken.insert(*n));
             }
-            let mut after = from.and_then(|n| n.0.checked_sub(1)).map(NodeId);
-            'pages: loop {
+            if let Some(from) = from
+                && let Some((n, w)) =
+                    Self::next_record(&self.store, &planner, from, &echoes, budget)?
+            {
+                record = Some(w);
+                self.plan_from = Some(n);
+            }
+            let mut after = None;
+            'pages: while from.is_none() {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
                 let Some(last) = page.last().copied() else {
                     break;
@@ -486,7 +494,7 @@ impl<S: Store> Engine<S> {
             // A file of a folder the person stopped syncing is never counted
             // (`stays_on_hearth`) and asks for no look at the rest.
             let mut asks = false;
-            if cut && from.is_none() && !self.mass_run_let_go {
+            if cut && !self.mass_run_let_go {
                 for (n, op) in &planned {
                     asks = removal_side(op.kind).is_some()
                         && self.mass_agreed.get(n) != Some(&op.kind)
@@ -526,8 +534,15 @@ impl<S: Store> Engine<S> {
                     }
                 }
             }
-            self.blocked_on.extend(planner.take_blockers());
             self.nodes_planned += planner.asked.get();
+            if from.is_none() {
+                self.blocked_on.extend(planner.take_blockers());
+            }
+        }
+        if from.is_some() && record.is_none() {
+            // No record is left from there on: the ordinary pass, in this
+            // same step (`plan_from` is taken, so it is one).
+            return self.plan_pass(env);
         }
         self.plan_was_cut = cut;
         if quiet {
@@ -579,15 +594,6 @@ impl<S: Store> Engine<S> {
             // changes may end any listing: all are to be decided again.
             self.decided_again.clear();
             self.commit(b)?;
-            return Ok(true);
-        }
-        if from.is_some() {
-            // No record is left from there on. What else was decided stands
-            // as beside a record; the operations are planned by the next
-            // pass, which begins from the first node.
-            self.write_listings(listings, &mut writes, now)?;
-            self.decided_again.clear();
-            self.commit(writes)?;
             return Ok(true);
         }
         // The root guard before anything is removed or replaced on either
@@ -646,6 +652,49 @@ impl<S: Store> Engine<S> {
         self.commit(writes)?;
         self.run_removals.extend(journalled_removals);
         Ok(progressed || changed)
+    }
+
+    /// The next decision from `from` on that only records something, for
+    /// the pass after one that ended with such a decision. Every other
+    /// decision is left to the ordinary pass, and nothing is noted of it:
+    /// its node stays dirty. Ends, as that pass does, at the budget.
+    fn next_record(
+        store: &S,
+        planner: &Planner<'_>,
+        from: NodeId,
+        echoes: &BTreeMap<NodeId, NodeId>,
+        budget: usize,
+    ) -> EngineResult<Option<(NodeId, Vec<Write>)>> {
+        let mut after = from.0.checked_sub(1).map(NodeId);
+        let mut operations = 0;
+        loop {
+            let page = store.dirty(after, DIRTY_PAGE)?;
+            let Some(last) = page.last().copied() else {
+                return Ok(None);
+            };
+            after = Some(last);
+            for n in page {
+                if echoes.contains_key(&n) {
+                    continue;
+                }
+                let decision = planner.plan(n)?;
+                let _ = planner.take_note(n);
+                match decision {
+                    Decision::Record(w) => return Ok(Some((n, w))),
+                    Decision::Op(op) => {
+                        planner.mark_busy(n);
+                        for m in &op.swap {
+                            planner.mark_busy(m.node);
+                        }
+                        operations += 1;
+                        if operations >= budget {
+                            return Ok(None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// The listings a pass decided, into the batch that writes the pass:
