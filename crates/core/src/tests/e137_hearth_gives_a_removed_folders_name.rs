@@ -288,66 +288,187 @@ fn e137_hearth_goes_on_meanwhile() {
     }
 }
 
-/// The old folder holds an ignored file, which is never touched: Hearth's
-/// folder joins the one that stays for it.
-#[test]
-fn e137_the_old_folder_holds_an_ignored_file() {
-    let (mut w, mut e) = world(13_710);
-    let at = ["top", "p", ".DS_Store"];
-    w.fs.write(&at, b"mine");
-    read_all(&mut e);
-    settle(&mut w, &mut e);
-    takes_the_name(&mut w, &mut e);
-    settle(&mut w, &mut e);
-    read_all(&mut e);
-    settle(&mut w, &mut e);
-    let files = w.fs.user_files();
-    assert!(w.fs.exists(&at), "{files:?}");
-    assert!(files.contains_key("top/p/in/f.txt"), "{files:?}");
-    assert_eq!(names(&w), ["top/p/in/f.txt"]);
-    assert!(!hidden(&w));
+/// Every name below `top` on the disk that is a conflict copy's.
+fn copies(w: &World) -> Vec<String> {
+    let folders = w.fs.user_folders().into_iter();
+    folders.filter(|f| f.contains(" (conflict ")).collect()
 }
 
-/// The ignored file is further down, so the old folder stays and is no folder
-/// to join (R44): the one that should have its name is listed for it, under a
-/// name the person sees, and takes its place once the ignored file is gone.
+/// The old folder has to stay for an ignored file in it, which is never
+/// touched: it stays under another name, on this device alone and listed,
+/// and what Hearth has is at its place and synced. With a new folder of the
+/// name too. The old folder goes with the ignored file.
 #[test]
-fn e137_a_folder_in_the_old_one_holds_an_ignored_file() {
-    for steps in 0..60 {
-        let (mut w, mut e) = world(13_711);
-        let at = ["top", "p", "m", ".DS_Store"];
-        w.fs.write(&at, b"mine");
-        read_all(&mut e);
-        settle(&mut w, &mut e);
-        takes_the_name(&mut w, &mut e);
-        for _ in 0..steps {
-            let _ = e.step(&mut w.env()).expect("no store failure");
+fn e137_the_old_folder_holds_an_ignored_file() {
+    for at in [
+        &["top", "p", ".DS_Store"][..],
+        &["top", "p", "m", ".DS_Store"],
+    ] {
+        for to in [&["top", "p"][..], &["top", "p", "sub"]] {
+            for steps in [0, 1, 2, 3, 5, 8, 13, 21, 34] {
+                let (mut w, mut e) = world(13_711);
+                w.fs.write(at, b"mine");
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                w.remote
+                    .client_move(&["top", "p", "m", "sub"], &["top", "x"]);
+                w.remote.client_delete(&["top", "p"]);
+                w.remote.client_move(&["top", "x"], to);
+                e.notify(Event::RemoteHint);
+                for _ in 0..steps {
+                    let _ = e.step(&mut w.env()).expect("no store failure");
+                }
+                let mut e = restart(e);
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                let case = format!("{at:?} {to:?} {steps} steps");
+                let file = format!("{}/in/f.txt", to.join("/"));
+                let files = w.fs.user_files();
+                assert_eq!(names(&w), [file.clone()], "{case}");
+                assert!(files.contains_key(&file), "{case}: {files:?}");
+                let kept: Vec<&String> =
+                    files.keys().filter(|n| n.ends_with(".DS_Store")).collect();
+                assert_eq!(kept.len(), 1, "{case}: {files:?}");
+                assert!(!hidden(&w), "{case}");
+                assert!(w.remote.folders().iter().all(|f| !f.contains('(')), "{case}");
+                let listed = e.observe().expect("observable").problems;
+                assert!(
+                    listed.iter().all(|p| p.kind == ProblemKind::KeptForIgnored),
+                    "{case}: {listed:#?}"
+                );
+                let kept: Vec<&str> = kept[0].split('/').collect();
+                w.fs.remove(&kept);
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                assert_converged(&w, &e);
+                nothing_listed(&e);
+                assert!(copies(&w).is_empty(), "{case}: {:?}", copies(&w));
+                let _ = folders(&w);
+            }
         }
-        let mut e = restart(e);
-        read_all(&mut e);
-        settle(&mut w, &mut e);
-        read_all(&mut e);
-        settle(&mut w, &mut e);
-        let files = w.fs.user_files();
-        assert!(w.fs.exists(&at), "{steps} steps: {files:?}");
-        assert!(
-            files.keys().any(|n| n.ends_with("in/f.txt")),
-            "{steps} steps: {files:?}"
+    }
+}
+
+/// A file in the moved folder is open in another program, which on Windows
+/// keeps every folder above it from being renamed: listed, and all ends as
+/// on Hearth once the file is closed.
+#[test]
+fn e137_a_file_in_it_is_open() {
+    for to in [&["top", "p"][..], &["top", "p", "sub"]] {
+        for restarted in [false, true] {
+            let (mut w, mut e) = synced(
+                13_712,
+                VolumeRules::WINDOWS,
+                &[(&["top", "p", "m", "sub", "in", "f.txt"], b"f")],
+            );
+            w.fs.in_use.push(LocalPath::from_strs(&[
+                "top", "p", "m", "sub", "in", "f.txt",
+            ]));
+            w.remote
+                .client_move(&["top", "p", "m", "sub"], &["top", "x"]);
+            w.remote.client_delete(&["top", "p"]);
+            w.remote.client_move(&["top", "x"], to);
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            assert!(w.fs.exists(&["top", "p", "m", "sub", "in", "f.txt"]));
+            let listed = e.observe().expect("observable").problems;
+            assert!(!listed.is_empty(), "{to:?}");
+            w.fs.in_use.clear();
+            if restarted {
+                let cfg = World::config(VolumeRules::WINDOWS);
+                e = Engine::new(e.into_store(), cfg).expect("valid settings");
+            }
+            let period = World::config(VolumeRules::WINDOWS).problem_retry_s;
+            let period = i64::try_from(period).expect("small") * 1_000_000_000 + 1;
+            for _ in 0..3 {
+                w.clock.advance(period);
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+            }
+            assert_converged(&w, &e);
+            nothing_listed(&e);
+            assert_eq!(names(&w), [format!("{}/in/f.txt", to.join("/"))]);
+            assert!(copies(&w).is_empty(), "{to:?}: {:?}", copies(&w));
+            let _ = folders(&w);
+        }
+    }
+}
+
+/// Many files go into a new folder that then has the old one's name: the
+/// planner is asked a few times for each, never once for each pair (E136).
+#[test]
+fn e137_many_files_go_into_the_new_folder() {
+    let n: u64 = 400;
+    let (mut w, mut e) = setup(13_713, VolumeRules::LINUX);
+    for i in 0..n {
+        let name = format!("f{i}.txt");
+        w.remote.client_write(&["top", "p", &name], b"f");
+    }
+    settle(&mut w, &mut e);
+    for i in 0..n {
+        let name = format!("f{i}.txt");
+        w.remote
+            .client_move(&["top", "p", &name], &["top", "x", &name]);
+    }
+    w.remote.client_delete(&["top", "p"]);
+    w.remote.client_move(&["top", "x"], &["top", "p"]);
+    e.notify(Event::RemoteHint);
+    let before = e.nodes_planned();
+    settle(&mut w, &mut e);
+    let asked = e.nodes_planned() - before;
+    assert_converged(&w, &e);
+    nothing_listed(&e);
+    assert_eq!(folders(&w), ["top", "top/p"]);
+    assert!(asked < 20 * n, "{asked} nodes planned for {n} files");
+}
+
+/// Two folders are deleted, and what was in each takes the other's name.
+#[test]
+fn e137_two_removed_folders_whose_names_cross() {
+    let (mut w, mut e) = synced(
+        13_714,
+        VolumeRules::LINUX,
+        &[
+            (&["top", "p", "s", "one.txt"], b"one"),
+            (&["top", "q", "t", "two.txt"], b"two"),
+        ],
+    );
+    w.remote.client_move(&["top", "p", "s"], &["top", "x"]);
+    w.remote.client_move(&["top", "q", "t"], &["top", "y"]);
+    w.remote.client_delete(&["top", "p"]);
+    w.remote.client_delete(&["top", "q"]);
+    w.remote.client_move(&["top", "x"], &["top", "q"]);
+    w.remote.client_move(&["top", "y"], &["top", "p"]);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_converged(&w, &e);
+    nothing_listed(&e);
+    assert_eq!(names(&w), ["top/p/two.txt", "top/q/one.txt"]);
+    assert_eq!(folders(&w), ["top", "top/p", "top/q"]);
+}
+
+/// The name differs from the removed folder's in its letters' case only.
+#[test]
+fn e137_the_name_in_another_case() {
+    for rules in [VolumeRules::WINDOWS, VolumeRules::MACOS, VolumeRules::LINUX] {
+        let (mut w, mut e) = synced(
+            13_715,
+            rules,
+            &[(&["top", "p", "m", "sub", "f.txt"], b"f")],
         );
-        assert!(!hidden(&w), "{steps} steps");
-        assert_eq!(names(&w), ["top/p/in/f.txt"], "{steps} steps");
-        let listed = e.observe().expect("observable").problems;
-        assert!(
-            listed.iter().any(|p| p.kind == ProblemKind::NameClash),
-            "{steps} steps: {listed:#?}"
-        );
-        w.fs.remove(&at);
-        read_all(&mut e);
-        settle(&mut w, &mut e);
-        read_all(&mut e);
+        w.remote
+            .client_move(&["top", "p", "m", "sub"], &["top", "x"]);
+        w.remote.client_delete(&["top", "p"]);
+        w.remote.client_move(&["top", "x"], &["top", "P"]);
+        e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
         assert_converged(&w, &e);
         nothing_listed(&e);
-        assert_eq!(folders(&w), ["top", "top/p", "top/p/in"], "{steps} steps");
+        assert_eq!(names(&w), ["top/P/f.txt"]);
+        assert_eq!(folders(&w), ["top", "top/P"]);
     }
 }

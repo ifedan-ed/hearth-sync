@@ -132,12 +132,14 @@ trace of one or two seeds):
   the first to leave it; the circle was not seen, as a deleted folder has no
   place on Hearth to follow. Both were listed `stuck`, and the deleted folder
   came back, empty, as a conflict copy, on every device. The same where a third
-  folder, or a new one with the first inside it, took the name. Fixed: the item
-  leaves the deleted folder first, for a parking name beside it
-  (`Planner::last_out_of_deleted`), and takes a name the person sees where the
-  old folder has to stay after all (`Planner::seen_when_listed`). Open: a kept
-  folder with an ignored file further down (a `.DS_Store` on a Mac) is no folder
-  to join (R44), so there the new one is listed `name_clash` beside it.
+  folder, or a new one with the first inside it, took the name. Fixed: the
+  deleted folder gives its name over first (`Planner::gives_its_name_over`): it
+  takes a conflict copy's name on the disk, keeps its base, and is removed once
+  empty. An earlier form, never merged, moved the item out under a parking name;
+  the review found a loop, items left hidden under that name, a wait without end
+  with an open file, and a cost of M squared for M items. Where the deleted folder
+  has to stay for an ignored file (a `.DS_Store` on a Mac), it stays under that
+  second name, on this device alone, listed `kept_for_ignored`.
 - E136 (an engine fault; no loss), found by the soak on 2026-12-27 (the 4 hour
   round of 2+2+4 hours; the core's `e136_*`). A device with more to do than its
   journal takes was not done after 15 minutes, seven of them without a step.
