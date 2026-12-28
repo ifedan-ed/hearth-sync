@@ -287,7 +287,9 @@ enum Blocked {
     Inside,
     /// It is a folder the person removed, which Hearth still has for this
     /// item in it alone: the person moved the item out, and it has not left
-    /// there yet (`Planner::last_out_of_removed`).
+    /// there yet (`Planner::last_out_of_removed`). Or, on disk, one Hearth
+    /// deleted, which this item alone still holds there
+    /// (`Planner::last_out_of_deleted`).
     Holds,
 }
 
@@ -4167,6 +4169,7 @@ impl<'a> Planner<'a> {
             return Ok(false);
         };
         Ok(rec.local.is_some()
+            && rec.remote.is_some()
             && rec.synced.is_some()
             && self.local_place(&rec) != self.remote_place(&rec)?)
     }
@@ -4183,6 +4186,12 @@ impl<'a> Planner<'a> {
     /// frees nothing by stepping aside.) The parking name is one of the
     /// engine's temp names, so it is never uploaded; the next pass moves
     /// the node on to Hearth's place.
+    ///
+    /// The name may be held by a folder Hearth deleted, which goes from the
+    /// disk only when the last item in it has left, and that item may be the
+    /// one that waits for the name (E137, E124 as the other device sees it).
+    /// Such a folder cannot step aside, so the item leaves it first, for a
+    /// parking name beside the folder.
     fn wait_or_break_cycle(
         &self,
         rec: &NodeRecord,
@@ -4197,7 +4206,13 @@ impl<'a> Planner<'a> {
         }
         let mut cur = o;
         for _ in 0..64 {
-            match self.local_blocker(cur)? {
+            let blocker = match self.local_blocker(cur)? {
+                Some(b) => Some(b),
+                None => self
+                    .last_out_of_deleted(cur, me)?
+                    .map(|c| (c, Blocked::Holds)),
+            };
+            match blocker {
                 Some((next, kind)) if next == me => {
                     if kind == Blocked::Name {
                         holds_a_name.insert(me);
@@ -4226,6 +4241,14 @@ impl<'a> Planner<'a> {
                             PlannedOp::new(OpKind::MoveLocal).to(&park),
                         )));
                     }
+                    if parker.is_none()
+                        && kind == Blocked::Holds
+                        && let Some(park) = self.place_beside_deleted(rec, cur)?
+                    {
+                        return Ok(Target::Instead(Decision::Op(
+                            PlannedOp::new(OpKind::MoveLocal).to(&park),
+                        )));
+                    }
                     return Ok(Target::Wait(Some(o)));
                 }
                 Some((next, _)) if cycle.contains(&next) => break,
@@ -4240,6 +4263,84 @@ impl<'a> Planner<'a> {
             }
         }
         Ok(Target::Wait(Some(o)))
+    }
+
+    /// What a folder Hearth deleted still waits for on the disk, when that
+    /// is only for items Hearth moved out of it to leave: `me` if it is one
+    /// of them, otherwise the first. None for anything else: the folder is
+    /// not one that goes, something in it stays or is listed, or something
+    /// in it is still to be removed or on its way (that comes first, by
+    /// itself). The disk's half of `last_out_of_removed`.
+    fn last_out_of_deleted(&self, n: NodeId, me: NodeId) -> StoreResult<Option<NodeId>> {
+        // `Stuck` is this engine's own answer for the circle, so it does not
+        // keep it closed.
+        let held = |n: &NodeId| {
+            self.problems
+                .get(n)
+                .is_some_and(|k| *k != ProblemKind::Stuck && !k.retried_by_slow_timer())
+        };
+        let mut first = None;
+        let mut folders = vec![n];
+        while let Some(f) = folders.pop() {
+            let Some(rec) = self.store.node(f)? else {
+                return Ok(None);
+            };
+            let goes = rec.remote.is_none()
+                && rec.synced.is_some()
+                && rec.local.as_ref().is_some_and(|l| l.kind == Kind::Folder);
+            if !goes
+                || self.busy(f)
+                || held(&f)
+                || self.mounts.values().any(|m| m.root_node == f)
+                || self.holds_path_listed(f)?
+            {
+                return Ok(None);
+            }
+            for c in self.store.local_children(f)? {
+                let Some(crec) = self.store.node(c)? else {
+                    return Ok(None);
+                };
+                if crec.remote.is_none() {
+                    // A folder that goes too, or what is no such folder:
+                    // told when its turn comes.
+                    folders.push(c);
+                    continue;
+                }
+                // An item the person moved into the folder stays in it.
+                let leaves = self.local_place(&crec) == view::base_place(&crec)
+                    && self.remote_place(&crec)?.is_some();
+                if !leaves || self.busy(c) || held(&c) {
+                    return Ok(None);
+                }
+                if first.is_none() || c == me {
+                    first = Some(c);
+                }
+            }
+        }
+        Ok(first)
+    }
+
+    /// The parking name (R15) at which `rec` waits beside the folder
+    /// `deleted` it leaves, until the folder is gone and `rec` goes on to
+    /// Hearth's place. None where it may not go there; the node then waits.
+    fn place_beside_deleted(
+        &self,
+        rec: &NodeRecord,
+        deleted: NodeId,
+    ) -> StoreResult<Option<Place>> {
+        if !self.can_park(rec.node)? {
+            return Ok(None);
+        }
+        let Some(folder) = self.store.node(deleted)? else {
+            return Ok(None);
+        };
+        if folder.mount != rec.mount {
+            return Ok(None);
+        }
+        Ok(folder.local.and_then(|l| l.parent).map(|parent| Place {
+            parent: Some(parent),
+            name: crate::names::parking_name(rec.node),
+        }))
     }
 
     /// What a node waits for before its step that follows the disk on

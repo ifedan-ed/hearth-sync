@@ -729,7 +729,8 @@ pub const TEMP_SUFFIX: &str = ".hearthtmp";
 
 /// The name a node steps aside to on the disk to break a circle of waits
 /// (R15, `Planner::wait_or_break_cycle`): `.<node>.moving.hearthtmp` in
-/// its own folder. One of the engine's own names, so it is never synced;
+/// its own folder, or beside the folder Hearth deleted that it leaves
+/// (E137). One of the engine's own names, so it is never synced;
 /// tied to its node, which the scanner follows there.
 #[must_use]
 pub fn parking_name(node: crate::ids::NodeId) -> String {
