@@ -115,6 +115,8 @@ impl<S: Store> Engine<S> {
             rest_checked: _,
             // Where the next pass begins: any node may be the first.
             plan_from: _,
+            plan_was_cut: _,
+            nodes_planned: _,
             // Read again from the store after any batch that writes a mount.
             mount_roots: _,
             orphan_temps_pending: _,

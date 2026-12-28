@@ -1,7 +1,8 @@
 //! A trace of everything the engine did to the disk and asked of Hearth,
 //! for finding the cause of a fault seen in an end-to-end run.
 //!
-//! Off unless `HEARTH_SYNC_TRACE` names a file: then `run` wraps the real
+//! Off unless `HEARTH_SYNC_TRACE` names a file (a slow step of the engine
+//! is written too, with how much of it was planning: E136): then `run` wraps the real
 //! disk and the real Hearth in the two decorators below, and the watcher's
 //! hints are written too. Every line is one call with its arguments and
 //! its result, stamped with the wall clock in milliseconds, so it can be

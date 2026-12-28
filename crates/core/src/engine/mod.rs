@@ -18,7 +18,9 @@
 //! 3. Hearth's side: the mounts list, listings, feed pages (contract 6).
 //! 4. The disk's side: one folder scanned or one file hashed (3.3).
 //! 5. Planning, only when every mount is caught up and no scan is half
-//!    done (contract 6.6 rule 7): a pass over dirty nodes (3.5).
+//!    done (contract 6.6 rule 7): a pass over dirty nodes (3.5). While
+//!    more is to be done than the journal takes, it is first worked off
+//!    to three quarters (E136).
 //! 6. One step of one operation, chosen by the scheduler (3.6, 3.7).
 //! 7. Otherwise idle, with the next timer.
 //!
@@ -526,6 +528,10 @@ pub struct Engine<S: Store> {
     /// Where the next planning pass begins: the node whose decision ended
     /// the last one with a record (`plan_pass`).
     plan_from: Option<NodeId>,
+    /// Whether the last planning pass was cut at the journal's budget.
+    plan_was_cut: bool,
+    /// See `Engine::nodes_planned`.
+    nodes_planned: u64,
     /// The items the rest check woke since the engine last rested or did
     /// work other than planning: each is woken once in that time, so a
     /// check and a pass that disagree about an item cannot keep the engine
@@ -776,6 +782,8 @@ impl<S: Store> Engine<S> {
             plan_listed: BTreeSet::new(),
             rest_checked: false,
             plan_from: None,
+            plan_was_cut: false,
+            nodes_planned: 0,
             rest_woken: BTreeSet::new(),
             end_woken: BTreeSet::new(),
             decided_again: BTreeSet::new(),
@@ -828,6 +836,13 @@ impl<S: Store> Engine<S> {
     /// Gives the store back (the simulator keeps it across a crash).
     pub fn into_store(self) -> S {
         self.store
+    }
+
+    /// How many nodes the planner was asked about since the engine was made:
+    /// for a host's trace, and for the tests that a large pile of changes
+    /// is not planned over and over (E136).
+    pub fn nodes_planned(&self) -> u64 {
+        self.nodes_planned
     }
 
     /// The settings in force.
@@ -978,11 +993,11 @@ impl<S: Store> Engine<S> {
             self.recover_stray_moving(env)?;
             return Ok(self.worked_otherwise());
         }
-        // A journal more than three quarters full is worked off before it is
-        // filled again: with more to do than it takes, a pass after each
-        // operation looked at everything left for the one that fits (E136).
+        // With more to do than the journal takes, it is worked off to three
+        // quarters before it is filled again: a pass after each operation
+        // looked at everything left for the one that fits (E136).
         let max = self.cfg.max_ops_in_flight;
-        let room = self.store.op_count()? <= max - max / 4;
+        let room = !self.plan_was_cut || self.store.op_count()? <= max - max / 4;
         if room && self.ready_to_plan()? && self.plan_pass(env)? {
             return Ok(true);
         }

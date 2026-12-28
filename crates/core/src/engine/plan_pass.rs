@@ -40,9 +40,9 @@
 //!   one goes on from that node (`Engine::plan_from`) and journals
 //!   nothing; the pass after it begins from the first node again. Begun
 //!   there each time, a pile of records behind a pile of operations was
-//!   planned once for each pair of them (E136). Which nodes were planned
-//!   before a node decides nothing about it but the names they take, so
-//!   any of them may come first.
+//!   planned once for each pair of them (E136). The nodes planned before
+//!   a node can change its answer (names taken, nodes marked busy), but
+//!   only as another order of the nodes would, and nothing rests on it.
 //! - The rest check wakes an item at most once until the engine rests or
 //!   does other work than planning (`rest_woken`): should the check and the pass ever disagree about an
 //!   item, the pass's answer stands and the engine still comes to rest
@@ -58,7 +58,7 @@ use crate::ids::{Kind, MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
 use crate::plan::{Decision, PlannedOp, Planner};
 use crate::store::{Store, Write};
-use crate::tree::{OpKind, OpRow, OpState, ProblemKind, Subject};
+use crate::tree::{NodeRecord, OpKind, OpRow, OpState, ProblemKind, Subject};
 use crate::view;
 
 /// What a planning pass decided of the listings, held until the pass is
@@ -105,6 +105,12 @@ fn removal_side(kind: OpKind) -> Option<Side> {
         OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Some(Side::Remote),
         _ => None,
     }
+}
+
+/// Whether Hearth still holds the entry of a file that leaves the device:
+/// the person's own choice (a folder no longer synced), never counted.
+fn stays_on_hearth(rec: &NodeRecord) -> bool {
+    rec.remote.as_ref().is_some_and(|r| r.departed.is_none())
 }
 
 /// A mass-removal question as `mass_removal` asks it: what the person is
@@ -477,14 +483,24 @@ impl<S: Store> Engine<S> {
             // count alone (never journalled by this pass; they stay dirty
             // for the passes that journal them). Not once the person let
             // the run go on: nothing more is asked in it.
-            let asks = |agreed: &BTreeMap<NodeId, OpKind>, n: &NodeId, op: &PlannedOp| {
-                removal_side(op.kind).is_some() && agreed.get(n) != Some(&op.kind)
-            };
-            if cut
-                && from.is_none()
-                && !self.mass_run_let_go
-                && planned.iter().any(|(n, op)| asks(&self.mass_agreed, n, op))
-            {
+            // A file of a folder the person stopped syncing is never counted
+            // (`stays_on_hearth`) and asks for no look at the rest.
+            let mut asks = false;
+            if cut && from.is_none() && !self.mass_run_let_go {
+                for (n, op) in &planned {
+                    asks = removal_side(op.kind).is_some()
+                        && self.mass_agreed.get(n) != Some(&op.kind)
+                        && !(op.kind == OpKind::DeleteLocal
+                            && self
+                                .store
+                                .node(*n)?
+                                .is_some_and(|rec| stays_on_hearth(&rec)));
+                    if asks {
+                        break;
+                    }
+                }
+            }
+            if asks {
                 let busy: BTreeSet<NodeId> = planned
                     .iter()
                     .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
@@ -511,7 +527,9 @@ impl<S: Store> Engine<S> {
                 }
             }
             self.blocked_on.extend(planner.take_blockers());
+            self.nodes_planned += planner.asked.get();
         }
+        self.plan_was_cut = cut;
         if quiet {
             // Nothing was planned (nothing is dirty). Items decided
             // otherwise than the store records them are planned by the
@@ -1028,11 +1046,7 @@ impl<S: Store> Engine<S> {
                 OpKind::DeleteRemoteFolder => self.remote_files_below(*n)?,
                 // The person's own choice (a folder no longer synced):
                 // Hearth still holds the entry.
-                OpKind::DeleteLocal
-                    if rec.remote.as_ref().is_some_and(|r| r.departed.is_none()) =>
-                {
-                    continue;
-                }
+                OpKind::DeleteLocal if stays_on_hearth(&rec) => continue,
                 OpKind::DeleteLocal | OpKind::DeleteRemote if is_file => vec![*n],
                 _ => Vec::new(),
             };

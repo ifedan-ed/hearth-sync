@@ -980,7 +980,8 @@ them. Here:
   longer holds its entry, a file Hearth loses because the person removed
   it, every file below a folder removed on Hearth in one request. A pass
   cut at the operations budget plans the rest of the dirty nodes for the
-  count before it journals anything. More than `Config::mass_change_count`
+  count before it journals anything, unless the person let the run go on.
+  More than `Config::mass_change_count`
   (100, Nextcloud's default) pauses with `PauseReason::MassChange`.
 - A replace is not counted (Hearth keeps versions; Nextcloud counts
   removals only), nor a folder the person stopped syncing (Nextcloud

@@ -1068,7 +1068,8 @@ A hold keeps names and moves, never unsent content.
   loses because the person removed it, every file below a folder deleted
   on Hearth in one request. A replace is not counted, nor a folder the
   person stopped syncing. A pass cut at the operations budget whose plan
-  removes something plans the rest of the dirty nodes for the count.
+  removes something plans the rest of the dirty nodes for the count,
+  unless the person let the run go on.
   With the files the passes before it journalled since the engine last
   rested or was answered (`run_removals`), more than
   `Config::mass_change_count` (100) pauses with

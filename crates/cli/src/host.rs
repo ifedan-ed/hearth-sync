@@ -574,7 +574,12 @@ pub(crate) struct Host<S: Store> {
     /// The conflict copies other devices made that arrived here
     /// (`crate::received`).
     received: Received,
+    /// The trace, when the run is traced: slow steps are written to it.
+    trace: Option<crate::trace::Trace>,
 }
+
+/// A step of the engine that takes this long is written to the trace.
+const SLOW_STEP: Duration = Duration::from_millis(100);
 
 /// Runs the client in the foreground until it is stopped.
 pub(crate) fn run(home: &Home) -> CliResult<()> {
@@ -621,6 +626,7 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
     ));
     let state = home.clone();
     let root = settings.root.clone();
+    let traced = trace.clone();
     let result = Host::new(Parts {
         home: home.clone(),
         settings,
@@ -654,7 +660,10 @@ pub(crate) fn run(home: &Home) -> CliResult<()> {
             .map_err(|e| CliError::new(e.to_string()))
         }),
     })
-    .and_then(|mut host| host.run());
+    .and_then(|mut host| {
+        host.trace = traced;
+        host.run()
+    });
     let _ = std::fs::remove_file(home.socket_path());
     log("stopped");
     result
@@ -725,6 +734,7 @@ impl<S: Store> Host<S> {
             fresh_started_at: None,
             activity: Activity::default(),
             received,
+            trace: None,
         };
         host.apply_limits();
         host.start_engine(false)
@@ -1120,7 +1130,22 @@ impl<S: Store> Host<S> {
             random: &mut *self.random,
             scheduler: &mut FirstReady,
         };
-        engine.step(&mut env)
+        let (began, planned) = (Instant::now(), engine.nodes_planned());
+        let outcome = engine.step(&mut env);
+        if let Some(t) = &self.trace
+            && began.elapsed() >= SLOW_STEP
+        {
+            t.line(
+                "engine",
+                &format!(
+                    "step {} ms, {} nodes planned, {:?} operations waiting",
+                    began.elapsed().as_millis(),
+                    engine.nodes_planned() - planned,
+                    engine.store().op_count().ok()
+                ),
+            );
+        }
+        outcome
     }
 
     /// How long until a moment of the engine's clock.

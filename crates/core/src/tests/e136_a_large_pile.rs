@@ -6,12 +6,13 @@
 
 use super::*;
 use crate::engine::{Event, PauseReason};
+use crate::names::LocalPath;
 
-/// How often the planner is asked while `f` runs.
-fn asked_while(f: impl FnOnce()) -> u64 {
-    let before = crate::plan::ASKED.with(std::cell::Cell::get);
-    f();
-    crate::plan::ASKED.with(std::cell::Cell::get) - before
+/// Runs to rest, and says how many nodes the planner was asked about.
+fn asked(w: &mut World, e: &mut Engine<MemStore>) -> u64 {
+    let before = e.nodes_planned();
+    settle(w, e);
+    e.nodes_planned() - before
 }
 
 fn many(seed: u64, n: usize, max_ops: usize) -> (World, Engine<MemStore>) {
@@ -47,7 +48,7 @@ fn e136_removals_let_go_that_do_not_fit_the_journal() {
         w.remote.client_delete(&[format!("f{i}.txt").as_str()]);
     }
     e.notify(Event::RemoteHint);
-    let asked = asked_while(|| settle(&mut w, &mut e));
+    let asked = asked(&mut w, &mut e);
     assert!(w.fs.user_files().is_empty());
     assert_converged(&w, &e);
     assert!(asked < 20_000, "asked {asked} times for 1000 files");
@@ -66,7 +67,7 @@ fn e136_a_few_removals_before_many_new_files() {
             .client_write(&[format!("n{i}.txt").as_str()], b"new");
     }
     e.notify(Event::RemoteHint);
-    let asked = asked_while(|| settle(&mut w, &mut e));
+    let asked = asked(&mut w, &mut e);
     assert_eq!(w.fs.user_files().len(), 1000);
     assert_converged(&w, &e);
     assert!(asked < 25_000, "asked {asked} times for 1090 files");
@@ -88,8 +89,66 @@ fn e136_many_records_behind_many_operations() {
     }
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
-    let asked = asked_while(|| settle(&mut w, &mut e));
+    let asked = asked(&mut w, &mut e);
     assert_eq!(w.fs.user_files().len(), 901);
     assert_converged(&w, &e);
     assert!(asked < 18_000, "asked {asked} times for 901 files");
+}
+
+/// A folder the person stops syncing, larger than the journal: its files
+/// leave the device and are never counted for the question.
+#[test]
+fn e136_a_large_folder_no_longer_synced() {
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.max_ops_in_flight = 50;
+    let mut w = World::new(13_603, VolumeRules::LINUX);
+    let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+    for i in 0..1000 {
+        w.remote
+            .client_write(&["big", format!("f{i}.txt").as_str()], b"x");
+    }
+    settle(&mut w, &mut e);
+    let big = e.observe().expect("ok").nodes;
+    let big = big
+        .iter()
+        .find(|n| n.remote.as_ref().is_some_and(|r| r.name == "big"));
+    e.unselect(big.expect("the folder").node).expect("ok");
+    let asked = asked(&mut w, &mut e);
+    assert!(w.fs.user_files().is_empty());
+    assert_eq!(w.remote.files().len(), 1000);
+    // Each time the journal is filled again, what is left is not looked at.
+    assert!(asked < 20_000, "asked {asked} times for 1000 files");
+}
+
+/// The journal is full of removals another program holds open, for as long
+/// as it does, and there is more to do than it takes: the rest is done.
+#[test]
+fn e136_a_full_journal_of_steps_that_cannot_run() {
+    for max in [1, 2, 4, 8] {
+        let mut cfg = World::config(VolumeRules::WINDOWS);
+        cfg.max_ops_in_flight = max;
+        let mut w = World::new(13_604, VolumeRules::WINDOWS);
+        let mut e = Engine::new(new_store(&mut w), cfg).expect("valid settings");
+        for i in 0..12 {
+            w.remote
+                .client_write(&[format!("f{i}.txt").as_str()], b"old");
+        }
+        settle(&mut w, &mut e);
+        for i in 0..12 {
+            let name = format!("f{i}.txt");
+            w.fs.in_use.push(LocalPath::from_strs(&[name.as_str()]));
+            w.remote.client_delete(&[name.as_str()]);
+            w.remote
+                .client_write(&[format!("n{i}.txt").as_str()], b"new");
+        }
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let new = w.fs.user_files().values().filter(|b| *b == b"new").count();
+        assert_eq!(new, 12, "journal of {max}");
+        w.fs.in_use.clear();
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_eq!(w.fs.user_files().len(), 12, "journal of {max}");
+        assert_converged(&w, &e);
+    }
 }

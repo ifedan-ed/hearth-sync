@@ -128,12 +128,15 @@ trace of one or two seeds):
 - E136 (an engine fault; no loss), found by the soak on 2026-12-27 (the 4 hour
   round of 2+2+4 hours; the core's `e136_*`). A device with more to do than its
   journal takes was not done after 15 minutes, seven of them without a step.
-  With the journal full, a pass after each operation looked at everything left
-  to plan the one that fits, and at all of it again for the mass-removal count,
-  also when the person had let the run go on; and each decision that only
-  records something began the plan from the first item again. Fixed: the journal
-  is filled again once a quarter of it is free, the count is left out when
-  nothing more is asked, and the plan goes on from the item it recorded.
+  Three causes in the code, each with a scene (1,000 files, 330,000 to 360,000
+  nodes planned): with the journal full, a pass after each operation looked at
+  everything left to plan the one that fits; the count for the mass-removal
+  question did so again where nothing could be asked; and each decision that
+  only records something began the plan from the first item again. The last is
+  the likely cause of the seven minutes, in which hardly an operation ran; the
+  trace had no line for a planning pass, and has one now. Fixed: the journal is
+  worked off to three quarters before it is filled again, the count is left
+  out, and the plan goes on from the item it recorded.
 - E134 (an engine fault; no loss), found by the same round as E133 (the
   core's `e134_*`). Two removals from the disk stood in the journal for files
   held as missing. The rest check, which decides again what waits, ran only

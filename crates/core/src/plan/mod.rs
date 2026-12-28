@@ -100,12 +100,6 @@ use table::{
     FileCell, FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell,
 };
 
-#[cfg(test)]
-thread_local! {
-    /// How often a planner was asked on this thread (E136's scenes).
-    pub(crate) static ASKED: Cell<u64> = const { Cell::new(0) };
-}
-
 /// The words of a new item on the device in a folder it may not add to:
 /// kept here, never uploaded (3.5's permission rows). The leading word is
 /// the listing's code, as docs/observation.md has it for the read-only
@@ -442,6 +436,8 @@ pub struct Planner<'a> {
     /// through others, for a listed node, as the store holds the waits
     /// at the pass's start (`observe::waiting_inside_listings`).
     inside_listings: RefCell<Option<BTreeSet<NodeId>>>,
+    /// How many nodes this planner was asked about (`Engine::nodes_planned`).
+    pub(crate) asked: Cell<u64>,
     /// The engine's own names under this volume's rules.
     engine_names: crate::names::EngineNames,
     /// When this pass plans, in seconds of local time: the time in a
@@ -548,6 +544,7 @@ impl<'a> Planner<'a> {
             claimed: RefCell::new(claimed),
             blockers: RefCell::new(BTreeMap::new()),
             inside_listings: RefCell::new(None),
+            asked: Cell::new(0),
             engine_names: crate::names::EngineNames::new(&cfg.volume),
             planned_local_s,
             aside_first: BTreeSet::new(),
@@ -758,8 +755,7 @@ impl<'a> Planner<'a> {
     // order they must apply.
     #[allow(clippy::too_many_lines)]
     pub fn plan(&self, n: NodeId) -> StoreResult<Decision> {
-        #[cfg(test)]
-        ASKED.with(|c| c.set(c.get() + 1));
+        self.asked.set(self.asked.get() + 1);
         // A node's note is of its own decision: one left by the planning
         // of another node of this pass (asking where this one goes, as a
         // holder of that one's name) is not. Taken for this node's own, it
