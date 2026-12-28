@@ -2580,9 +2580,11 @@ impl<'a> Planner<'a> {
     }
 
     /// The items Hearth moved out of the deleted folder `n` that are still in
-    /// it on the disk, when it holds nothing else but folders that go with
-    /// it. None for anything else: `n` is no such folder, or something in it
-    /// is to be removed, is on its way, stays, or cannot be synced.
+    /// it on the disk, when all else in it is folders that go with it and
+    /// what stays on this device alone (`held_by_device`, ignored files, items
+    /// listed by path), which goes wherever the folder goes. None for anything
+    /// else: `n` is no such folder, or something in it is still to be removed,
+    /// is on its way, or goes up to Hearth.
     fn only_leaving_in_deleted(&self, n: NodeId) -> StoreResult<Option<Vec<NodeId>>> {
         let mut leaving = Vec::new();
         let mut folders = vec![n];
@@ -2594,7 +2596,10 @@ impl<'a> Planner<'a> {
             // in it now is looked at here, and the step is tried again.
             let listed_for_more = self.problems.get(&f).is_some_and(|k| {
                 !k.retried_by_slow_timer()
-                    && !matches!(k, ProblemKind::Stuck | ProblemKind::HoldsListed)
+                    && !matches!(
+                        k,
+                        ProblemKind::Stuck | ProblemKind::HoldsListed | ProblemKind::KeptForIgnored
+                    )
             });
             if rec.remote.is_some()
                 || rec.synced.is_none()
@@ -2602,8 +2607,10 @@ impl<'a> Planner<'a> {
                 || listed_for_more
                 || self.busy(f)
                 || self.mounts.values().any(|m| m.root_node == f)
-                || self.holds_path_listed(f)?
             {
+                if f != n && !self.busy(f) && self.held_by_device(f)? {
+                    continue;
+                }
                 return Ok(None);
             }
             for c in self.store.local_children(f)? {
@@ -2616,14 +2623,9 @@ impl<'a> Planner<'a> {
                     folders.push(c);
                     continue;
                 }
-                // Not one the person moved in; and not one listed for more
-                // than the name this folder may hold.
+                // Not one the person moved in.
                 let leaves = self.local_place(&crec) == view::base_place(&crec)
-                    && self.remote_place(&crec)?.is_some()
-                    && self.problems.get(&c).is_none_or(|k| {
-                        k.retried_by_slow_timer()
-                            || matches!(k, ProblemKind::Stuck | ProblemKind::NameClash)
-                    });
+                    && self.remote_place(&crec)?.is_some();
                 if !leaves || self.busy(c) {
                     return Ok(None);
                 }
@@ -2634,7 +2636,9 @@ impl<'a> Planner<'a> {
     }
 
     /// Whether `start` waits, on the disk, directly or through others, for
-    /// `target` to leave its place. A folder Hearth deleted on the way waits
+    /// the name `target` has. A wait for `target` for another reason (a folder
+    /// it holds that should leave it) does not end with its name: counted, it
+    /// had the folder renamed again and again. A folder Hearth deleted on the way waits
     /// for what still has to leave it. What is in `seen` was followed before
     /// and does not lead there.
     fn waits_on_the_disk_for(
@@ -2645,13 +2649,12 @@ impl<'a> Planner<'a> {
     ) -> StoreResult<bool> {
         let mut todo = vec![start];
         while let Some(cur) = todo.pop() {
-            if cur == target {
-                return Ok(true);
-            }
             if !seen.insert(cur) || seen.len() > 100_000 {
                 continue;
             }
             match self.local_blocker(cur)? {
+                Some((next, Blocked::Name)) if next == target => return Ok(true),
+                Some((next, _)) if next == target => {}
                 Some((next, _)) => todo.push(next),
                 None => todo.extend(self.only_leaving_in_deleted(cur)?.unwrap_or_default()),
             }
@@ -3929,7 +3932,15 @@ impl<'a> Planner<'a> {
         let moved_here = rec.synced.is_some()
             && rec.local.is_some()
             && view::base_place(rec).as_ref() != Some(place);
+        // Not one that is still inside the kept folder: that folder gives its
+        // name over (`gives_its_name_over`), and the join would wait for what
+        // has a base in it, this one or the folder around it (E137).
+        let inside_it = match &rec.local {
+            Some(l) => self.local_cycle(o, l.parent)?,
+            None => false,
+        };
         if (me_remote_only || moved_here)
+            && !inside_it
             && orec.remote.is_none()
             && matches!(
                 self.problems.get(&o),

@@ -380,6 +380,8 @@ fn e137_a_file_in_it_is_open() {
             assert!(w.fs.exists(&["top", "p", "m", "sub", "in", "f.txt"]));
             let listed = e.observe().expect("observable").problems;
             assert!(!listed.is_empty(), "{to:?}");
+            let there = w.remote.folders();
+            assert!(there.iter().all(|f| !f.contains('(')), "{there:?}");
             w.fs.in_use.clear();
             if restarted {
                 let cfg = World::config(VolumeRules::WINDOWS);
@@ -470,4 +472,162 @@ fn e137_the_name_in_another_case() {
         assert_eq!(names(&w), ["top/P/f.txt"]);
         assert_eq!(folders(&w), ["top", "top/P"]);
     }
+}
+
+/// Something else in the old folder stays on the device: another folder in
+/// it, made before or after the one around the item, holds a deleted file
+/// and an ignored one, or there is a link in the old folder. The item may be
+/// the old folder's own child. The old folder still gives its name over.
+#[test]
+fn e137_something_else_in_the_old_folder_stays() {
+    for (from, first) in [
+        (&["top", "p", "m", "sub"][..], true),
+        (&["top", "p", "m", "sub"], false),
+        (&["top", "p", "sub"], true),
+        (&["top", "p", "sub"], false),
+    ] {
+        for link in [false, true] {
+            for new_folder in [false, true] {
+                let case = format!("{from:?} first {first}, link {link}, new {new_folder}");
+                let (mut w, mut e) = setup(13_716, VolumeRules::LINUX);
+                let mut file = from.to_vec();
+                file.push("f.txt");
+                let old = ["top", "p", "n", "old.txt"];
+                let order: [(&[&str], &[u8]); 2] = [(&file, b"f"), (&old, b"old")];
+                for i in if first { [0, 1] } else { [1, 0] } {
+                    w.remote.client_write(order[i].0, order[i].1);
+                    e.notify(Event::RemoteHint);
+                    settle(&mut w, &mut e);
+                }
+                if link {
+                    w.fs.symlink(&["top", "p", "n", "link"], "elsewhere");
+                } else {
+                    w.fs.write(&["top", "p", "n", ".DS_Store"], b"mine");
+                }
+                read_all(&mut e);
+                settle(&mut w, &mut e);
+                w.remote.client_move(from, &["top", "x"]);
+                w.remote.client_delete(&["top", "p"]);
+                let to: &[&str] = if new_folder {
+                    &["top", "p", "sub"]
+                } else {
+                    &["top", "p"]
+                };
+                w.remote.client_move(&["top", "x"], to);
+                e.notify(Event::RemoteHint);
+                for _ in 0..3 {
+                    settle(&mut w, &mut e);
+                    read_all(&mut e);
+                }
+                settle(&mut w, &mut e);
+                let file = format!("{}/f.txt", to.join("/"));
+                let here = w.fs.user_files();
+                assert_eq!(names(&w), std::slice::from_ref(&file), "{case}");
+                assert!(here.contains_key(&file), "{case}: {here:?}");
+                assert!(!here.keys().any(|n| n.ends_with("old.txt")), "{case}");
+                assert!(!hidden(&w), "{case}");
+                let there = w.remote.folders();
+                assert!(there.iter().all(|f| !f.contains('(')), "{case}: {there:?}");
+                assert_eq!(copies(&w).len(), 2, "{case}: {:?}", copies(&w));
+                let listed = e.observe().expect("observable").problems;
+                assert!(
+                    !listed.is_empty()
+                        && listed.iter().all(|p| matches!(
+                            p.kind,
+                            ProblemKind::KeptForIgnored
+                                | ProblemKind::HoldsListed
+                                | ProblemKind::Symlink
+                        )),
+                    "{case}: {listed:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// A deleted file in the old folder is open in another program (Windows):
+/// nothing is made on Hearth for it, and all ends well once it is closed.
+#[test]
+fn e137_a_deleted_file_in_the_old_folder_is_open() {
+    let (mut w, mut e) = synced(
+        13_717,
+        VolumeRules::WINDOWS,
+        &[
+            (&["top", "p", "m", "sub", "f.txt"], b"f"),
+            (&["top", "p", "n", "old.txt"], b"old"),
+        ],
+    );
+    let open = LocalPath::from_strs(&["top", "p", "n", "old.txt"]);
+    w.fs.in_use.push(open);
+    w.remote
+        .client_move(&["top", "p", "m", "sub"], &["top", "x"]);
+    w.remote.client_delete(&["top", "p"]);
+    w.remote.client_move(&["top", "x"], &["top", "p"]);
+    e.notify(Event::RemoteHint);
+    let period = World::config(VolumeRules::WINDOWS).problem_retry_s;
+    let period = i64::try_from(period).expect("small") * 1_000_000_000 + 1;
+    for _ in 0..3 {
+        settle(&mut w, &mut e);
+        w.clock.advance(period);
+        read_all(&mut e);
+    }
+    settle(&mut w, &mut e);
+    let there: Vec<String> = w.remote.folders().into_iter().collect();
+    assert_eq!(there, ["top", "top/p"]);
+    w.fs.in_use.clear();
+    for _ in 0..3 {
+        w.clock.advance(period);
+        read_all(&mut e);
+        settle(&mut w, &mut e);
+    }
+    assert_converged(&w, &e);
+    nothing_listed(&e);
+    assert_eq!(names(&w), ["top/p/f.txt"]);
+    assert_eq!(folders(&w), ["top", "top/p"]);
+}
+
+/// The old folder stands inside the one that waits, and giving its name over
+/// would not end that wait: it keeps its name, and nothing is renamed again
+/// and again.
+#[test]
+fn e137_the_old_folder_is_not_renamed_for_another_wait() {
+    let (mut w, mut e) = synced(
+        13_718,
+        VolumeRules::WINDOWS,
+        &[
+            (&["top", "x", "p", "t", "t.txt"], b"t"),
+            (&["top", "x", "p", "u", "v", "v.txt"], b"v"),
+            (&["top", "h"], b"h"),
+        ],
+    );
+    w.fs.in_use.push(LocalPath::from_strs(&["top", "h"]));
+    w.remote.client_delete(&["top", "h"]);
+    w.remote
+        .client_move(&["top", "x", "p", "u", "v"], &["top", "h"]);
+    w.remote
+        .client_move(&["top", "x", "p", "t"], &["top", "x", "p", "u", "v"]);
+    w.remote
+        .client_move(&["top", "x", "p", "u"], &["top", "u1"]);
+    w.remote.client_delete(&["top", "x", "p"]);
+    w.remote
+        .client_move(&["top", "x"], &["top", "u1", "v", "x"]);
+    w.remote.client_move(&["top", "u1"], &["top", "x"]);
+    e.notify(Event::RemoteHint);
+    let renames = |w: &World| w.fs.calls.iter().filter(|c| **c == "rename").count();
+    let before = renames(&w);
+    settle(&mut w, &mut e);
+    let made = renames(&w) - before;
+    assert!(made < 30, "{made} renames");
+    w.fs.in_use.clear();
+    let period = World::config(VolumeRules::WINDOWS).problem_retry_s;
+    let period = i64::try_from(period).expect("small") * 1_000_000_000 + 1;
+    for _ in 0..4 {
+        w.clock.advance(period);
+        read_all(&mut e);
+        settle(&mut w, &mut e);
+    }
+    assert_converged(&w, &e);
+    nothing_listed(&e);
+    assert_eq!(names(&w), ["top/h/v.txt", "top/x/v/t.txt"]);
+    assert!(copies(&w).is_empty(), "{:?}", copies(&w));
 }
