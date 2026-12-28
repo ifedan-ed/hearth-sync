@@ -326,13 +326,16 @@ fn e137_the_old_folder_holds_an_ignored_file() {
                 let case = format!("{at:?} {to:?} {steps} steps");
                 let file = format!("{}/in/f.txt", to.join("/"));
                 let files = w.fs.user_files();
-                assert_eq!(names(&w), [file.clone()], "{case}");
+                assert_eq!(names(&w), std::slice::from_ref(&file), "{case}");
                 assert!(files.contains_key(&file), "{case}: {files:?}");
                 let kept: Vec<&String> =
                     files.keys().filter(|n| n.ends_with(".DS_Store")).collect();
                 assert_eq!(kept.len(), 1, "{case}: {files:?}");
                 assert!(!hidden(&w), "{case}");
-                assert!(w.remote.folders().iter().all(|f| !f.contains('(')), "{case}");
+                assert!(
+                    w.remote.folders().iter().all(|f| !f.contains('(')),
+                    "{case}"
+                );
                 let listed = e.observe().expect("observable").problems;
                 assert!(
                     listed.iter().all(|p| p.kind == ProblemKind::KeptForIgnored),
@@ -455,11 +458,7 @@ fn e137_two_removed_folders_whose_names_cross() {
 #[test]
 fn e137_the_name_in_another_case() {
     for rules in [VolumeRules::WINDOWS, VolumeRules::MACOS, VolumeRules::LINUX] {
-        let (mut w, mut e) = synced(
-            13_715,
-            rules,
-            &[(&["top", "p", "m", "sub", "f.txt"], b"f")],
-        );
+        let (mut w, mut e) = synced(13_715, rules, &[(&["top", "p", "m", "sub", "f.txt"], b"f")]);
         w.remote
             .client_move(&["top", "p", "m", "sub"], &["top", "x"]);
         w.remote.client_delete(&["top", "p"]);
