@@ -27,6 +27,7 @@ mod e132_a_share_under_another_id;
 mod e133_deleted_while_on_its_way;
 mod e134_rest_with_held_steps;
 mod e136_a_large_pile;
+mod e137_hearth_gives_a_removed_folders_name;
 mod e30;
 mod e36;
 mod e40;
