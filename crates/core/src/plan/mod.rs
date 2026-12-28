@@ -2902,10 +2902,14 @@ impl<'a> Planner<'a> {
         // One listed for a circle that was broken off, and removed by the
         // person since, is not left: it goes once its operation has ended
         // (listed as staying, it had the folder made again, empty: E123).
+        // Nor one listed `Stuck` that the person removed: it waits for
+        // another item, which says nothing of where it stays; what Hearth
+        // holds of it decides, below (E138).
         // Nor one whose listing is over or will be (`listing_in_doubt`).
         if let Some(kind) = self.problems.get(&n)
             && rec.remote.is_some()
-            && !(*kind == ProblemKind::SwapInterrupted && rec.local.is_none())
+            && !(matches!(kind, ProblemKind::SwapInterrupted | ProblemKind::Stuck)
+                && rec.local.is_none())
         {
             return Ok(if self.listing_in_doubt(&rec, *kind)? {
                 Stays::InDoubt(n)
