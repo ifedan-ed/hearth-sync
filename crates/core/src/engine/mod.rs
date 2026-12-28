@@ -523,6 +523,9 @@ pub struct Engine<S: Store> {
     /// store records it (`plan_pass`, `decided_otherwise_at_rest`): only
     /// then does the engine rest. Any step that works ends it.
     rest_checked: bool,
+    /// Where the next planning pass begins: the node whose decision ended
+    /// the last one with a record (`plan_pass`).
+    plan_from: Option<NodeId>,
     /// The items the rest check woke since the engine last rested or did
     /// work other than planning: each is woken once in that time, so a
     /// check and a pass that disagree about an item cannot keep the engine
@@ -772,6 +775,7 @@ impl<S: Store> Engine<S> {
             blocked_on: BTreeMap::new(),
             plan_listed: BTreeSet::new(),
             rest_checked: false,
+            plan_from: None,
             rest_woken: BTreeSet::new(),
             end_woken: BTreeSet::new(),
             decided_again: BTreeSet::new(),
@@ -974,7 +978,12 @@ impl<S: Store> Engine<S> {
             self.recover_stray_moving(env)?;
             return Ok(self.worked_otherwise());
         }
-        if self.ready_to_plan()? && self.plan_pass(env)? {
+        // A journal more than three quarters full is worked off before it is
+        // filled again: with more to do than it takes, a pass after each
+        // operation looked at everything left for the one that fits (E136).
+        let max = self.cfg.max_ops_in_flight;
+        let room = self.store.op_count()? <= max - max / 4;
+        if room && self.ready_to_plan()? && self.plan_pass(env)? {
             return Ok(true);
         }
         if self.pause.is_some() {
@@ -983,7 +992,8 @@ impl<S: Store> Engine<S> {
         if self.op_work(env, now)? {
             return Ok(self.worked_otherwise());
         }
-        Ok(false)
+        // None of them can run now: what else there is to plan is planned.
+        Ok(!room && self.ready_to_plan()? && self.plan_pass(env)?)
     }
 
     /// The one request an idle engine makes: Hearth's wait over every

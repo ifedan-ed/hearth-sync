@@ -125,6 +125,15 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E136 (an engine fault; no loss), found by the soak on 2026-12-27 (the 4 hour
+  round of 2+2+4 hours; the core's `e136_*`). A device with more to do than its
+  journal takes was not done after 15 minutes, seven of them without a step.
+  With the journal full, a pass after each operation looked at everything left
+  to plan the one that fits, and at all of it again for the mass-removal count,
+  also when the person had let the run go on; and each decision that only
+  records something began the plan from the first item again. Fixed: the journal
+  is filled again once a quarter of it is free, the count is left out when
+  nothing more is asked, and the plan goes on from the item it recorded.
 - E134 (an engine fault; no loss), found by the same round as E133 (the
   core's `e134_*`). Two removals from the disk stood in the journal for files
   held as missing. The rest check, which decides again what waits, ran only

@@ -113,6 +113,8 @@ impl<S: Store> Engine<S> {
             // The stored form of `refused`, brought up to date by `commit`.
             refused_stored: _,
             rest_checked: _,
+            // Where the next pass begins: any node may be the first.
+            plan_from: _,
             // Read again from the store after any batch that writes a mount.
             mount_roots: _,
             orphan_temps_pending: _,

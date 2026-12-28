@@ -36,6 +36,13 @@
 //!   retry, a mount held back for days, or for an item held as missing,
 //!   does not hold the check back: the review of the simplification,
 //!   finding 2; E134).
+//! - A decision that only records something ends its pass, and the next
+//!   one goes on from that node (`Engine::plan_from`) and journals
+//!   nothing; the pass after it begins from the first node again. Begun
+//!   there each time, a pile of records behind a pile of operations was
+//!   planned once for each pair of them (E136). Which nodes were planned
+//!   before a node decides nothing about it but the names they take, so
+//!   any of them may come first.
 //! - The rest check wakes an item at most once until the engine rests or
 //!   does other work than planning (`rest_woken`): should the check and the pass ever disagree about an
 //!   item, the pass's answer stands and the engine still comes to rest
@@ -271,6 +278,8 @@ impl<S: Store> Engine<S> {
         // then too (finding 2; E134).
         let due_at = self.timeline.now(env.clock);
         let quiet = nothing_to_plan && self.none_can_run(&ops, due_at)?;
+        // The pass before ended with a record: this one goes on from there.
+        let from = self.plan_from.take().filter(|_| !nothing_to_plan);
         let mut rest_wakes: Vec<NodeId> = Vec::new();
         {
             let mut planner = Planner::new(
@@ -333,7 +342,7 @@ impl<S: Store> Engine<S> {
                 // Once each until the engine rests (note 4).
                 rest_wakes.retain(|n| self.rest_woken.insert(*n));
             }
-            let mut after = None;
+            let mut after = from.and_then(|n| n.0.checked_sub(1)).map(NodeId);
             'pages: loop {
                 let page = self.store.dirty(after, DIRTY_PAGE)?;
                 let Some(last) = page.last().copied() else {
@@ -441,6 +450,7 @@ impl<S: Store> Engine<S> {
                             // anything else is decided, so no later
                             // decision of this pass rests on the old rows.
                             record = Some(w);
+                            self.plan_from = Some(n);
                             break 'pages;
                         }
                         Decision::Problem(k, why) => {
@@ -465,11 +475,16 @@ impl<S: Store> Engine<S> {
             // cut at the budget whose plan removes something the person
             // has not let go on plans every other dirty node too, for the
             // count alone (never journalled by this pass; they stay dirty
-            // for the passes that journal them).
+            // for the passes that journal them). Not once the person let
+            // the run go on: nothing more is asked in it.
             let asks = |agreed: &BTreeMap<NodeId, OpKind>, n: &NodeId, op: &PlannedOp| {
                 removal_side(op.kind).is_some() && agreed.get(n) != Some(&op.kind)
             };
-            if cut && planned.iter().any(|(n, op)| asks(&self.mass_agreed, n, op)) {
+            if cut
+                && from.is_none()
+                && !self.mass_run_let_go
+                && planned.iter().any(|(n, op)| asks(&self.mass_agreed, n, op))
+            {
                 let busy: BTreeSet<NodeId> = planned
                     .iter()
                     .flat_map(|(n, op)| std::iter::once(*n).chain(op.swap.iter().map(|m| m.node)))
@@ -546,6 +561,15 @@ impl<S: Store> Engine<S> {
             // changes may end any listing: all are to be decided again.
             self.decided_again.clear();
             self.commit(b)?;
+            return Ok(true);
+        }
+        if from.is_some() {
+            // No record is left from there on. What else was decided stands
+            // as beside a record; the operations are planned by the next
+            // pass, which begins from the first node.
+            self.write_listings(listings, &mut writes, now)?;
+            self.decided_again.clear();
+            self.commit(writes)?;
             return Ok(true);
         }
         // The root guard before anything is removed or replaced on either
