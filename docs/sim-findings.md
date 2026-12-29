@@ -125,13 +125,21 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E142 (fixed), found by the review of E141, by reading: a rename that changes
+  only the case or the Unicode form goes through a temporary name where the
+  volume holds both spellings as one. When the disk refused the second rename
+  for its access rules, or twice for a file in use, the operation left the
+  journal with the item under that name. The operation stays now, is tried
+  again, and the item is listed meanwhile (the core's `e142_*`).
 - E141 (fixed; no loss), found by the review of E140, by reading: Hearth moves
   an item to another folder and the device's disk refuses the rename for its
   access rules. The refusal asked for a read of the item's folder, that read
   is the hint that plans every item listed `denied` in it again, and the
   rename was tried and refused at every pass, without end (I7), as the
   in-use refusal once was. A refusal for access rules asks for no read now; the
-  next read of the folder tries again (the core's `e141_*`).
+  next read of the folder tries again (the core's `e141_*`). Limit: a move the
+  person made, refused because the folder it left is closed to looks, is tried
+  again by a change there or by the full scan, not by the slow timer.
 - E140 (fixed; no loss), found by a scene made from opencloud desktop 1375: a
   folder the disk will not let be read is listed `denied`, and nothing in it
   syncs. Whenever the folder was decided again (the slow timer, a listing of

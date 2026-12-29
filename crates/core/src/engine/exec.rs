@@ -5051,7 +5051,7 @@ impl<S: Store> Engine<S> {
                 };
                 return match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
                     Ok(()) => finish(self, env),
-                    Err(e) => fail(Fail::fs(&e).rescan(op.target_parent)),
+                    Err(e) => self.between_two_names(env, &op, &e),
                 };
             }
             // Found at the target and spelled as the target: where the
@@ -5201,7 +5201,7 @@ impl<S: Store> Engine<S> {
                 Ok(()) => finish(self, env),
                 // Leave the item where it is; the kept operation finishes
                 // the second rename on the next try.
-                Err(e) => fail(Fail::fs(&e)),
+                Err(e) => self.between_two_names(env, &op, &e),
             };
         }
         // The folder it goes into is now, on the disk, inside it: another
@@ -5252,6 +5252,29 @@ impl<S: Store> Engine<S> {
             }
             Err(e) => fail(Fail::fs(&e).rescan(l.parent)),
         }
+    }
+
+    /// The second rename of a two-step rename was refused: the item stands
+    /// under the operation's temporary name. Whatever the disk's reason, the
+    /// operation stays and is tried again, and the item is listed until it
+    /// ends. Dropped by the reason's own listing (`denied`, `in_use`), it
+    /// left the item under a name tied to nothing, which the next read
+    /// takes for a stray and moves to `recovered/` (E142).
+    fn between_two_names(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        e: &FsError,
+    ) -> EngineResult<Outcome> {
+        let now = self.timeline.now(env.clock);
+        let w = self.problem_write(
+            Subject::Node(op.node),
+            ProblemKind::Refused,
+            format!("its new name cannot be given yet: {e}; tried again"),
+            now,
+        )?;
+        self.commit(vec![w])?;
+        fail(Fail::new(Failure::Retry { after_s: None }).rescan(op.target_parent))
     }
 
     fn op_move_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
@@ -6486,7 +6509,10 @@ impl<S: Store> Engine<S> {
         // node at its old name in the store, and the operation's row says
         // where the item is (E28).
         if let Err(e) = flush_rename(self.outside(env)?, from.unwrap_or(to), to) {
-            return fail(Fail::fs(&e).rescan(Some(parent)));
+            // The rename is made: the folder is read whatever the refusal
+            // was, or the tree keeps the old name (E141).
+            self.scan_queue.entry(parent).or_insert(false);
+            return fail(Fail::fs(&e));
         }
         let mut nl = l.clone();
         nl.name = LocalName::from_str_nfc(&name);
