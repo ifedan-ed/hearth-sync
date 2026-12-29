@@ -29,6 +29,7 @@ mod e134_rest_with_held_steps;
 mod e136_a_large_pile;
 mod e137_hearth_gives_a_removed_folders_name;
 mod e138_removed_behind_a_stuck_item;
+mod e140_unreadable_folder_stays_listed;
 mod e30;
 mod e36;
 mod e40;

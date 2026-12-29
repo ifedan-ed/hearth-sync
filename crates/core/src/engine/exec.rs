@@ -721,8 +721,12 @@ impl<S: Store> Engine<S> {
             // A folder made again because Hearth keeps in it what
             // this device does not sync stays listed (R21): the
             // planner takes the listing away when its cause goes.
-            let stays_listed = op.kind == OpKind::MkdirLocal
-                && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored);
+            // One the disk will not let be read stays listed as well: a
+            // step on the folder itself (its rename) says nothing about
+            // that, and the read that succeeds ends it (E140).
+            let stays_listed = (op.kind == OpKind::MkdirLocal
+                && self.problem_kind(op.node)? == Some(ProblemKind::KeptForIgnored))
+                || self.stays_unreadable(op.node)?;
             if !stays_listed {
                 self.clear_problem(op.node, &mut b)?;
             }

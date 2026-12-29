@@ -432,7 +432,11 @@ impl<S: Store> Engine<S> {
                             self.changed_again.remove(&n);
                             writes.push(Write::ClearDirty(n));
                             if note.is_none() {
-                                cleared.push(n);
+                                if self.stays_unreadable(n)? {
+                                    self.plan_listed.remove(&n);
+                                } else {
+                                    cleared.push(n);
+                                }
                             }
                         }
                         // Not decidable yet: a content is not known. Its

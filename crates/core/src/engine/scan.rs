@@ -517,6 +517,23 @@ impl<S: Store> Engine<S> {
         Ok(())
     }
 
+    /// Whether `n` is a folder listed "this folder cannot be read" whose
+    /// read is still refused. The planner sees nothing to do for it and
+    /// calls it clean, which is no word on the disk's refusal: only a read
+    /// that succeeds ends the listing, or the folder's going (`missing`),
+    /// or its being left out of sync. Without this, whichever came last at
+    /// rest, the read or the plan, decided whether the person was told
+    /// that nothing in the folder syncs (E140, opencloud desktop 1375;
+    /// I10).
+    pub(super) fn stays_unreadable(&self, n: NodeId) -> EngineResult<bool> {
+        Ok(self.unread.contains_key(&n)
+            && !self.missing.contains_key(&n)
+            && self
+                .store
+                .problem(&Subject::Node(n))?
+                .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER)))
+    }
+
     /// Whether every missing item is held and listed so: nothing about
     /// them changes until a read, so the engine rests as if none were
     /// missing. Known from the settle of this very step.
