@@ -110,6 +110,31 @@ fn times_and_the_execute_bit_are_set() {
     assert_eq!(fs.stat(&p(&["run.sh"])).unwrap().unwrap().mtime_ns, t);
 }
 
+/// opencloud-eu/desktop 1375: a folder without the execute right gives its
+/// names, and nothing in it can be looked at. The read of it is refused
+/// whole: an empty or a shorter list would read as files deleted. A process
+/// with every right (the build container's) is refused nothing.
+#[test]
+fn a_folder_that_cannot_be_entered_is_refused_not_listed_empty() {
+    let (d, mut fs) = scratch();
+    fs.mkdir(&p(&["docs"])).unwrap();
+    write(&mut fs, &p(&["docs", "a.txt"]), b"a");
+    write(&mut fs, &p(&["docs", "b.txt"]), b"b");
+    let docs = d.path().join("root/docs");
+    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let refused = std::fs::metadata(docs.join("a.txt")).is_err();
+    let list = fs.list_dir(&p(&["docs"]));
+    let look = fs.stat(&p(&["docs", "a.txt"]));
+    std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if refused {
+        assert_eq!(list, Err(FsError::PermissionDenied));
+        assert_eq!(look, Err(FsError::PermissionDenied));
+    } else {
+        assert_eq!(list.unwrap().len(), 2);
+    }
+    assert_eq!(fs.list_dir(&p(&["docs"])).unwrap().len(), 2);
+}
+
 #[test]
 fn links_are_reported_and_never_followed() {
     let (d, mut fs) = scratch();
