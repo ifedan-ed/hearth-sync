@@ -31,6 +31,7 @@ mod e137_hearth_gives_a_removed_folders_name;
 mod e138_removed_behind_a_stuck_item;
 mod e139_names_that_wait_for_each_other;
 mod e140_unreadable_folder_stays_listed;
+mod e141_a_refused_move_rests;
 mod e30;
 mod e36;
 mod e40;

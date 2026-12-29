@@ -157,6 +157,8 @@ struct Fail {
     entry: Option<Entry>,
     /// Folders to read again.
     rescan: Vec<NodeId>,
+    /// The disk refused the step for its access rules.
+    denied: bool,
     /// The local file's hash is to be computed again.
     rehash: bool,
     /// The failure is Hearth's answer to a request that may change it, or
@@ -206,6 +208,7 @@ impl Fail {
             failure,
             entry: None,
             rescan: Vec::new(),
+            denied: false,
             rehash: false,
             asked: false,
             answered: false,
@@ -256,6 +259,7 @@ impl Fail {
     fn fs(e: &FsError) -> Fail {
         let mut f = Fail::new(classify_fs(e));
         f.in_use = *e == FsError::InUse;
+        f.denied = *e == FsError::PermissionDenied;
         f
     }
 
@@ -267,8 +271,12 @@ impl Fail {
     /// read asked for here tried the refused step again at every pass, for
     /// ever: a folder holding a file open on NTFS, whose move the disk
     /// refused (the lead's ruling of 2026-12-01; `tests::in_use`).
+    /// Nor after a refusal for the disk's access rules, for the same
+    /// reason: a read of the folder is the hint that tries an item listed
+    /// `denied` again (E22, E39), and the refused rename was tried at every
+    /// pass without end (E141; I7).
     fn rescan(mut self, n: Option<NodeId>) -> Fail {
-        if !self.in_use {
+        if !self.in_use && !self.denied {
             self.rescan.extend(n);
         }
         self
