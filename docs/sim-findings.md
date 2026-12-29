@@ -125,6 +125,22 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E139 (open: a question on the simulator's rule; no engine fault found, no
+  loss), found by the simulator (seed 228233, old; the core's `e139_*`). On a
+  volume that holds `report.pdf` and `Report.pdf` as one name, Hearth renames
+  `f4.txt` to `Report.pdf` beside `report.pdf`, and a new `f4.txt` is made on
+  Hearth. The old item keeps the name `f4.txt` on the device, listed
+  `name_clash` for `report.pdf`, and syncs on; the new one waits on Hearth,
+  listed `name_clash` for the old one. The world judge finds "every item at
+  this name is listed name_clash for another". The two are not listed each for
+  the other: the old one waits for `report.pdf`, which is listed for nothing,
+  so the rule of seed 20556 is kept, and each listing is what the plan asks for
+  (3.8; R42, which lets the renamed item keep its name here). The reference
+  model accepts both. The judge looks at one name at a time
+  (`clashes_have_a_holder`) and does not follow the old item's listing to the
+  name it waits for. Nothing is changed yet, so the seed still fails; whether
+  the judge follows that chain, as `Planner::cannot_sync` does, is the lead's
+  to decide.
 - E137 (an engine fault; no loss), found by the soak's trial on 2026-12-28 (seed
   1798450933; the core's `e137_*`): E124 on the device that receives it. On
   Hearth a folder moved out of another, that one was deleted, and the first got
