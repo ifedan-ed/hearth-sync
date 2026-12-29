@@ -1136,7 +1136,7 @@ mod tests {
         };
         for right in ["read", "update", "create", "delete"] {
             let d = read(&format!(r#"{{"need":"{right}"}}"#)).unwrap();
-            assert!(d.missing.is_empty());
+            assert_eq!(d.missing, Vec::<u64>::new());
         }
         assert_eq!(read(r#"{"need":[0,4]}"#).unwrap().missing, vec![0, 4]);
         assert!(read(r#"{"need":7}"#).is_err());

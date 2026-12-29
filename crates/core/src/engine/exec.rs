@@ -1216,7 +1216,8 @@ impl<S: Store> Engine<S> {
         // planned: it is planned again on them, with no request, so that
         // the permission rows (3.5) are applied. Listed as it stood, an
         // edit kept its place at the name and Hearth's version never came
-        // back (E143). Once for a change in either case.
+        // back (E143). Once for a change in either case; a download refused
+        // for rights is asked for once more by this too.
         if f.no_permission
             && super::RefusedChange::note_first(&mut self.refused_against_held_rights, &op)
         {
@@ -1941,11 +1942,11 @@ impl<S: Store> Engine<S> {
             OpKind::Upload => Perms::UPDATE,
             OpKind::UploadNew | OpKind::MkdirRemote => Perms::CREATE,
             OpKind::DeleteRemote | OpKind::DeleteRemoteFolder => Perms::DELETE,
-            // A conflict copy's rename and a circle's moves come here
-            // through `fail_op`
+            // A conflict copy's rename comes here through `fail_op`
             // (`a_refused_rename_the_held_rights_explain_reads_no_mounts`);
-            // a move the person made through `op_move_remote`, whose
-            // answer to 403 ends in R18.
+            // a circle through its own step (exec/swap.rs), and a move the
+            // person made through `op_move_remote`, whose answers to 403
+            // end in R18.
             OpKind::MoveRemote | OpKind::ConflictAsideRemote | OpKind::SwapRemote => {
                 Perms::DELETE | Perms::CREATE
             }

@@ -593,6 +593,10 @@ pub struct Engine<S: Store> {
     /// (`drop_held_of_mount`, R22). In memory: a start plans a listed
     /// item again, which costs one write and one mounts read.
     ///
+    /// A first refusal the rights held do explain is noted here too: they
+    /// came after the write was planned, and it is planned again on them
+    /// with no request (E143).
+    ///
     /// Each note is of one pending change of one node (`RefusedChange`):
     /// it ends with that change (done; or planned clean or for another
     /// step, so withdrawn by the person or overtaken), and never speaks
