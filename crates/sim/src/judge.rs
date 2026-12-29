@@ -3003,6 +3003,10 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
 /// the way is followed from name to name, as `Planner::cannot_sync` does,
 /// and ends well only at an item on the device that is not listed
 /// `name_clash`; a way that comes round is a ring (E139, seed 228233).
+/// Only an item that stands where its base has it, and that Hearth renamed
+/// in its folder, keeps its name so: one the person renamed steps aside for
+/// Hearth's (R51), and one Hearth moved to another folder may go there under
+/// the name it has (R42), so each of these is judged as any other.
 fn clashes_have_a_holder(
     f: &SettledFacts<'_>,
     tree: &BTreeMap<String, Option<(Hash, i64)>>,
@@ -3015,7 +3019,7 @@ fn clashes_have_a_holder(
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     // The name each listed item on the device has there, and the other one
     // that Hearth has for it.
-    let mut waits_for: BTreeMap<String, String> = BTreeMap::new();
+    let mut waits_for: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in &f.obs.problems {
         let Some(n) = p.node.and_then(|n| f.obs.node(n)) else {
             continue;
@@ -3031,10 +3035,20 @@ fn clashes_have_a_holder(
             );
         }
         clash_entries.extend(n.remote.as_ref().and_then(|x| x.id.0.parse::<u64>().ok()));
-        if let (Some(l), Some(r)) = (&l, &r)
-            && key(kind, l) != key(kind, r)
-        {
-            waits_for.insert(key(kind, l), key(kind, r));
+        let at_its_base = n
+            .local
+            .as_ref()
+            .zip(n.synced.as_ref())
+            .is_some_and(|(l, s)| {
+                let here = String::from_utf8_lossy(&l.name.0);
+                l.parent == s.parent && key(kind, &here) == key(kind, &s.name)
+            });
+        if let (Some(l), Some(r)) = (&l, &r) {
+            let (l, r) = (key(kind, l), key(kind, r));
+            let folder = |p: &str| p.rsplit_once('/').map(|(f, _)| f.to_owned());
+            if at_its_base && l != r && folder(&l) == folder(&r) {
+                waits_for.entry(l).or_default().insert(r);
+            }
         }
         for at in [l, r].into_iter().flatten() {
             names.entry(key(kind, &at)).or_insert(at);
@@ -3054,6 +3068,10 @@ fn clashes_have_a_holder(
         let mut seen = BTreeSet::from([name]);
         let mut cur = name;
         while let Some(next) = waits_for.get(cur) {
+            // Two items at one name that wait for different ones: no one way.
+            let Some(next) = next.first().filter(|_| next.len() == 1) else {
+                return false;
+            };
             if !seen.insert(next) {
                 return false;
             }
@@ -6628,39 +6646,49 @@ mod tests {
 
     /// E139 (seed 228233): the old `f4.txt` is `Report.pdf` on Hearth, and
     /// keeps its name here because `report.pdf` holds that one (R42); the
-    /// new `f4.txt` waits for it. With `report.pdf` not listed the way ends
-    /// there. Listed as well, for nothing further or for `f4.txt` in turn,
-    /// it holds nothing up, and the name is found.
+    /// new `f4.txt` waits for it. Each row is an item on the device: its name
+    /// there, its base's, Hearth's, and whether it is listed; Hearth's new
+    /// `f4.txt` is listed always. The names found are compared.
     #[test]
     fn a_name_clash_behind_another_ends_at_a_holder_that_is_not_listed() {
-        let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
-        let mut d = SimDisk::new(VolumeKind::Fat, 9, clock, Rc::new(Cell::new(false)));
-        d.person_write(&p("f4.txt"), b"old", 0).expect("written");
-        d.person_write(&p("report.pdf"), b"held", 0)
-            .expect("written");
-        let judged = |holder: Option<&str>| {
+        type Row = (&'static str, &'static str, &'static str, bool);
+        let judged = |rows: &[Row], new: Option<&'static str>| {
+            let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
+            let mut d = SimDisk::new(VolumeKind::Fat, 9, clock, Rc::new(Cell::new(false)));
             let mut h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
-            assert!(h.web_write("Report.pdf", b"old".to_vec(), true));
-            assert!(h.web_write("f4.txt", b"new".to_vec(), true));
-            let theirs = holder.unwrap_or("report.pdf");
-            if h.at_path(theirs).is_none() {
-                assert!(h.web_write(theirs, b"held".to_vec(), true));
+            let mut on_hearth: Vec<(&str, &[u8])> = Vec::new();
+            for (here, _, there, _) in rows {
+                d.person_write(&p(here), b"x", 0).expect("written");
+                on_hearth.push((*there, b"x".as_slice()));
             }
-            let mut o = obs(&[
-                ("Report.pdf", b"old"),
-                ("f4.txt", b"new"),
-                (theirs, b"held"),
-            ]);
+            on_hearth.extend(new.map(|n| (n, b"x".as_slice())));
+            for (there, bytes) in &on_hearth {
+                assert!(h.web_write(there, bytes.to_vec(), true));
+            }
+            let mut o = obs(&on_hearth);
             entries_of(&mut o, &h);
-            o.nodes[0].local_path = Some(p("f4.txt"));
-            o.nodes[1].local = None;
-            o.nodes[1].local_path = None;
-            o.nodes[1].synced = None;
-            o.nodes[2].local_path = Some(p("report.pdf"));
-            let listed = if holder.is_some() { 3 } else { 2 };
-            o.problems = (1..=listed)
+            let mut listed = Vec::new();
+            for (i, n) in o.nodes.iter_mut().enumerate() {
+                let Some((here, base, _, is_listed)) = rows.get(i) else {
+                    n.local = None;
+                    n.local_path = None;
+                    n.synced = None;
+                    listed.push(n.node);
+                    continue;
+                };
+                n.local_path = Some(p(here));
+                if let (Some(l), Some(s)) = (n.local.as_mut(), n.synced.as_mut()) {
+                    l.name = LocalName(here.as_bytes().to_vec());
+                    s.name = (*base).to_owned();
+                }
+                if *is_listed {
+                    listed.push(n.node);
+                }
+            }
+            o.problems = listed
+                .into_iter()
                 .map(|n| ProblemView {
-                    node: Some(NodeId(n)),
+                    node: Some(n),
                     path: "f4.txt".to_owned(),
                     kind: ProblemKind::NameClash,
                     reason: "the name is held".to_owned(),
@@ -6677,11 +6705,44 @@ mod tests {
                 hearth: &h,
                 person_names: &names,
             };
-            clashes_have_a_holder(&f, &h.person_tree()).len()
+            clashes_have_a_holder(&f, &h.person_tree())
+                .into_iter()
+                .filter_map(|x| x.path)
+                .map(|x| x.to_lowercase())
+                .collect::<BTreeSet<_>>()
         };
-        assert_eq!(judged(None), 0, "the holder is not listed");
-        assert!(judged(Some("report.pdf")) > 0, "listed for nothing further");
-        assert!(judged(Some("f4.txt")) > 0, "a ring");
+        let names = |n: &[&str]| n.iter().map(|x| (*x).to_owned()).collect::<BTreeSet<_>>();
+        let new = Some("f4.txt");
+        let old = ("f4.txt", "f4.txt", "Report.pdf", true);
+        let held = ("report.pdf", "report.pdf", "report.pdf", false);
+        assert_eq!(judged(&[old, held], new), names(&[]), "one step");
+        // Two steps: `f4.txt` waits for `b.txt`, which waits for `c.txt`.
+        let first = ("f4.txt", "f4.txt", "B.txt", true);
+        let second = ("b.txt", "b.txt", "C.txt", true);
+        let third = ("c.txt", "c.txt", "c.txt", false);
+        assert_eq!(judged(&[first, second, third], new), names(&[]), "two");
+        // The way ends at an item that is listed for nothing further.
+        let third = ("c.txt", "c.txt", "c.txt", true);
+        assert_eq!(
+            judged(&[first, second, third], new),
+            names(&["f4.txt", "b.txt", "c.txt"]),
+            "no holder at the end"
+        );
+        // A ring of two.
+        let back = ("b.txt", "b.txt", "F4.txt", true);
+        assert_eq!(
+            judged(&[first, back], None),
+            names(&["f4.txt", "b.txt"]),
+            "a ring"
+        );
+        // The person renamed the item: it is to step aside for Hearth's
+        // (R51), and the two are a pair whatever holds its old name.
+        let renamed = ("f4.txt", "report.pdf", "Report.pdf", true);
+        assert_eq!(
+            judged(&[renamed, held], new),
+            names(&["f4.txt"]),
+            "renamed by the person"
+        );
     }
 
     /// The lead on quick 21612 (2026-12-05): a listing excuses the item
