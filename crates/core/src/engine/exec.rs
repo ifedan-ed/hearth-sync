@@ -4997,7 +4997,8 @@ impl<S: Store> Engine<S> {
             let mut new_l =
                 match me.fresh_local(env, op.node, op.target_parent, &name, &to, l.kind, l.hash) {
                     Ok(x) => x,
-                    Err(e) => return fail(Fail::fs(&e)),
+                    // The rename is made; its record waits (E142).
+                    Err(e) => return me.between_two_names(env, &l, op.target_parent, &e),
                 };
             hash_only_for_what_it_was_read_from(&l, &mut new_l);
             me.read_a_folder_known_by_its_number_alone(&l, new_l.birth_ns);
@@ -5011,7 +5012,7 @@ impl<S: Store> Engine<S> {
             // The rename is durable before its new place is recorded
             // (E28): both folders, when it crossed from one to another.
             if let Err(e) = flush_rename(me.outside(env)?, &from, &to) {
-                return fail(Fail::fs(&e));
+                return me.between_two_names(env, &l, op.target_parent, &e);
             }
             // What is listed by path inside a moved folder (an item with
             // no node: a second spelling, a name refused, a link) moves
@@ -5040,9 +5041,17 @@ impl<S: Store> Engine<S> {
         if op.state == OpState::Transferring {
             // A two-step rename after a crash: where is the item now?
             let beside = self.store.transfer(op.id)?.and_then(|t| t.aside);
-            if let Some(b) = beside
-                && let Some(m) = self.outside(env)?.fs.stat(&b).ok().flatten()
-            {
+            let there = match &beside {
+                Some(b) => match self.outside(env)?.fs.stat(b) {
+                    Ok(m) => m,
+                    Err(e) if not_there(&e) => None,
+                    // Not known where the item is: not a reason to give
+                    // the operation up (E142).
+                    Err(e) => return self.between_two_names(env, &l, op.target_parent, &e),
+                },
+                None => None,
+            };
+            if let (Some(b), Some(m)) = (beside, there) {
                 // Under the temporary name, something that is not the
                 // item (the person removed it there and put another):
                 // left where it is, and the folder is read.
@@ -5051,7 +5060,7 @@ impl<S: Store> Engine<S> {
                 };
                 return match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
                     Ok(()) => finish(self, env),
-                    Err(e) => self.between_two_names(env, &op, &e),
+                    Err(e) => self.between_two_names(env, &l, op.target_parent, &e),
                 };
             }
             // Found at the target and spelled as the target: where the
@@ -5084,7 +5093,7 @@ impl<S: Store> Engine<S> {
                     // failed.
                     Ok(_) => {}
                     Err(e) if not_there(&e) => {}
-                    Err(e) => return fail(Fail::fs(&e)),
+                    Err(e) => return self.between_two_names(env, &l, op.target_parent, &e),
                 }
             }
         }
@@ -5166,6 +5175,15 @@ impl<S: Store> Engine<S> {
                 }
             }
             Ok(None) => return fail(Fail::replan().rescan(l.parent)),
+            // An earlier try may have made the rename to a name of the
+            // engine's own: only this operation ties the item to it (E142).
+            Err(e)
+                if op.attempt > 0
+                    && (op.state == OpState::Transferring
+                        || crate::names::is_moving_name(asked)) =>
+            {
+                return self.between_two_names(env, &l, op.target_parent, &e);
+            }
             Err(e) => return fail(Fail::fs(&e)),
         };
         let same_key = l.parent == op.target_parent
@@ -5201,7 +5219,7 @@ impl<S: Store> Engine<S> {
                 Ok(()) => finish(self, env),
                 // Leave the item where it is; the kept operation finishes
                 // the second rename on the next try.
-                Err(e) => self.between_two_names(env, &op, &e),
+                Err(e) => self.between_two_names(env, &l, op.target_parent, &e),
             };
         }
         // The folder it goes into is now, on the disk, inside it: another
@@ -5254,27 +5272,40 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// The second rename of a two-step rename was refused: the item stands
-    /// under the operation's temporary name. Whatever the disk's reason, the
-    /// operation stays and is tried again, and the item is listed until it
-    /// ends. Dropped by the reason's own listing (`denied`, `in_use`), it
-    /// left the item under a name tied to nothing, which the next read
-    /// takes for a stray and moves to `recovered/` (E142).
+    /// The disk refused what follows a rename already made: the second rename
+    /// of a two-step rename, whose item stands under the operation's
+    /// temporary name, or the look and the flush before a rename is recorded.
+    /// Whatever the disk's reason, the operation stays and is tried again,
+    /// and the item is listed until it ends. Dropped by the reason's own
+    /// listing (`denied`, `in_use`), it left the item under a name tied to
+    /// nothing, which the next read takes for a stray and moves to
+    /// `recovered/` (E142).
+    ///
+    /// Two refusals no later try gets past. The item, or the folder it goes
+    /// into, is not there: planned again after a read. And another item
+    /// stands at the name it goes to: the read asked for here first records
+    /// the item at its temporary name, which ties it to its node; then it is
+    /// planned again from there, as any item whose name is held.
     fn between_two_names(
         &mut self,
         env: &mut Env<'_>,
-        op: &OpRow,
+        l: &LocalRow,
+        into: Option<NodeId>,
         e: &FsError,
     ) -> EngineResult<Outcome> {
+        let recorded_there = l.name.as_str().is_some_and(crate::names::is_moving_name);
+        if not_there(e) || (*e == FsError::Exists && recorded_there) {
+            return fail(Fail::fs(e).rescan(l.parent).rescan(into));
+        }
         let now = self.timeline.now(env.clock);
         let w = self.problem_write(
-            Subject::Node(op.node),
+            Subject::Node(l.node),
             ProblemKind::Refused,
             format!("its new name cannot be given yet: {e}; tried again"),
             now,
         )?;
         self.commit(vec![w])?;
-        fail(Fail::new(Failure::Retry { after_s: None }).rescan(op.target_parent))
+        fail(Fail::new(Failure::Retry { after_s: None }).rescan(into))
     }
 
     fn op_move_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {

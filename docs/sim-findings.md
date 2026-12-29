@@ -130,7 +130,9 @@ trace of one or two seeds):
   volume holds both spellings as one. When the disk refused the second rename
   for its access rules, or twice for a file in use, the operation left the
   journal with the item under that name. The operation stays now, is tried
-  again, and the item is listed meanwhile (the core's `e142_*`).
+  again, and the item is listed meanwhile (the core's `e142_*`). The same for
+  a refused look or flush after any rename of the engine's, a parked item's
+  among them.
 - E141 (fixed; no loss), found by the review of E140, by reading: Hearth moves
   an item to another folder and the device's disk refuses the rename for its
   access rules. The refusal asked for a read of the item's folder, that read
