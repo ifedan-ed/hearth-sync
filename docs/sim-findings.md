@@ -135,6 +135,18 @@ trace of one or two seeds):
   among them. Limit: while such an operation is kept, the engine is not at
   rest for the count of removals, so removals spread over days can add up to
   the mass-removal question.
+- E143 (the long round of 2026-12-29 with a second account, no simulator
+  seed): a share became read-only while three writes of its receiver were
+  on their way. The first refusal had the mounts read; the edit's own came
+  after that and was explained by the rights now held, so the file was
+  listed `read_only` and left with the edit at the name, and Hearth's
+  version never came back (3.5's permission rows). It is now planned again
+  on the rights held, once for a change
+  (`e143_refused_edit_decided_again`). Beside it: the detail `need` of 403
+  `no_permission` is a word, and was read as the list `blocks_missing`
+  has, so each such refusal was called unreadable
+  (`wire::tests::a_refusals_need_is_a_word_or_a_list`). The simulated
+  Hearth answers past the wire, so only a real server showed it.
 - E141 (fixed; no loss), found by the review of E140, by reading: Hearth moves
   an item to another folder and the device's disk refuses the rename for its
   access rules. The refusal asked for a read of the item's folder, that read

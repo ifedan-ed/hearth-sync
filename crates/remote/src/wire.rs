@@ -908,9 +908,7 @@ struct WDetails {
     lock: Option<WLock>,
     #[serde(default)]
     missing: Vec<u64>,
-    /// The chunks a block finish still needs (409 `blocks_missing`, 21.7).
-    #[serde(default)]
-    need: Vec<u64>,
+    need: Option<WNeed>,
     /// The mount whose storage is down (503 `unavailable`, R31).
     mount: Option<String>,
     /// Whose quota is full (507 `quota`, 14.2).
@@ -918,6 +916,17 @@ struct WDetails {
     /// The condition a 428 `precondition_required` found missing (14.2):
     /// `"epoch"` for a write that left out `X-Hearth-Epoch` (8.1).
     condition: Option<String>,
+}
+
+/// The key `need`, which two codes have (14.2).
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum WNeed {
+    /// 409 `blocks_missing`: the chunks a block finish still needs (21.7).
+    Chunks(Vec<u64>),
+    /// 403 `no_permission`: the right that is missing, in a word. The core
+    /// decides by the rights of the mount, so the word is not passed on.
+    Right(#[allow(dead_code)] String),
 }
 
 impl WProblem {
@@ -933,10 +942,9 @@ impl WProblem {
             failed: d.failed,
             reason: d.reason,
             lock: d.lock.map(WLock::read),
-            missing: if d.missing.is_empty() {
-                d.need
-            } else {
-                d.missing
+            missing: match d.need {
+                Some(WNeed::Chunks(need)) if d.missing.is_empty() => need,
+                _ => d.missing,
             },
             mount: d.mount.as_deref().map(mount_id).transpose()?,
             owner: d.owner,
@@ -1115,6 +1123,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.details().unwrap().condition.as_deref(), Some("epoch"));
+    }
+
+    /// `need` is a word for 403 `no_permission` and a list for 409
+    /// `blocks_missing` (14.2). Read as a list alone, every refusal for
+    /// rights was "not the contract's shape" (E143).
+    #[test]
+    fn a_refusals_need_is_a_word_or_a_list() {
+        let read = |details: &str| {
+            let body = format!(r#"{{"status":403,"code":"x","message":"m","details":{details}}}"#);
+            parse::<WProblem>(body.as_bytes()).unwrap().details()
+        };
+        for right in ["read", "update", "create", "delete"] {
+            let d = read(&format!(r#"{{"need":"{right}"}}"#)).unwrap();
+            assert!(d.missing.is_empty());
+        }
+        assert_eq!(read(r#"{"need":[0,4]}"#).unwrap().missing, vec![0, 4]);
+        assert!(read(r#"{"need":7}"#).is_err());
     }
 
     #[test]

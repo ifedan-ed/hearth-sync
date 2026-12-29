@@ -1211,12 +1211,18 @@ impl<S: Store> Engine<S> {
         // A write refused for rights that the rights the device holds
         // allow: what it holds of the mounts is not what Hearth has
         // now. The mounts are read again, once, and the item is planned
-        // again on that answer (`refused_against_held_rights`).
+        // again on that answer (`refused_against_held_rights`). Where the
+        // rights held explain the refusal, they came after the write was
+        // planned: it is planned again on them, with no request, so that
+        // the permission rows (3.5) are applied. Listed as it stood, an
+        // edit kept its place at the name and Hearth's version never came
+        // back (E143). Once for a change in either case.
         if f.no_permission
-            && self.held_rights_allow(&op)?
             && super::RefusedChange::note_first(&mut self.refused_against_held_rights, &op)
         {
-            self.mounts_stale = true;
+            if self.held_rights_allow(&op)? {
+                self.mounts_stale = true;
+            }
             f.failure = Failure::Replan;
         }
         // The engine made its step for the item's change and the
