@@ -1,0 +1,70 @@
+# found: on main eda689d7 (seed 228233), E139:
+# on ntfs and fat, `f4.txt` became `Report.pdf` on Hearth beside `report.pdf` and kept its name on the device (R42), listed; a new `f4.txt` waited for it, listed too. The world judge took the two for a pair.
+# fixed: the judge follows a listed item to the name it waits for (`clashes_have_a_holder`).
+# outcome: pass
+# status: fixed
+hearth-sync-scenario 2
+seed 228233
+device "Lap" ntfs +46800
+device "Desk" apfs +0
+device "Phone-1" fat +19800
+---
+web mkdir "d1"
+web mkdir "d2"
+web create "f3.txt" c1
+web create "d1/f4.txt" c2
+web create "f5.txt" c3
+web create "d2/f6.txt" c4
+web create "f7.txt" c5
+settle
+wait 172800
+fault "Desk" offline
+fault "Phone-1" offline
+"Desk" create "d1/Report.pdf" c6
+web create "d1/report.pdf" c7
+fault "Desk" offline
+"Desk" rename "d1/f4.txt" "d1/swap-c8"
+"Desk" rename "d1/Report.pdf" "d1/f4.txt"
+"Desk" rename "d1/swap-c8" "d1/Report.pdf"
+fault "Desk" online
+fault "Desk" online
+fault "Phone-1" online
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle
+fault "Desk" network-change
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+confirm "Lap"
+confirm "Desk"
+confirm "Phone-1"
+settle

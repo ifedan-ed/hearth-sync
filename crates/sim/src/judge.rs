@@ -2996,6 +2996,17 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
 /// (the review of 2026-12-04, F5: each listing found "another item at the
 /// name" in the other, and both passed for good). A listing without a
 /// node names no item and is left to its own test.
+///
+/// An item that keeps its name on the device because another item holds
+/// the one Hearth gave it (R42) is listed, and holds its name all the same:
+/// it waits for that other name, not for the items that want its own. So
+/// the way is followed from name to name, as `Planner::cannot_sync` does,
+/// and ends well only at an item on the device that is not listed
+/// `name_clash`; a way that comes round is a ring (E139, seed 228233).
+/// Only an item that stands where its base has it, and that Hearth renamed
+/// in its folder, keeps its name so: one the person renamed steps aside for
+/// Hearth's (R51), and one Hearth moved to another folder may go there under
+/// the name it has (R42), so each of these is judged as any other.
 fn clashes_have_a_holder(
     f: &SettledFacts<'_>,
     tree: &BTreeMap<String, Option<(Hash, i64)>>,
@@ -3006,6 +3017,9 @@ fn clashes_have_a_holder(
     let mut clash_items: BTreeSet<u128> = BTreeSet::new();
     let mut clash_entries: BTreeSet<u64> = BTreeSet::new();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
+    // The name each listed item on the device has there, and the other one
+    // that Hearth has for it.
+    let mut waits_for: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in &f.obs.problems {
         let Some(n) = p.node.and_then(|n| f.obs.node(n)) else {
             continue;
@@ -3021,27 +3035,64 @@ fn clashes_have_a_holder(
             );
         }
         clash_entries.extend(n.remote.as_ref().and_then(|x| x.id.0.parse::<u64>().ok()));
+        let at_its_base = n
+            .local
+            .as_ref()
+            .zip(n.synced.as_ref())
+            .is_some_and(|(l, s)| {
+                let here = String::from_utf8_lossy(&l.name.0);
+                l.parent == s.parent && key(kind, &here) == key(kind, &s.name)
+            });
+        if let (Some(l), Some(r)) = (&l, &r) {
+            let (l, r) = (key(kind, l), key(kind, r));
+            let folder = |p: &str| p.rsplit_once('/').map(|(f, _)| f.to_owned());
+            if at_its_base && l != r && folder(&l) == folder(&r) {
+                waits_for.entry(l).or_default().insert(r);
+            }
+        }
         for at in [l, r].into_iter().flatten() {
             names.entry(key(kind, &at)).or_insert(at);
         }
     }
-    let mut out = Vec::new();
-    for (name, shown) in names {
-        let here = person_view(f.disk)
+    let on_device = |name: &str| {
+        person_view(f.disk)
             .into_keys()
             .filter(|x| key(kind, x) == name)
             .filter_map(|x| {
                 f.disk
                     .item_id(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
+    let held_further_on = |name: &str| {
+        let mut seen = BTreeSet::from([name]);
+        let mut cur = name;
+        while let Some(next) = waits_for.get(cur) {
+            // Two items at one name that wait for different ones: no one way.
+            let Some(next) = next.first().filter(|_| next.len() == 1) else {
+                return false;
+            };
+            if !seen.insert(next) {
+                return false;
+            }
+            if on_device(next).iter().any(|x| !clash_items.contains(x)) {
+                return true;
+            }
+            cur = next;
+        }
+        false
+    };
+    let mut out = Vec::new();
+    for (name, shown) in names {
+        let here = on_device(&name);
         let there = tree
             .keys()
             .filter(|x| key(kind, x) == name)
             .filter_map(|x| f.hearth.at_path(x))
             .collect::<Vec<_>>();
         let a_holder = here.iter().any(|x| !clash_items.contains(x))
-            || there.iter().any(|x| !clash_entries.contains(x));
+            || there.iter().any(|x| !clash_entries.contains(x))
+            || held_further_on(&name);
         if !a_holder && here.len() + there.len() > 1 {
             out.push(found(
                 "I10",
@@ -6591,6 +6642,135 @@ mod tests {
         );
         o.problems.pop();
         assert_none(&settled_on(&d, &h, &o, &Witness::default()));
+    }
+
+    /// An item on the device: its name there, its base's, Hearth's, and
+    /// whether it is listed `name_clash`.
+    type Row = (&'static str, &'static str, &'static str, bool);
+
+    /// The names `clashes_have_a_holder` finds, with these items on the
+    /// device and `new`, listed, on Hearth alone.
+    fn clashes_found(rows: &[Row], new: Option<&'static str>) -> BTreeSet<String> {
+        let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
+        let mut d = SimDisk::new(VolumeKind::Fat, 9, clock, Rc::new(Cell::new(false)));
+        let mut h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+        assert!(h.web_mkdir("d"));
+        d.person_mkdir(&p("d")).expect("made");
+        let mut on_hearth: Vec<(&str, &[u8])> = Vec::new();
+        for (here, _, there, _) in rows {
+            d.person_write(&p(here), b"x", 0).expect("written");
+            on_hearth.push((*there, b"x".as_slice()));
+        }
+        on_hearth.extend(new.map(|n| (n, b"x".as_slice())));
+        for (there, bytes) in &on_hearth {
+            assert!(h.web_write(there, bytes.to_vec(), true));
+        }
+        let mut o = obs(&on_hearth);
+        entries_of(&mut o, &h);
+        let mut listed = Vec::new();
+        for (i, n) in o.nodes.iter_mut().enumerate() {
+            let Some((here, base, _, is_listed)) = rows.get(i) else {
+                n.local = None;
+                n.local_path = None;
+                n.synced = None;
+                listed.push(n.node);
+                continue;
+            };
+            n.local_path = Some(p(here));
+            if let (Some(l), Some(s)) = (n.local.as_mut(), n.synced.as_mut()) {
+                l.name = LocalName(name_of(here).as_bytes().to_vec());
+                s.name = name_of(base).to_owned();
+                let folder = |at: &str| at.contains('/').then_some(NodeId(99));
+                l.parent = folder(here);
+                s.parent = folder(base);
+            }
+            if *is_listed {
+                listed.push(n.node);
+            }
+        }
+        o.problems = listed
+            .into_iter()
+            .map(|n| ProblemView {
+                node: Some(n),
+                path: "f4.txt".to_owned(),
+                kind: ProblemKind::NameClash,
+                reason: "the name is held".to_owned(),
+                count: 1,
+            })
+            .collect();
+        let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Fat));
+        let names = BTreeSet::new();
+        let f = SettledFacts {
+            device: "Lap",
+            disk: &d,
+            obs: &o,
+            cfg: &cfg,
+            hearth: &h,
+            person_names: &names,
+        };
+        clashes_have_a_holder(&f, &h.person_tree())
+            .into_iter()
+            .filter_map(|x| x.path)
+            .map(|x| x.to_lowercase())
+            .collect::<BTreeSet<_>>()
+    }
+
+    /// E139 (seed 228233): the old `f4.txt` is `Report.pdf` on Hearth, and
+    /// keeps its name here because `report.pdf` holds that one (R42); the
+    /// new `f4.txt` waits for it.
+    #[test]
+    fn a_name_clash_behind_another_ends_at_a_holder_that_is_not_listed() {
+        let names = |n: &[&str]| n.iter().map(|x| (*x).to_owned()).collect::<BTreeSet<_>>();
+        let new = Some("f4.txt");
+        let old = ("f4.txt", "f4.txt", "Report.pdf", true);
+        let held = ("report.pdf", "report.pdf", "report.pdf", false);
+        assert_eq!(clashes_found(&[old, held], new), names(&[]), "one step");
+        // Two steps: `f4.txt` waits for `b.txt`, which waits for `c.txt`.
+        let first = ("f4.txt", "f4.txt", "B.txt", true);
+        let second = ("b.txt", "b.txt", "C.txt", true);
+        let third = ("c.txt", "c.txt", "c.txt", false);
+        assert_eq!(
+            clashes_found(&[first, second, third], new),
+            names(&[]),
+            "two steps"
+        );
+        // The way ends at an item that is listed for nothing further.
+        let third = ("c.txt", "c.txt", "c.txt", true);
+        assert_eq!(
+            clashes_found(&[first, second, third], new),
+            names(&["f4.txt", "b.txt", "c.txt"]),
+            "no holder at the end"
+        );
+        // A ring of two.
+        let back = ("b.txt", "b.txt", "F4.txt", true);
+        assert_eq!(
+            clashes_found(&[first, back], None),
+            names(&["f4.txt", "b.txt"]),
+            "a ring"
+        );
+        // The person renamed the item: it is to step aside for Hearth's
+        // (R51), and the two are a pair whatever holds its old name.
+        let renamed = ("f4.txt", "report.pdf", "Report.pdf", true);
+        assert_eq!(
+            clashes_found(&[renamed, held], new),
+            names(&["f4.txt"]),
+            "renamed by the person"
+        );
+        // Moved here by the person, out of `d`, under the name it had.
+        let moved = ("f4.txt", "d/f4.txt", "Report.pdf", true);
+        assert_eq!(
+            clashes_found(&[moved, held], new),
+            names(&["f4.txt"]),
+            "moved by the person"
+        );
+        // Moved to `d` by Hearth: it may go there under the name it has.
+        let moved = ("f4.txt", "f4.txt", "d/Report.pdf", true);
+        let held = ("d/report.pdf", "d/report.pdf", "d/report.pdf", false);
+        assert_eq!(
+            clashes_found(&[moved, held], new),
+            names(&["f4.txt"]),
+            "moved by Hearth"
+        );
     }
 
     /// The lead on quick 21612 (2026-12-05): a listing excuses the item

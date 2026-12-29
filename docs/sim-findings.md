@@ -125,6 +125,28 @@ trace of one or two seeds):
   same acts while something inside the moved folder is locked on Hearth, an
   open document say. The step out is refused, the folder is listed, and it
   still ends under a conflict copy's name, as before the fix.
+- E140 (fixed; no loss), found by a scene made from opencloud desktop 1375: a
+  folder the disk will not let be read is listed `denied`, and nothing in it
+  syncs. Whenever the folder was decided again (the slow timer, a listing of
+  Hearth's), the planner found nothing to do for it and the listing went; the
+  next read of it put it back. Whether the person was told at rest depended on
+  which of the two came last. Now only a read that succeeds ends the listing,
+  or the folder's going, or its being left out of sync
+  (`Engine::stays_unreadable`; the core's `e140_*`).
+- E139 (the world's judge; fixed, archived; no engine fault, no loss), found by the simulator (seed 228233, old; the core's `e139_*`). On a
+  volume that holds `report.pdf` and `Report.pdf` as one name, Hearth renames
+  `f4.txt` to `Report.pdf` beside `report.pdf`, and a new `f4.txt` is made on
+  Hearth. The old item keeps the name `f4.txt` on the device, listed
+  `name_clash` for `report.pdf`, and syncs on; the new one waits on Hearth,
+  listed `name_clash` for the old one. The world judge finds "every item at
+  this name is listed name_clash for another". The two are not listed each for
+  the other: the old one waits for `report.pdf`, which is listed for nothing,
+  so the rule of seed 20556 is kept, and each listing is what the plan asks for
+  (3.8; R42, which lets the renamed item keep its name here). The reference
+  model accepts both. The judge looks at one name at a time
+  (`clashes_have_a_holder`) and does not follow the old item's listing to the
+  name it waits for. It now follows that way from name to name, and finds the
+  names of a pair, a ring, or a way that ends at a listed item, as before.
 - E137 (an engine fault; no loss), found by the soak's trial on 2026-12-28 (seed
   1798450933; the core's `e137_*`): E124 on the device that receives it. On
   Hearth a folder moved out of another, that one was deleted, and the first got
