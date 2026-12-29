@@ -2996,6 +2996,13 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
 /// (the review of 2026-12-04, F5: each listing found "another item at the
 /// name" in the other, and both passed for good). A listing without a
 /// node names no item and is left to its own test.
+///
+/// An item that keeps its name on the device because another item holds
+/// the one Hearth gave it (R42) is listed, and holds its name all the same:
+/// it waits for that other name, not for the items that want its own. So
+/// the way is followed from name to name, as `Planner::cannot_sync` does,
+/// and ends well only at an item on the device that is not listed
+/// `name_clash`; a way that comes round is a ring (E139, seed 228233).
 fn clashes_have_a_holder(
     f: &SettledFacts<'_>,
     tree: &BTreeMap<String, Option<(Hash, i64)>>,
@@ -3006,6 +3013,9 @@ fn clashes_have_a_holder(
     let mut clash_items: BTreeSet<u128> = BTreeSet::new();
     let mut clash_entries: BTreeSet<u64> = BTreeSet::new();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
+    // The name each listed item on the device has there, and the other one
+    // that Hearth has for it.
+    let mut waits_for: BTreeMap<String, String> = BTreeMap::new();
     for p in &f.obs.problems {
         let Some(n) = p.node.and_then(|n| f.obs.node(n)) else {
             continue;
@@ -3021,27 +3031,50 @@ fn clashes_have_a_holder(
             );
         }
         clash_entries.extend(n.remote.as_ref().and_then(|x| x.id.0.parse::<u64>().ok()));
+        if let (Some(l), Some(r)) = (&l, &r)
+            && key(kind, l) != key(kind, r)
+        {
+            waits_for.insert(key(kind, l), key(kind, r));
+        }
         for at in [l, r].into_iter().flatten() {
             names.entry(key(kind, &at)).or_insert(at);
         }
     }
-    let mut out = Vec::new();
-    for (name, shown) in names {
-        let here = person_view(f.disk)
+    let on_device = |name: &str| {
+        person_view(f.disk)
             .into_keys()
             .filter(|x| key(kind, x) == name)
             .filter_map(|x| {
                 f.disk
                     .item_id(&LocalPath::from_strs(&x.split('/').collect::<Vec<_>>()))
             })
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
+    let held_further_on = |name: &str| {
+        let mut seen = BTreeSet::from([name]);
+        let mut cur = name;
+        while let Some(next) = waits_for.get(cur) {
+            if !seen.insert(next) {
+                return false;
+            }
+            if on_device(next).iter().any(|x| !clash_items.contains(x)) {
+                return true;
+            }
+            cur = next;
+        }
+        false
+    };
+    let mut out = Vec::new();
+    for (name, shown) in names {
+        let here = on_device(&name);
         let there = tree
             .keys()
             .filter(|x| key(kind, x) == name)
             .filter_map(|x| f.hearth.at_path(x))
             .collect::<Vec<_>>();
         let a_holder = here.iter().any(|x| !clash_items.contains(x))
-            || there.iter().any(|x| !clash_entries.contains(x));
+            || there.iter().any(|x| !clash_entries.contains(x))
+            || held_further_on(&name);
         if !a_holder && here.len() + there.len() > 1 {
             out.push(found(
                 "I10",
@@ -6591,6 +6624,64 @@ mod tests {
         );
         o.problems.pop();
         assert_none(&settled_on(&d, &h, &o, &Witness::default()));
+    }
+
+    /// E139 (seed 228233): the old `f4.txt` is `Report.pdf` on Hearth, and
+    /// keeps its name here because `report.pdf` holds that one (R42); the
+    /// new `f4.txt` waits for it. With `report.pdf` not listed the way ends
+    /// there. Listed as well, for nothing further or for `f4.txt` in turn,
+    /// it holds nothing up, and the name is found.
+    #[test]
+    fn a_name_clash_behind_another_ends_at_a_holder_that_is_not_listed() {
+        let clock = Rc::new(SimClock::new(WorldTime::new(), 0));
+        let mut d = SimDisk::new(VolumeKind::Fat, 9, clock, Rc::new(Cell::new(false)));
+        d.person_write(&p("f4.txt"), b"old", 0).expect("written");
+        d.person_write(&p("report.pdf"), b"held", 0)
+            .expect("written");
+        let judged = |holder: Option<&str>| {
+            let mut h = Hearth::new(crate::clock::WorldTime::new(), 1, &[]);
+            assert!(h.web_write("Report.pdf", b"old".to_vec(), true));
+            assert!(h.web_write("f4.txt", b"new".to_vec(), true));
+            let theirs = holder.unwrap_or("report.pdf");
+            if h.at_path(theirs).is_none() {
+                assert!(h.web_write(theirs, b"held".to_vec(), true));
+            }
+            let mut o = obs(&[
+                ("Report.pdf", b"old"),
+                ("f4.txt", b"new"),
+                (theirs, b"held"),
+            ]);
+            entries_of(&mut o, &h);
+            o.nodes[0].local_path = Some(p("f4.txt"));
+            o.nodes[1].local = None;
+            o.nodes[1].local_path = None;
+            o.nodes[1].synced = None;
+            o.nodes[2].local_path = Some(p("report.pdf"));
+            let listed = if holder.is_some() { 3 } else { 2 };
+            o.problems = (1..=listed)
+                .map(|n| ProblemView {
+                    node: Some(NodeId(n)),
+                    path: "f4.txt".to_owned(),
+                    kind: ProblemKind::NameClash,
+                    reason: "the name is held".to_owned(),
+                    count: 1,
+                })
+                .collect();
+            let cfg = Config::recommended("Lap", crate::probe::sim_volume(VolumeKind::Fat));
+            let names = BTreeSet::new();
+            let f = SettledFacts {
+                device: "Lap",
+                disk: &d,
+                obs: &o,
+                cfg: &cfg,
+                hearth: &h,
+                person_names: &names,
+            };
+            clashes_have_a_holder(&f, &h.person_tree()).len()
+        };
+        assert_eq!(judged(None), 0, "the holder is not listed");
+        assert!(judged(Some("report.pdf")) > 0, "listed for nothing further");
+        assert!(judged(Some("f4.txt")) > 0, "a ring");
     }
 
     /// The lead on quick 21612 (2026-12-05): a listing excuses the item
