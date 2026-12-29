@@ -208,3 +208,36 @@ fn a_refusal_while_an_item_is_parked_loses_nothing() {
         }
     }
 }
+
+/// Two refusals on the way of a swap, the second at any of the calls that
+/// follow the first (a refused flush, then a refused look at the target).
+#[test]
+fn two_refusals_while_an_item_is_parked_lose_nothing() {
+    for at in 0..400 {
+        let mut hit = false;
+        for then in 0..16 {
+            let what = format!("call {at}, then {then}");
+            let files: [(&[&str], &[u8]); 2] = [(&["docs", "in"], b"in"), (&["a.txt"], b"a")];
+            let (mut w, mut e) = synced(1423, VolumeRules::LINUX, &files);
+            w.remote.client_move(&["docs"], &["between"]);
+            w.remote.client_move(&["a.txt"], &["docs"]);
+            w.remote.client_move(&["between"], &["a.txt"]);
+            e.notify(Event::RemoteHint);
+            w.fs.fail_at = Some((w.fs.calls.len() + at, FsError::PermissionDenied));
+            let mut second = false;
+            for _ in 0..200 {
+                let _ = step_or_wake(&mut w, &mut e);
+                if w.fs.fail_at.is_none() && !second {
+                    second = true;
+                    w.fs.fail_at = Some((w.fs.calls.len() + then, FsError::PermissionDenied));
+                }
+            }
+            w.fs.fail_at = None;
+            hit |= second;
+            comes_to_a_good_end(&mut w, &mut e, &[b"a", b"in"], &what);
+        }
+        if !hit {
+            break;
+        }
+    }
+}

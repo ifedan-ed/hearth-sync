@@ -132,7 +132,9 @@ trace of one or two seeds):
   journal with the item under that name. The operation stays now, is tried
   again, and the item is listed meanwhile (the core's `e142_*`). The same for
   a refused look or flush after any rename of the engine's, a parked item's
-  among them.
+  among them. Limit: while such an operation is kept, the engine is not at
+  rest for the count of removals, so removals spread over days can add up to
+  the mass-removal question.
 - E141 (fixed; no loss), found by the review of E140, by reading: Hearth moves
   an item to another folder and the device's disk refuses the rename for its
   access rules. The refusal asked for a read of the item's folder, that read

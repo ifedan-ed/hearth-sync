@@ -5124,15 +5124,22 @@ impl<S: Store> Engine<S> {
         // simulator's seed 93806). Whatever Hearth did since is the next
         // plan's, from the place the item is really at, as above; a name
         // the store gives another item is left to the read of its folder.
-        if from != to
-            && matches!(self.outside(env)?.fs.stat(&from), Ok(None))
-            && let Some(m) = self.outside(env)?.fs.stat(&to).ok().flatten()
-            && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
-        {
-            if self.name_taken_locally(&op)? {
-                return fail(Fail::replan().rescan(op.target_parent));
+        if from != to && matches!(self.outside(env)?.fs.stat(&from), Ok(None)) {
+            let there = match self.outside(env)?.fs.stat(&to) {
+                Ok(m) => m,
+                Err(e) if not_there(&e) => None,
+                // Perhaps there: the operation is not given up on a refused
+                // look (E142).
+                Err(e) => return self.between_two_names(env, &l, op.target_parent, &e),
+            };
+            if let Some(m) = there
+                && self.is_the_item_this_move_renamed(env, &l, &to, &m)?
+            {
+                if self.name_taken_locally(&op)? {
+                    return fail(Fail::replan().rescan(op.target_parent));
+                }
+                return finish(self, env);
             }
-            return finish(self, env);
         }
         // A move that follows Hearth, not yet begun: Hearth must still
         // hold the entry in the folder the move takes it to (F3).
