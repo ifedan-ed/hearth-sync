@@ -483,7 +483,11 @@ impl<S: Store> Engine<S> {
             // ruling of 2026-12-02, point 1; the simulator's seed
             // 20645).
             if self.is_listed(row.root_node)? {
-                batch.push(Write::DelProblem(Subject::Node(row.root_node)));
+                // Hearth's answer says nothing about the disk's refusal to
+                // let the folder be read (E140).
+                if !self.stays_unreadable(row.root_node)? {
+                    batch.push(Write::DelProblem(Subject::Node(row.root_node)));
+                }
                 batch.push(Write::MarkDirty(row.root_node));
             }
             batch.push(Write::PutMount(row));

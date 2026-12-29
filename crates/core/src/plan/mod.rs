@@ -365,6 +365,10 @@ pub struct Planner<'a> {
     /// The listed nodes planned since the engine last did other work (the
     /// engine's `decided_again`).
     pub decided_again: BTreeSet<NodeId>,
+    /// The folders listed only because the disk will not let them be read
+    /// (`Engine::stays_unreadable`): they can still be moved, so they hold
+    /// up nobody who wants their name (`Planner::cannot_sync`).
+    pub only_unreadable: BTreeSet<NodeId>,
     /// Nodes that may be this device's own creations, heard from Hearth
     /// before their answer was, each with the creating node
     /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
@@ -524,6 +528,7 @@ impl<'a> Planner<'a> {
             listed_against: BTreeMap::new(),
             clash_not_decided: BTreeSet::new(),
             decided_again: BTreeSet::new(),
+            only_unreadable: BTreeSet::new(),
             own_echoes: BTreeMap::new(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
@@ -634,6 +639,9 @@ impl<'a> Planner<'a> {
     ///   listed `Stuck` were each planned again and listed `name_clash`
     ///   for the other, which hid the engine's fault word behind two
     ///   listings that told the person to rename a file.
+    /// - A folder that cannot be read is no such item either: what is in
+    ///   it does not sync, and the folder itself is moved like any other
+    ///   (E140). Where the move is refused, that is listed in its place.
     ///
     /// Before, only a holder listed against `me` itself was excused:
     /// three names turned round on Hearth while one file was in use
@@ -645,7 +653,8 @@ impl<'a> Planner<'a> {
         let mut cur = o;
         // No chain is longer than the nodes listed against another.
         for _ in 0..=self.listed_against.len() {
-            match self.problems.get(&cur) {
+            let listed = self.problems.get(&cur);
+            match listed.filter(|_| !self.only_unreadable.contains(&cur)) {
                 // The holder itself is not listed; the end of a chain
                 // from a listed one holds its name and stays.
                 None => return cur != o,

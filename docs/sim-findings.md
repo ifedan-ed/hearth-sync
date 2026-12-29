@@ -132,7 +132,10 @@ trace of one or two seeds):
   next read of it put it back. Whether the person was told at rest depended on
   which of the two came last. Now only a read that succeeds ends the listing,
   or the folder's going, or its being left out of sync
-  (`Engine::stays_unreadable`; the core's `e140_*`).
+  (`Engine::stays_unreadable`; the core's `e140_*`). Such a folder can still be
+  renamed, so it holds up nobody who wants its name (`Planner::cannot_sync`).
+  Known limit: another reason that takes the listing's place and then ends
+  leaves the folder unlisted until its next read (the slow timer at most).
 - E139 (the world's judge; fixed, archived; no engine fault, no loss), found by the simulator (seed 228233, old; the core's `e139_*`). On a
   volume that holds `report.pdf` and `Report.pdf` as one name, Hearth renames
   `f4.txt` to `Report.pdf` beside `report.pdf`, and a new `f4.txt` is made on

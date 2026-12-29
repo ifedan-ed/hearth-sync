@@ -288,6 +288,12 @@ impl<S: Store> Engine<S> {
         // The pass before ended with a record: this one goes on from there.
         let from = self.plan_from.take().filter(|_| !nothing_to_plan);
         let mut rest_wakes: Vec<NodeId> = Vec::new();
+        let mut only_unreadable = BTreeSet::new();
+        for n in self.unread.keys() {
+            if self.stays_unreadable(*n)? {
+                only_unreadable.insert(*n);
+            }
+        }
         {
             let mut planner = Planner::new(
                 &self.store,
@@ -318,6 +324,7 @@ impl<S: Store> Engine<S> {
             planner.listed_against.clone_from(&self.blocked_on);
             planner.decided_again.clone_from(&self.decided_again);
             planner.own_echoes.clone_from(&echoes);
+            planner.only_unreadable = only_unreadable;
             planner
                 .clash_not_decided
                 .clone_from(&self.clash_not_decided);

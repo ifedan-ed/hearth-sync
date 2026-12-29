@@ -523,7 +523,7 @@ impl<S: Store> Engine<S> {
         for m in members {
             b.push(Write::MarkDirty(m.node));
             self.swap_refused.remove(&m.node);
-            if m.ord > 0 {
+            if m.ord > 0 && !self.stays_unreadable(m.node)? {
                 self.clear_problem(m.node, &mut b)?;
             }
             if m.step != SwapStep::Move {

@@ -88,7 +88,7 @@ fn a_folder_renamed_by_hearth_stays_listed() {
 }
 
 /// The person deletes the folder that could not be read: it goes from
-/// Hearth, and its listing with it.
+/// Hearth, and its listing with it. (A guard: it held before E140 too.)
 #[test]
 fn a_folder_that_goes_takes_its_listing_with_it() {
     let (mut w, mut e) = world(143);
@@ -105,4 +105,85 @@ fn a_folder_that_goes_takes_its_listing_with_it() {
     settle(&mut w, &mut e);
     assert_empty(&e.observe().expect("observable").problems);
     assert_converged(&w, &e);
+}
+
+/// The person leaves the folder out of sync: nothing in it is waited for,
+/// and it is not listed any more, with no full scan to say so.
+#[test]
+fn a_folder_left_out_of_sync_is_not_listed() {
+    let (mut w, mut e) = world(144);
+    w.fs.unlistable.push(LocalPath::from_strs(&["docs"]));
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), told("docs"));
+    let nodes = e.observe().expect("observable").nodes;
+    let docs = nodes.iter().find(|n| {
+        let l = n.local.as_ref();
+        l.is_some_and(|l| l.name.as_str() == Some("docs"))
+    });
+    let docs = docs.expect("synced").node;
+    e.unselect(docs).expect("chosen");
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_eq!(
+        w.remote.read_path(&["docs", "a.txt"]).as_deref(),
+        Some(&b"a"[..])
+    );
+}
+
+/// The program is started again while the folder cannot be read: told
+/// still, and no longer once it can be.
+#[test]
+fn a_start_keeps_the_folder_listed_until_it_can_be_read() {
+    let (mut w, mut e) = world(145);
+    w.fs.unlistable.push(LocalPath::from_strs(&["docs"]));
+    e.notify(Event::WatcherOverflow);
+    settle(&mut w, &mut e);
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid");
+    settle(&mut w, &mut e);
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    assert_eq!(listed(&e), told("docs"));
+    w.fs.unlistable.clear();
+    let mut e = Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid");
+    settle(&mut w, &mut e);
+    assert_empty(&e.observe().expect("observable").problems);
+    assert_converged(&w, &e);
+}
+
+/// Hearth gives the folder and a file each other's name: a folder that
+/// cannot be read can still be renamed, so both names arrive, whichever of
+/// the two the engine knew first, and the folder is listed at its new name.
+#[test]
+fn a_folder_that_cannot_be_read_holds_up_no_swap_of_names() {
+    for name in ["a.txt", "z.txt"] {
+        for folder_first in [false, true] {
+            let what = format!("{name}, folder first {folder_first}");
+            let mut files: [(&[&str], &[u8]); 2] = [(&[name], b"file"), (&["docs", "in"], b"in")];
+            if folder_first {
+                files.reverse();
+            }
+            let (mut w, mut e) = synced(146, VolumeRules::LINUX, &files);
+            w.fs.unlistable.push(LocalPath::from_strs(&["docs"]));
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            assert_eq!(listed(&e), told("docs"), "{what}");
+            w.remote.client_move(&["docs"], &["between"]);
+            w.remote.client_move(&[name], &["docs"]);
+            w.remote.client_move(&["between"], &[name]);
+            w.fs.unlistable.push(LocalPath::from_strs(&[name]));
+            e.notify(Event::RemoteHint);
+            settle(&mut w, &mut e);
+            let file = w.fs.read_file(&["docs"]);
+            assert_eq!(file.as_deref(), Some(&b"file"[..]), "{what}");
+            let inside = w.fs.read_file(&[name, "in"]);
+            assert_eq!(inside.as_deref(), Some(&b"in"[..]), "{what}");
+            assert_eq!(listed(&e), told(name), "{what}");
+            w.fs.unlistable.clear();
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            assert_empty(&e.observe().expect("observable").problems);
+            assert_converged(&w, &e);
+        }
+    }
 }

@@ -531,7 +531,9 @@ impl<S: Store> Engine<S> {
             && self
                 .store
                 .problem(&Subject::Node(n))?
-                .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER)))
+                .is_some_and(|p| p.reason.starts_with(UNREADABLE_FOLDER))
+            && self.store.node(n)?.is_some_and(|r| r.local.is_some())
+            && !self.left_out(n)?)
     }
 
     /// Whether every missing item is held and listed so: nothing about
