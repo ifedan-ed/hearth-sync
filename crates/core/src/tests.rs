@@ -72,6 +72,7 @@ mod nb_folder_acts;
 mod ntfs_upcase;
 mod o_mount_names;
 mod one_device_by_chance;
+mod others_reports;
 mod p_e2ee_required;
 mod props;
 mod q_policy_events;
