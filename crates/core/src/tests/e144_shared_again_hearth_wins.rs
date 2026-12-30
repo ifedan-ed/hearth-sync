@@ -309,3 +309,236 @@ fn a_device_off_for_the_whole_time_goes_on_from_its_base() {
     assert_eq!(there["Team/a.txt"], b"a edited here");
     assert_converged(&w, &e);
 }
+
+/// `Team` synced and withdrawn, with the person's own synced `own.txt` and
+/// `box/in.txt` beside it.
+fn withdrawn_beside_own_files(seed: u64) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
+    w.remote
+        .add_mount("share:1", "share", "home:9", "Team", "ada");
+    w.remote.client_write(&["Team", "a.txt"], b"a by ada");
+    w.remote.client_write(&["own.txt"], b"own");
+    w.remote.client_write(&["box", "in.txt"], b"in the box");
+    settle(&mut w, &mut e);
+    told(&mut w, &mut e, false);
+    (w, e)
+}
+
+/// The share goes or is back, and the device hears of it and settles.
+fn told(w: &mut World, e: &mut Engine<MemStore>, listed: bool) {
+    w.remote.mount_mut("share:1").listed = listed;
+    e.notify(Event::RemoteHint);
+    settle(w, e);
+}
+
+/// Hearth is as it was, the device the same, and nothing was asked to be
+/// deleted or moved there.
+fn hearth_untouched(
+    w: &World,
+    e: &Engine<MemStore>,
+    before: &BTreeMap<String, Vec<u8>>,
+    from: usize,
+    what: &str,
+) {
+    let asked: Vec<_> = w.remote.log[from..]
+        .iter()
+        .filter(|r| r.starts_with("delete") || r.starts_with("move"))
+        .collect();
+    assert!(asked.is_empty(), "{what}: {asked:?}");
+    assert_eq!(&w.remote.files(), before, "{what}: Hearth was changed");
+    assert_eq!(&w.fs.user_files(), before, "{what}: {:?}", listed(e));
+    assert_converged(w, e);
+}
+
+/// The review of E144, finding 1: the person moved their own synced file
+/// and folder into the left folder, and the share is back before any read
+/// has seen it. Set aside unseen, each read as deleted by the person and
+/// was deleted on Hearth.
+#[test]
+fn own_items_moved_in_unread_stay_on_hearth() {
+    for (seed, off) in [(14_470, false), (14_471, true)] {
+        let what = format!("off: {off}");
+        let (mut w, mut e) = withdrawn_beside_own_files(seed);
+        w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+        w.fs.rename(&["box"], &["Team", "box"]);
+        w.remote.mount_mut("share:1").listed = true;
+        let (before, from) = (w.remote.files(), w.remote.log.len());
+        if off {
+            e = restarted(e);
+        } else {
+            e.notify(Event::RemoteHint);
+            for _ in 0..100 {
+                let _ = step_or_wake(&mut w, &mut e);
+            }
+            e.notify(Event::WatcherOverflow);
+        }
+        minutes_later(&mut w, &mut e, 65);
+        hearth_untouched(&w, &e, &before, from, &what);
+        assert_nothing_lost(&w, &[b"own", b"in the box"]);
+    }
+}
+
+/// The same finding: the file was held in the left folder, and the person
+/// empties that folder while the program is off.
+#[test]
+fn an_own_file_deleted_in_the_left_folder_unread_comes_down_again() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_472);
+    w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    w.fs.remove(&["Team", "own.txt"]);
+    w.fs.remove(&["Team", "a.txt"]);
+    w.remote.mount_mut("share:1").listed = true;
+    let (before, from) = (w.remote.files(), w.remote.log.len());
+    e = restarted(e);
+    minutes_later(&mut w, &mut e, 65);
+    hearth_untouched(&w, &e, &before, from, "emptied");
+}
+
+/// Finding 2: the left folder's nodes had passed to the home mount, the
+/// person's own file in it held, when a share arrived at its place.
+#[test]
+fn an_own_file_in_an_older_left_folder_stays_on_hearth() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_473);
+    w.remote.mount_mut("share:1").path = "Other".into();
+    told(&mut w, &mut e, true);
+    w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    told(&mut w, &mut e, false);
+    w.remote.mount_mut("share:1").path = "Team".into();
+    let from = w.remote.log.len();
+    w.remote.mount_mut("share:1").listed = true;
+    let before = w.remote.files();
+    e.notify(Event::RemoteHint);
+    minutes_later(&mut w, &mut e, 65);
+    assert_eq!(w.remote.files(), before, "Hearth was changed");
+    let asked = &w.remote.log[from..];
+    assert!(!asked.iter().any(|r| r.starts_with("delete")), "{asked:?}");
+    let own = w.fs.read_file(&["own.txt"]);
+    assert_eq!(own.as_deref(), Some(&b"own"[..]), "{:?}", listed(&e));
+}
+
+/// Finding 3: one answer has the old share gone and another in its place,
+/// under an id of its own or under the old one.
+#[test]
+fn another_share_at_the_place_in_the_same_answer_comes_too() {
+    for id in ["share:5", "share:1"] {
+        let (mut w, mut e) = setup(14_474, VolumeRules::LINUX);
+        w.remote
+            .add_mount("share:1", "share", "home:9", "Team", "ada");
+        w.remote.client_write(&["Team", "a.txt"], b"the first");
+        settle(&mut w, &mut e);
+        w.fs.write(&["Team", "mine.txt"], b"mine");
+        let old = w.remote.mount_mut("share:1");
+        old.listed = false;
+        old.id = "gone".into();
+        old.path = "gone".into();
+        w.remote.add_mount(id, "share", "home:8", "Team", "bob");
+        w.remote.client_write(&["Team", "b.txt"], b"the second");
+        let before = w.remote.files();
+        e.notify(Event::RemoteHint);
+        minutes_later(&mut w, &mut e, 5);
+        assert_eq!(w.remote.files(), before, "{id}: Hearth was changed");
+        assert_eq!(w.fs.user_files(), before, "{id}: {:?}", listed(&e));
+        assert_converged(&w, &e);
+        assert_nothing_lost(&w, &[b"the first", b"mine", b"the second"]);
+    }
+}
+
+/// Finding 4: a restore brings the share back while the person's own file
+/// is held in its old folder. What the set-aside let go of does not come
+/// back with the rest of the answer.
+#[test]
+fn a_restore_that_brings_the_share_back_keeps_the_own_file_on_hearth() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_475);
+    w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    w.remote.mount_mut("share:1").listed = true;
+    w.remote.new_epoch("restored");
+    let (before, from) = (w.remote.files(), w.remote.log.len());
+    e.notify(Event::RemoteHint);
+    minutes_later(&mut w, &mut e, 65);
+    hearth_untouched(&w, &e, &before, from, "restored");
+}
+
+/// Finding 5: the person gave the left folder another name. It is in
+/// nobody's way and stays; the share comes beside it.
+#[test]
+fn a_left_folder_the_person_renamed_stays_where_it_is() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_476);
+    w.fs.rename(&["Team"], &["Team 2025"]);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    w.remote.mount_mut("share:1").listed = true;
+    let before = w.remote.files();
+    told(&mut w, &mut e, true);
+    assert_eq!(w.remote.files(), before, "Hearth was changed");
+    let mut here = w.fs.user_files();
+    let kept = here.remove("Team 2025/a.txt");
+    assert_eq!(kept.as_deref(), Some(&b"a by ada"[..]));
+    assert_eq!(here, before, "{:?}", listed(&e));
+    assert_eq!(listed(&e), [(ProblemKind::MountGone, "Team 2025".into())]);
+}
+
+/// Finding 6: another left folder stands inside the old one. It goes along,
+/// and its own share comes too when it is back.
+#[test]
+fn a_left_folder_inside_the_old_one_goes_along() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_477);
+    w.remote
+        .add_mount("share:7", "share", "home:7", "Club", "bob");
+    w.remote.client_write(&["Club", "c.txt"], b"c by bob");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.mount_mut("share:7").listed = false;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.fs.rename(&["Club"], &["Team", "Club"]);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    w.remote.mount_mut("share:1").listed = true;
+    for _ in 0..2 {
+        let (before, from) = (w.remote.files(), w.remote.log.len());
+        e.notify(Event::RemoteHint);
+        minutes_later(&mut w, &mut e, 65);
+        hearth_untouched(&w, &e, &before, from, "one inside the other");
+        assert_nothing_lost(&w, &[b"c by bob", b"a by ada"]);
+        w.remote.mount_mut("share:7").listed = true;
+    }
+}
+
+/// Two shares are back in one answer: each old folder is moved in a step of
+/// its own, and both shares come.
+#[test]
+fn two_shares_back_at_once_both_come() {
+    let (mut w, mut e) = withdrawn_beside_own_files(14_478);
+    w.remote
+        .add_mount("share:7", "share", "home:7", "Club", "bob");
+    w.remote.client_write(&["Club", "c.txt"], b"c by bob");
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.mount_mut("share:7").listed = false;
+    e.notify(Event::RemoteHint);
+    settle(&mut w, &mut e);
+    w.remote.mount_mut("share:1").listed = true;
+    w.remote.mount_mut("share:7").listed = true;
+    let (before, from) = (w.remote.files(), w.remote.log.len());
+    e.notify(Event::RemoteHint);
+    let there = |w: &World| {
+        let tops = [["Team"], ["Club"]];
+        tops.iter().filter(|p| w.fs.exists(&p[..])).count()
+    };
+    let mut fewest = there(&w);
+    for _ in 0..200 {
+        let was = there(&w);
+        let _ = e.step(&mut w.env()).expect("no store failure");
+        assert!(was <= there(&w) + 1, "two folders moved in one step");
+        fewest = fewest.min(there(&w));
+    }
+    assert!(fewest < 2, "no old folder was moved");
+    settle(&mut w, &mut e);
+    hearth_untouched(&w, &e, &before, from, "two at once");
+    assert_eq!(e.observe().expect("observable").recovered.len(), 2);
+}

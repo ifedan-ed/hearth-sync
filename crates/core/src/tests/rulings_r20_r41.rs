@@ -713,7 +713,7 @@ fn r22_a_repeated_delete_answered_404_waits_for_the_feed() {
 
 /// R22 part 5: a mount is the one held only if its id, storage and root
 /// are all the ones held. With another root under the same id, the held
-/// one has left (its folder kept, unsynced, listed) and the listed one is
+/// one has left (its folder set aside whole, E144) and the listed one is
 /// new: nothing of the old folder is sent into it.
 #[test]
 fn r22_a_mount_with_another_root_under_a_held_id_is_another_mount() {
@@ -735,23 +735,13 @@ fn r22_a_mount_with_another_root_under_a_held_id_is_another_mount() {
         "{:?}",
         remote_names(&w)
     );
-    assert_eq!(
-        w.fs.read_file(&["Team", "f.txt"]).as_deref(),
-        Some(&b"shared"[..])
-    );
-    assert_eq!(
-        w.fs.read_file(&["Team", "mine.txt"]).as_deref(),
-        Some(&b"not yet sent"[..])
-    );
+    // The new mount has the place; the old folder is set aside whole (E144).
+    assert!(w.fs.user_files().keys().all(|k| !k.starts_with("Team/")));
+    assert_nothing_lost(&w, &[b"shared", b"not yet sent"]);
     let o = obs(&e);
-    assert!(
-        o.problems
-            .iter()
-            .any(|p| p.kind == ProblemKind::MountGone && p.reason.starts_with("no_longer_shared")),
-        "{:#?}",
-        o.problems
-    );
-    assert_empty(&o.recovered);
+    assert_eq!(o.recovered.len(), 1, "{:?}", o.recovered);
+    assert_eq!(kinds(&e), vec![ProblemKind::Recovered]);
+    assert_converged(&w, &e);
 }
 
 /// R22 part 5 for the home mount: under another root it is synced with

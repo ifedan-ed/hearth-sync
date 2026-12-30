@@ -5796,15 +5796,7 @@ mod tests {
         d.rename_noreplace(&p("Team"), &p(".hearthsync/recovered/2026-12-30/1-Team"))
             .unwrap();
         let mut w = Witness::default();
-        let found = judged(
-            &mut w,
-            &d,
-            &before,
-            &obs(&[]),
-            &[],
-            RootState::Present,
-            &[],
-        );
+        let found = judged(&mut w, &d, &before, &obs(&[]), &[], RootState::Present, &[]);
         assert_eq!(kinds(&found), ["I2"]);
         // R24 (e): after a crash and a lost database it may be in
         // recovered/.

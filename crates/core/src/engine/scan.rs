@@ -916,7 +916,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Whether a node is some mount's root.
-    fn is_mount_root(&self, n: NodeId) -> EngineResult<bool> {
+    pub(super) fn is_mount_root(&self, n: NodeId) -> EngineResult<bool> {
         Ok(self.mount_root(n)?.is_some())
     }
 
@@ -950,7 +950,11 @@ impl<S: Store> Engine<S> {
     /// the share). Kept in its left state, the returning share took the
     /// person's new folder for its own, sent their files into the share
     /// and brought the share's down into it (I3).
-    fn note_root_absent(&mut self, root: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+    pub(super) fn note_root_absent(
+        &mut self,
+        root: NodeId,
+        batch: &mut Vec<Write>,
+    ) -> EngineResult<()> {
         let mounts = self.store.mounts()?;
         let left = mounts.iter().find(|m| m.root_node == root && m.has_left());
         let home = mounts.iter().find(|m| Some(m.root_node) == self.root);
@@ -2839,7 +2843,7 @@ impl<S: Store> Engine<S> {
     }
 
     /// Post-order removal; returns whether `n`'s picture was removed.
-    fn remove_local_subtree(
+    pub(super) fn remove_local_subtree(
         &mut self,
         n: NodeId,
         batch: &mut Vec<Write>,

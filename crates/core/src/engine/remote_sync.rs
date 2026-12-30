@@ -44,6 +44,7 @@ use super::overlay::Overlay;
 use super::{Engine, EngineResult, PauseReason, WaitOutcome};
 use crate::env::Env;
 use crate::failure::{Failure, StopReason, backoff_ms, classify_feed};
+use crate::fs::{EntryKind, FsError};
 use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, E2eePolicy, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
@@ -335,6 +336,14 @@ impl<S: Store> Engine<S> {
         self.remote_ok();
         let now = self.timeline.now(env.clock);
         self.mounts_under_another_id(&ans.mounts)?;
+        let mut infos = ans.mounts.clone();
+        infos.sort_by(|a, b| a.id.cmp(&b.id));
+        self.mounts_that_left(env, &infos, &home.id, now)?;
+        let Some(waiting) = self.make_way_for_mounts(env, &infos, &home.id, now)? else {
+            // One folder was moved: one change of the disk a step. The
+            // mounts are still to be read, and the next step does.
+            return Ok(());
+        };
         let held: Vec<MountRow> = self.store.mounts()?;
         let mut batch = vec![Write::PutMeta(MetaKey::MountsTag, ans.tag.clone())];
         // E49: the mounts of the instance the person replaced by confirming
@@ -353,50 +362,16 @@ impl<S: Store> Engine<S> {
             None => Vec::new(),
         };
         let mut changed_storages = std::collections::BTreeSet::new();
-        let mut infos = ans.mounts.clone();
-        infos.sort_by(|a, b| a.id.cmp(&b.id));
-        for info in &infos {
+        for info in infos.iter().filter(|i| !waiting.contains(&i.id)) {
             let Some(kind) = MountKind::parse(&info.kind) else {
                 continue;
             };
-            let path: Vec<String> = info
-                .path
-                .split('/')
-                .filter(|p| !p.is_empty())
-                .map(crate::names::to_nfc)
-                .collect();
+            let path = place_of(info);
             let is_home = info.id == home.id;
             let old = held.iter().find(|m| m.id == info.id).cloned();
             let same = old
                 .as_ref()
                 .is_some_and(|m| m.storage == info.storage && m.root_remote == info.root);
-            // A mount that arrives, new or back (R6). Hearth is the source
-            // of truth: a folder that a mount left here is of before, so it
-            // makes way, set aside whole, and the mount is made from
-            // Hearth. Joined by content, as it was, what Hearth had deleted
-            // or renamed meanwhile came back for everyone (E144). While it
-            // cannot be set aside the mount waits.
-            if !is_home && old.as_ref().is_none_or(MountRow::has_left) {
-                let own = old.as_ref().filter(|m| same && m.local_path == path);
-                let mut left: Vec<NodeId> = own.map(|m| m.root_node).into_iter().collect();
-                left.extend(self.left_folder_at(&path)?.filter(|n| !left.contains(n)));
-                let mut waits = false;
-                for n in left {
-                    if let Some(why) = self.set_old_copy_aside(env, n)? {
-                        waits = true;
-                        batch.push(self.problem_write(
-                            Subject::Node(n),
-                            ProblemKind::MountGone,
-                            format!("{}: {why}", crate::plan::OLD_COPY_IN_THE_WAY),
-                            now,
-                        )?);
-                    }
-                }
-                if waits {
-                    self.old_copy_retry_ns = Some(now.saturating_add(super::secs(60)));
-                    continue;
-                }
-            }
             let mut row = match old.clone() {
                 Some(m) if same => m,
                 Some(mut m) if is_home => {
@@ -412,17 +387,8 @@ impl<S: Store> Engine<S> {
                     self.resync_after_restore(env, &mut m, &mut batch)?;
                     m
                 }
-                Some(m) => {
-                    // Another mount under a held id: the held one has left
-                    // (R6), and the listed one is new. Nothing of the old
-                    // one's folder is ever sent into the new one: a mount
-                    // id given out twice must not move one share's files
-                    // into another (R22).
-                    changed_storages.insert(m.storage.clone());
-                    self.mount_left(env, &m, Some(&home.id), now, &mut batch)?;
-                    self.new_mount(info, kind, &path, false, None, &mut batch)?
-                }
-                None => {
+                // (Another mount under a held id: `mounts_that_left`.)
+                _ => {
                     changed_storages.insert(info.storage.clone());
                     let before = forgotten.iter().find(|f| f.id == info.id);
                     let mut m = self.new_mount(info, kind, &path, is_home, before, &mut batch)?;
@@ -430,18 +396,7 @@ impl<S: Store> Engine<S> {
                     m
                 }
             };
-            if same && row.has_left() && row.local_path != path {
-                // The same mount came back at another place (the lead's
-                // ruling Q3, 2026-11-29): it is synced at Hearth's place in
-                // a folder of its own. The old folder stays as it is,
-                // shut out and listed `no_longer_shared`, until the person
-                // acts; its nodes pass to the home mount, as a mount's
-                // whose id another took. Moving the old folder there would
-                // carry what the person did to it since into the share.
-                changed_storages.insert(info.storage.clone());
-                self.mount_left(env, &row, Some(&home.id), now, &mut batch)?;
-                row = self.new_mount(info, kind, &path, false, None, &mut batch)?;
-            } else if same && row.has_left() {
+            if same && row.has_left() {
                 // The same mount came back (R6): it is made from Hearth, as
                 // a root without history (R5). Its old folder is set aside.
                 changed_storages.insert(info.storage.clone());
@@ -519,32 +474,40 @@ impl<S: Store> Engine<S> {
             }
             batch.push(Write::PutMount(row));
         }
-        // Mounts that are gone: the person left a share, or it was
-        // withdrawn (R6).
+        // The home mount under another id: the sync root cannot leave. What
+        // was held of the old one is dropped and its nodes pass to the new
+        // home mount, which is listed from the start: a sync by content, as
+        // after a lost database.
         for m in &held {
-            if infos.iter().any(|i| i.id == m.id) || m.has_left() {
+            if Some(m.root_node) != self.root || infos.iter().any(|i| i.id == m.id) {
                 continue;
             }
             changed_storages.insert(m.storage.clone());
-            if Some(m.root_node) == self.root {
-                // The home mount under another id: the sync root cannot
-                // leave. What was held of the old one is dropped and its
-                // nodes pass to the new home mount, which is listed from
-                // the start: a sync by content, as after a lost database.
-                self.drop_held_of_mount(env, m, &mut batch)?;
-                for n in self.store.mount_nodes(&m.id)? {
-                    batch.push(Write::PutNode(n, home.id.clone()));
-                }
-                batch.push(Write::DelMount(m.id.clone()));
-                continue;
+            self.drop_held_of_mount(env, m, &mut batch)?;
+            for n in self.store.mount_nodes(&m.id)? {
+                batch.push(Write::PutNode(n, home.id.clone()));
             }
-            self.mount_left(env, m, None, now, &mut batch)?;
+            batch.push(Write::DelMount(m.id.clone()));
         }
-        // Entries may have passed between mounts of a storage that gained
-        // or lost a mount: list those mounts again (sync-api.md 4).
-        for m in &held {
+        self.relist_mounts_of(&held, &infos, &changed_storages, &mut batch);
+        self.commit(batch)?;
+        self.mounts_stale = false;
+        self.wake_all_mounts();
+        Ok(())
+    }
+
+    /// Entries may have passed between mounts of a storage that gained or
+    /// lost a mount: those mounts are listed again (sync-api.md 4).
+    fn relist_mounts_of(
+        &mut self,
+        held: &[MountRow],
+        infos: &[crate::remote::MountInfo],
+        storages: &std::collections::BTreeSet<String>,
+        batch: &mut Vec<Write>,
+    ) {
+        for m in held {
             if infos.iter().any(|i| i.id == m.id)
-                && changed_storages.contains(&m.storage)
+                && storages.contains(&m.storage)
                 && m.cursor.is_some()
                 && m.listing.is_none()
             {
@@ -568,10 +531,153 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        self.commit(batch)?;
-        self.mounts_stale = false;
-        self.wake_all_mounts();
-        Ok(())
+    }
+
+    /// The mounts held that Hearth's answer has no more (R6), before
+    /// anything of the answer is taken up: a mount may arrive at the place
+    /// of one that leaves in the same answer (`make_way_for_mounts`). Not
+    /// the home mount, whose place is the sync root.
+    ///
+    /// Two mounts of the answer are not the held one either. Another mount
+    /// under a held id: the held one has left, and nothing of its folder is
+    /// ever sent into the new one (R22). And a mount that left and is back,
+    /// where Hearth's place for it is not where its old folder stands (the
+    /// lead's ruling Q3, 2026-11-29; or the person moved that folder): the
+    /// old folder is in nobody's way and stays as it is, shut out and
+    /// listed, and its nodes pass to the home mount.
+    fn mounts_that_left(
+        &mut self,
+        env: &mut Env<'_>,
+        infos: &[crate::remote::MountInfo],
+        home: &MountId,
+        now: i64,
+    ) -> EngineResult<()> {
+        let mut batch = Vec::new();
+        let mut storages = std::collections::BTreeSet::new();
+        let mut stay = Vec::new();
+        for m in self.store.mounts()? {
+            if Some(m.root_node) == self.root || m.id == *home {
+                stay.push(m);
+                continue;
+            }
+            let Some(info) = infos.iter().find(|i| i.id == m.id) else {
+                if !m.has_left() {
+                    storages.insert(m.storage.clone());
+                    self.mount_left(env, &m, None, now, &mut batch)?;
+                }
+                continue;
+            };
+            let same = m.storage == info.storage && m.root_remote == info.root;
+            if same && !(m.has_left() && self.stands_elsewhere(&m, &place_of(info))?) {
+                stay.push(m);
+                continue;
+            }
+            storages.insert(m.storage.clone());
+            self.mount_left(env, &m, Some(home), now, &mut batch)?;
+            batch.push(Write::DelMount(m.id));
+        }
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.relist_mounts_of(&stay, infos, &storages, &mut batch);
+        self.commit(batch)
+    }
+
+    /// Whether the folder of a mount that left stands at another place than
+    /// `path`, Hearth's place for the mount now.
+    fn stands_elsewhere(&self, m: &MountRow, path: &[String]) -> EngineResult<bool> {
+        if m.local_path != path {
+            return Ok(true);
+        }
+        let here = self.store.node(m.root_node)?.and_then(|r| r.local);
+        let (Some(_), Some(root)) = (here, self.root) else {
+            return Ok(false);
+        };
+        let at = view::local_node_at(&self.store, root, path, &self.cfg.volume)?;
+        Ok(at != Some(m.root_node))
+    }
+
+    /// Makes way for each mount that arrives, new or back (R6). Hearth is
+    /// the source of truth: a folder that a mount left at its place is of
+    /// before, so it is set aside whole, and the mount is made from Hearth.
+    /// Joined by content, as it was, what Hearth had deleted or renamed
+    /// meanwhile came back for everyone (E144). Returns the mounts whose
+    /// place is not free yet: they wait, listed, and are tried again. None
+    /// when a folder was moved, after which all of this is asked afresh.
+    ///
+    /// Before anything of the answer is written: a batch begun earlier could
+    /// bring back pictures that this takes away.
+    fn make_way_for_mounts(
+        &mut self,
+        env: &mut Env<'_>,
+        infos: &[crate::remote::MountInfo],
+        home: &MountId,
+        now: i64,
+    ) -> EngineResult<Option<std::collections::BTreeSet<MountId>>> {
+        let mut waiting = std::collections::BTreeSet::new();
+        let mut in_the_way = std::collections::BTreeSet::new();
+        let held = self.store.mounts()?;
+        for info in infos {
+            if info.id == *home || MountKind::parse(&info.kind).is_none() {
+                continue;
+            }
+            let old = held.iter().find(|m| m.id == info.id);
+            let arrives = old.is_none_or(MountRow::has_left);
+            // One already taken up that has no folder yet has not arrived
+            // on the device either.
+            if !arrives
+                && let Some(m) = old
+                && self
+                    .store
+                    .node(m.root_node)?
+                    .is_some_and(|r| r.local.is_some())
+            {
+                continue;
+            }
+            let own = old.filter(|m| m.has_left()).map(|m| m.root_node);
+            let mut left: Vec<NodeId> = own.into_iter().collect();
+            left.extend(
+                self.left_folder_at(&place_of(info))?
+                    .filter(|n| own != Some(*n)),
+            );
+            for n in left {
+                let why = match self.set_old_copy_aside(env, n)? {
+                    OldCopy::NotInTheWay => continue,
+                    OldCopy::SetAside => return Ok(None),
+                    OldCopy::Stays(why) => why,
+                };
+                in_the_way.insert(n);
+                if arrives {
+                    waiting.insert(info.id.clone());
+                }
+                let words = format!("{}: {why}", crate::plan::OLD_COPY_IN_THE_WAY);
+                let listing =
+                    self.problem_write(Subject::Node(n), ProblemKind::MountGone, words, now)?;
+                self.commit(vec![listing])?;
+            }
+        }
+        self.old_copy_retry_ns =
+            (!in_the_way.is_empty()).then(|| now.saturating_add(super::secs(60)));
+        // In nobody's way any more: the mount that waited has left again.
+        let mut batch = Vec::new();
+        for p in self.store.problems()? {
+            if let Subject::Node(n) = p.subject
+                && p.reason.starts_with(crate::plan::OLD_COPY_IN_THE_WAY)
+                && !in_the_way.contains(&n)
+            {
+                let words = crate::plan::NO_LONGER_SHARED.into();
+                batch.push(self.problem_write(
+                    Subject::Node(n),
+                    ProblemKind::MountGone,
+                    words,
+                    now,
+                )?);
+            }
+        }
+        if !batch.is_empty() {
+            self.commit(batch)?;
+        }
+        Ok(Some(waiting))
     }
 
     /// The mounts that go on under another id (sync-api.md 4, changelog
@@ -755,8 +861,7 @@ impl<S: Store> Engine<S> {
     /// Moves the folder (or file) a mount left on the device to
     /// `.hearthsync/recovered/`, whole and in one rename, because a mount
     /// arrives at its place: nothing of it is sent, compared or removed,
-    /// and it is listed there once. None when nothing of it stands in the
-    /// way any more; otherwise why it stays, for the listing.
+    /// and it is listed there once. Otherwise why it stays, for the listing.
     ///
     /// Recorded before the rename: a stop between the two leaves a record
     /// of nothing, which the next start takes back
@@ -765,84 +870,214 @@ impl<S: Store> Engine<S> {
         &mut self,
         env: &mut Env<'_>,
         folder: NodeId,
-    ) -> EngineResult<Option<String>> {
+    ) -> EngineResult<OldCopy> {
         let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
-            return Ok(None);
+            return Ok(OldCopy::NotInTheWay);
         };
         let Some(from) = view::local_path(&self.store, folder)? else {
-            return Ok(None);
+            return Ok(OldCopy::NotInTheWay);
         };
         let meta = match self.outside(env)?.fs.stat(&from) {
             Ok(Some(meta)) => meta,
             Ok(None) => {
                 self.old_copy_is_gone(env, folder)?;
-                return Ok(None);
+                return Ok(OldCopy::NotInTheWay);
             }
-            Err(e) => return Ok(Some(e.to_string())),
+            Err(e) => return Ok(OldCopy::Stays(e.to_string())),
         };
         if l.kind == Kind::Folder {
             match self.outside(env)?.fs.list_dir(&from) {
-                Ok(inside) if inside.is_empty() => return Ok(None),
+                Ok(inside) if inside.is_empty() => {
+                    // The mount takes an empty folder at its place (E49).
+                    let mut b = self.bases_below(folder)?;
+                    if !self.is_mount_root(folder)? {
+                        b.push(Write::Reselect(folder));
+                        b.push(Write::DelProblem(Subject::Node(folder)));
+                        b.push(Write::MarkDirty(folder));
+                    }
+                    self.commit(b)?;
+                    return Ok(OldCopy::NotInTheWay);
+                }
                 Ok(_) => {}
-                Err(e) => return Ok(Some(e.to_string())),
+                Err(e) => return Ok(OldCopy::Stays(e.to_string())),
             }
         }
         let Some(looked) = self.looked_at(env, &l, &from, &meta)? else {
+            if l.kind == Kind::File {
+                return Ok(OldCopy::Stays("it was changed and is read first".into()));
+            }
             // Another folder than the one the mount left is the person's
-            // own; a file is read first.
-            let read_first = l.kind == Kind::File;
-            return Ok(read_first.then(|| "it was changed and is read first".into()));
+            // own. What was known in the old one is not deleted on Hearth.
+            let b = self.bases_below(folder)?;
+            self.commit(b)?;
+            return Ok(OldCopy::NotInTheWay);
         };
-        let below =
-            |p: Option<crate::names::LocalPath>| p.is_some_and(|p| p.0.starts_with(&from.0));
-        for other in self.store.mounts()? {
-            if other.root_node != folder && below(view::local_path(&self.store, other.root_node)?) {
-                return Ok(Some("another shared folder is inside it".into()));
-            }
-        }
-        for n in self.nodes_in_flight(&self.store.ops()?)? {
-            if below(view::local_path(&self.store, n)?) {
-                return Ok(Some("a file in it is still being worked on".into()));
-            }
-        }
+        let mut writes = match self.goes_with_the_old_copy(env, folder, &from)? {
+            Ok(writes) => writes,
+            Err(why) => return Ok(OldCopy::Stays(why)),
+        };
         let Some(name) = from.file_name().cloned() else {
-            return Ok(None);
+            return Ok(OldCopy::NotInTheWay);
         };
         self.make_durable()?;
         let (id, kept) = match self.recovered_place(env, &name) {
             Ok(place) => place,
-            Err(e) => return Ok(Some(e.to_string())),
+            Err(e) => return Ok(OldCopy::Stays(e.to_string())),
         };
         let now = self.timeline.now(env.clock);
-        let listing = self.problem_write(
+        writes.push(Write::PutRecovered(crate::tree::RecoveredRow {
+            id,
+            original: from.clone(),
+            place: kept.clone(),
+            hash: None,
+            size: meta.size,
+            at_ns: env.clock.now_ns(),
+        }));
+        writes.push(self.problem_write(
             Subject::Path(kept.clone()),
             ProblemKind::Recovered,
             crate::plan::OLD_COPY_KEPT.into(),
             now,
-        )?;
-        self.commit(vec![
-            Write::PutRecovered(crate::tree::RecoveredRow {
-                id,
-                original: from.clone(),
-                place: kept.clone(),
-                hash: None,
-                size: meta.size,
-                at_ns: env.clock.now_ns(),
-            }),
-            listing,
-        ])?;
+        )?);
+        self.commit(writes)?;
         self.make_durable()?;
         if let Err(e) = super::exec::looks::rename_looked(self.outside(env)?.fs, looked, &kept) {
             self.commit(vec![
                 Write::DelRecovered(id),
                 Write::DelProblem(Subject::Path(kept)),
             ])?;
-            return Ok(Some(e.to_string()));
+            return Ok(OldCopy::Stays(e.to_string()));
         }
         // As for any item kept there: a flush that fails does not undo it.
         let _ = super::exec::flush_rename(self.outside(env)?, &from, &kept);
         self.old_copy_is_gone(env, folder)?;
-        Ok(None)
+        Ok(OldCopy::SetAside)
+    }
+
+    /// What the store lets go of before the folder at `from` is set aside:
+    /// the bases of what is known in it, and all that is known of what the
+    /// person carried into it unread. The error: why it must stay for now.
+    fn goes_with_the_old_copy(
+        &mut self,
+        env: &mut Env<'_>,
+        folder: NodeId,
+        from: &crate::names::LocalPath,
+    ) -> EngineResult<Result<Vec<Write>, String>> {
+        for other in self.store.mounts()? {
+            if !other.has_left() && self.is_below(other.root_node, from)? {
+                return Ok(Err("another shared folder is inside it".into()));
+            }
+        }
+        let in_flight = self.nodes_in_flight(&self.store.ops()?)?;
+        for n in &in_flight {
+            if self.is_below(*n, from)? {
+                return Ok(Err("a file in it is still being worked on".into()));
+            }
+        }
+        let carried_in = match self.carried_into(env, from)? {
+            Ok(nodes) => nodes,
+            Err(why) => return Ok(Err(why)),
+        };
+        let mut writes = self.bases_below(folder)?;
+        let mut removed = std::collections::BTreeSet::new();
+        for n in carried_in {
+            for inside in self.with_all_below(n)? {
+                if self.is_mount_root(inside)? {
+                    return Ok(Err("another shared folder is inside it".into()));
+                }
+                if in_flight.contains(&inside) {
+                    return Ok(Err("a file in it is still being worked on".into()));
+                }
+                writes.push(Write::DelSynced(inside));
+            }
+            self.remove_local_subtree(n, &mut writes, &mut removed)?;
+        }
+        Ok(Ok(writes))
+    }
+
+    /// Whether the store pictures the node at `top` or below.
+    fn is_below(&self, n: NodeId, top: &crate::names::LocalPath) -> EngineResult<bool> {
+        Ok(view::local_path(&self.store, n)?.is_some_and(|p| p.0.starts_with(&top.0)))
+    }
+
+    /// The node and everything pictured below it.
+    fn with_all_below(&self, n: NodeId) -> EngineResult<Vec<NodeId>> {
+        let mut all = vec![n];
+        let mut next = 0;
+        while let Some(at) = all.get(next).copied() {
+            all.extend(self.store.local_children(at)?);
+            next += 1;
+        }
+        Ok(all)
+    }
+
+    /// Takes the base from everything known in a folder a mount left. Only
+    /// the person's own items, moved in, have one there (the ruling of
+    /// 2026-12-16 on R6). They go with the folder, and with a base each
+    /// would read as deleted by the person and be deleted on Hearth;
+    /// without one Hearth's entry comes down again at its place.
+    fn bases_below(&self, folder: NodeId) -> EngineResult<Vec<Write>> {
+        let mut out = Vec::new();
+        for n in self.with_all_below(folder)? {
+            if self.store.node(n)?.is_some_and(|r| r.synced.is_some()) {
+                out.push(Write::DelSynced(n));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The items that stand below the folder `top` on the disk while the
+    /// store still pictures them elsewhere: the person moved them in, and
+    /// no read has seen it yet. By identity, as `where_nothing_syncs`
+    /// looks; one that is also at its pictured place (a second name of one
+    /// file) is not such an item. The error: why it cannot be looked
+    /// through now.
+    fn carried_into(
+        &mut self,
+        env: &mut Env<'_>,
+        top: &crate::names::LocalPath,
+    ) -> EngineResult<Result<Vec<NodeId>, String>> {
+        let mut out = Vec::new();
+        let mut todo = vec![top.clone()];
+        while let Some(at) = todo.pop() {
+            let inside = match self.outside(env)?.fs.list_dir(&at) {
+                Ok(inside) => inside,
+                Err(FsError::NotFound | FsError::NotAFolder) => continue,
+                Err(e) => return Ok(Err(e.to_string())),
+            };
+            for entry in inside {
+                let kind = match entry.meta.kind {
+                    EntryKind::File => Kind::File,
+                    EntryKind::Folder => Kind::Folder,
+                    EntryKind::Symlink(_) | EntryKind::Special => continue,
+                };
+                for n in self.store.nodes_by_file_id(entry.meta.file_id)? {
+                    let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {
+                        continue;
+                    };
+                    let same = l.kind == kind
+                        && match (l.birth_ns, entry.meta.birth_ns) {
+                            (Some(known), Some(found)) => super::scan::same_birth(known, found),
+                            _ => true,
+                        };
+                    if !same || self.is_below(n, top)? {
+                        continue;
+                    }
+                    let Some(pictured) = view::local_path(&self.store, n)? else {
+                        continue;
+                    };
+                    match self.outside(env)?.fs.stat(&pictured) {
+                        Ok(Some(m)) if m.file_id == entry.meta.file_id => {}
+                        Ok(_) | Err(FsError::NotFound | FsError::NotAFolder) => out.push(n),
+                        Err(e) => return Ok(Err(e.to_string())),
+                    }
+                }
+                if kind == Kind::Folder {
+                    todo.push(at.join(&entry.name));
+                }
+            }
+        }
+        Ok(Ok(out))
     }
 
     /// Drops the pictures of a left folder known to be gone from its place,
@@ -850,11 +1085,26 @@ impl<S: Store> Engine<S> {
     /// a refused look kept them, the next read took the folder for one the
     /// person had removed, and the share never came.
     fn old_copy_is_gone(&mut self, env: &mut Env<'_>, folder: NodeId) -> EngineResult<()> {
+        let bases = self.bases_below(folder)?;
+        self.commit(bases)?;
+        // A folder another mount left inside it went along.
+        if let Some(from) = view::local_path(&self.store, folder)? {
+            for m in self.store.mounts()? {
+                if m.has_left() && m.root_node != folder && self.is_below(m.root_node, &from)? {
+                    let mut b = Vec::new();
+                    self.note_root_absent(m.root_node, &mut b)?;
+                    self.commit(b)?;
+                }
+            }
+        }
         self.absent_roots.insert(folder);
         let mut b = Vec::new();
         self.forget_removed_folder_of_returned_mount(env, folder, &mut b)?;
         if self.is_listed(folder)? {
             b.push(Write::DelProblem(Subject::Node(folder)));
+        }
+        if !self.is_mount_root(folder)? {
+            b.push(Write::Reselect(folder));
         }
         self.commit(b)
     }
@@ -2397,6 +2647,26 @@ impl<S: Store> Engine<S> {
         self.mounts_stale = true;
         Ok(())
     }
+}
+
+/// What became of a folder a mount left at the place of one that arrives
+/// (`Engine::set_old_copy_aside`).
+enum OldCopy {
+    /// Nothing of it stands there.
+    NotInTheWay,
+    /// It was moved in this step.
+    SetAside,
+    /// It could not be moved, and why.
+    Stays(String),
+}
+
+/// Where Hearth puts a mount in the person's files.
+fn place_of(info: &crate::remote::MountInfo) -> Vec<String> {
+    info.path
+        .split('/')
+        .filter(|p| !p.is_empty())
+        .map(crate::names::to_nfc)
+        .collect()
 }
 
 /// A mount of an instance the person replaced by confirming a new one, as

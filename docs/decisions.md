@@ -20,6 +20,11 @@ same mount returns, the folder is synced with it as in R5".
   each minute. Nothing is sent meanwhile.
 - A folder left at another place than the one Hearth now gives the share is
   in nobody's way and stays as it is.
+- Before the folder goes, the engine looks through it on the disk. What the
+  person carried in and no read has seen yet is let go of first, as is
+  everything known in the folder: with a base kept, each would read as
+  deleted by the person and be deleted on Hearth (the review's findings 1
+  and 2).
 - The person's own synced file, moved into the left folder, was never taken
   off Hearth (the ruling of 2026-12-16); it goes aside with the folder and
   comes down again at its place.
@@ -176,6 +181,7 @@ because the place it landed in is not synced.
   folder's.
 - The model may still expect the delete; seeds that differ only by
   that are the model's to follow (docs/sim-findings.md).
+
 ## 2026-12-16: an item of another mount that goes with a removed share's folder is brought back, not deleted (E100, branch engine-held-after-removal)
 
 When a read finds another folder standing where a share's folder was
