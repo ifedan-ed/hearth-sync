@@ -591,28 +591,32 @@ fn the_home_mount_under_another_id_after_a_start_goes_on_syncing() {
 
 /// The second review, finding 2: the person's own file, held in the left
 /// folder and edited there, while that folder cannot be moved. Nothing in
-/// it is compared or written meanwhile, and nothing is sent.
+/// it is compared or written meanwhile, and nothing is sent. Also where
+/// only another file in it is open (NTFS): the folder cannot be moved, but
+/// the own file could be, and without its base it was moved out.
 #[test]
 fn an_edited_own_file_waits_untouched_in_a_folder_that_cannot_be_moved() {
-    let (mut w, mut e) = withdrawn_beside_own_files(14_481);
-    w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
-    e.notify(Event::WatcherOverflow);
-    minutes_later(&mut w, &mut e, 65);
-    w.fs.write(&["Team", "own.txt"], b"own, edited in Team");
-    w.fs.in_use
-        .push(crate::names::LocalPath::from_strs(&["Team"]));
-    w.remote.mount_mut("share:1").listed = true;
-    let (before, here) = (w.remote.files(), w.fs.user_files());
-    e.notify(Event::WatcherOverflow);
-    e.notify(Event::RemoteHint);
-    for _ in 0..900 {
-        let _ = step_or_wake(&mut w, &mut e);
-        assert_eq!(w.remote.files(), before, "Hearth was changed");
-        assert_eq!(w.fs.user_files(), here, "{:?}", listed(&e));
+    for held in [&["Team"][..], &["Team", "a.txt"][..]] {
+        let (mut w, mut e) = withdrawn_beside_own_files(14_481);
+        w.fs.open_files_pin_folders = true;
+        w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+        e.notify(Event::WatcherOverflow);
+        minutes_later(&mut w, &mut e, 65);
+        w.fs.write(&["Team", "own.txt"], b"own, edited in Team");
+        w.fs.in_use.push(crate::names::LocalPath::from_strs(held));
+        w.remote.mount_mut("share:1").listed = true;
+        let (before, here) = (w.remote.files(), w.fs.user_files());
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        for _ in 0..900 {
+            let _ = step_or_wake(&mut w, &mut e);
+            assert_eq!(w.remote.files(), before, "{held:?}: Hearth was changed");
+            assert_eq!(w.fs.user_files(), here, "{held:?}: {:?}", listed(&e));
+        }
+        w.fs.in_use.clear();
+        let from = w.remote.log.len();
+        minutes_later(&mut w, &mut e, 65);
+        hearth_untouched(&w, &e, &before, from, "let go");
+        assert_nothing_lost(&w, &[b"own, edited in Team"]);
     }
-    w.fs.in_use.clear();
-    let from = w.remote.log.len();
-    minutes_later(&mut w, &mut e, 65);
-    hearth_untouched(&w, &e, &before, from, "let go");
-    assert_nothing_lost(&w, &[b"own, edited in Team"]);
 }
