@@ -1508,7 +1508,21 @@ fn list_one(
                 mt::ListedAt::Recovered(names.name(&f.hash)),
                 "recovered".into(),
             );
-        } else {
+            return;
+        }
+        // The old folder of a share that is back, kept whole (E144): its
+        // one listing is of every content in it.
+        let inside = format!("{at}/");
+        let mut one = false;
+        for f in files {
+            if f.path.display().starts_with(&inside) {
+                let hash = names.name(&f.hash);
+                listed.insert(mt::ListedAt::Recovered(hash), "recovered".into());
+                one = true;
+            }
+        }
+        // (Folders alone hold no content to list.)
+        if !one && disk.folders().iter().all(|d| d.display() != at) {
             listed.insert(mt::ListedAt::Device(at.to_owned()), "recovered".into());
         }
         return;

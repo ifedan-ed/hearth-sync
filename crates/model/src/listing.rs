@@ -2472,10 +2472,15 @@ pub fn is_true(at: &ListedAt, code: &str, facts: &Facts<'_>) -> bool {
             // After a lost database the engine cannot tell its own
             // download stub from a person's file: any non-empty orphan of
             // its temporary place is kept and listed, saved content or not
-            // (the lead's ruling MQ9). Never without a lost database.
+            // (the lead's ruling MQ9). Never without a lost database, but
+            // for the old folder of a share that is back, set aside whole
+            // (the owner's ruling of 2026-12-30, E144): a mount must have
+            // left. Which contents may go there with it, the world's
+            // judge says exactly (`set_aside_with_a_left_folder`).
             reason == Reason::Recovered
                 && facts.device.recovered.contains(hash)
-                && facts.history.lost_database.contains(facts.device_name)
+                && (facts.history.lost_database.contains(facts.device_name)
+                    || !facts.history.left.is_empty())
         }
     }
 }

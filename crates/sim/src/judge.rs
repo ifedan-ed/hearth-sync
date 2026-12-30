@@ -1170,6 +1170,30 @@ fn taken_by_hearth(f: &StepFacts<'_>, synced: &BTreeSet<Hash>, h: Hash) -> bool 
             .is_some_and(|who| who.iter().any(|d| d != f.device))
 }
 
+/// Whether the step moved this file with the whole folder it was in, the
+/// one a share had left on the device, because a mount is back at that
+/// place (the owner's ruling of 2026-12-30, E144; R6). The very file, by
+/// its number, stands in `recovered/<date>/<folder>/` at the same path as
+/// below the old folder; that folder was listed `no_longer_shared` before
+/// the step; and Hearth has a mount there now. Any other way of an
+/// unsynced file into `recovered/` stays I2.
+fn set_aside_with_a_left_folder(f: &StepFacts<'_>, x: &DiskFile) -> bool {
+    f.after.iter().any(|y| {
+        if y.file_id.id != x.file_id.id || y.hash != x.hash || !in_recovered(&y.path) {
+            return false;
+        }
+        let Some(rel) = y.path.0.get(4..).filter(|rel| !rel.is_empty()) else {
+            return false;
+        };
+        let Some(top) = x.path.0.strip_suffix(rel).filter(|top| !top.is_empty()) else {
+            return false;
+        };
+        let top = LocalPath(top.to_vec()).display();
+        let left = |p: &ProblemView| p.kind == ProblemKind::MountGone && p.path == top;
+        f.before_obs.problems.iter().any(left) && f.hearth_now.is_mount_path(&top)
+    })
+}
+
 /// I1 and I2 over one step.
 fn i1_and_i2(
     w: &mut Witness,
@@ -1261,7 +1285,9 @@ fn i1_and_i2(
                 .after
                 .iter()
                 .any(|y| y.hash == x.hash && in_recovered(&y.path));
-            if w.lost_after_crash && recovered {
+            if recovered && set_aside_with_a_left_folder(f, x) {
+                // E144: kept whole, listed, and never at a real name again.
+            } else if w.lost_after_crash && recovered {
                 w.window.entry(x.hash).or_insert(f.tick);
             } else {
                 out.push(found(
@@ -4107,9 +4133,14 @@ fn listing_untrue(
                 "not a folder on the device alone holding a listed item",
             )
         }
+        // Or the folder a share had left, set aside whole (E144).
         ProblemKind::Recovered => untrue(
-            w.restarted,
-            "the process never died and the database was never lost",
+            w.restarted
+                || f.disk
+                    .folders()
+                    .iter()
+                    .any(|d| in_recovered(d) && d.0.len() == 4 && d.display() == p.path),
+            "the process never died and the database was never lost, and it is no folder set aside",
         ),
         // The plan's 3.13: a local item at a place this device does not
         // sync "is not uploaded silently and not deleted: it is listed".
@@ -5756,8 +5787,31 @@ mod tests {
             )),
             ["I2"]
         );
+        // Nor with a folder that no share had left (E144).
+        let mut d = setup();
+        d.mkdir(&p("Team")).unwrap();
+        d.rename_noreplace(&p("a"), &p("Team/a")).unwrap();
+        d.mkdir(&p(".hearthsync/recovered/2026-12-30")).unwrap();
+        let before = d.files();
+        d.rename_noreplace(&p("Team"), &p(".hearthsync/recovered/2026-12-30/1-Team"))
+            .unwrap();
+        let mut w = Witness::default();
+        let found = judged(
+            &mut w,
+            &d,
+            &before,
+            &obs(&[]),
+            &[],
+            RootState::Present,
+            &[],
+        );
+        assert_eq!(kinds(&found), ["I2"]);
         // R24 (e): after a crash and a lost database it may be in
         // recovered/.
+        let mut d = setup();
+        let before = d.files();
+        d.rename_noreplace(&p("a"), &p(".hearthsync/recovered/x"))
+            .unwrap();
         let mut w = Witness::default();
         w.restarted(false);
         w.restarted(true);

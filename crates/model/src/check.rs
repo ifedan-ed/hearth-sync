@@ -3161,9 +3161,10 @@ fn is_final_write(event: &Event, server: &ServerView) -> bool {
 /// unsynced file may be at no real name "only under a temporary name ...
 /// that an operation in the journal names. Never in
 /// `.hearthsync/recovered/`", and "at a settled point no unsynced
-/// content is in the temporary places"; the one exception is a crash in
+/// content is in the temporary places"; the exceptions are a crash in
 /// that window with the database lost, after which it is in
-/// `recovered/`, listed `recovered`.
+/// `recovered/`, listed `recovered`, and the old folder of a share that is
+/// back, which is set aside there whole and listed so (E144).
 ///
 /// Checked at every engine step, for every content the engine's synced
 /// tree does not record (anywhere: a file the person only renamed is
@@ -3314,6 +3315,14 @@ fn parked_at_settle(step: usize, after: &Snapshot, ever: &EverHeld<'_>) -> Vec<V
     out
 }
 
+/// Whether the device keeps content `h` in `.hearthsync/recovered/`,
+/// listed: what R24 (e) leaves there, and the old folder of a share that
+/// is back, set aside whole (the owner's ruling of 2026-12-30, E144).
+fn kept_in_recovered(d: &DeviceView, h: &Hash) -> bool {
+    let listed = d.listed.get(&ListedAt::Recovered(h.clone()));
+    d.recovered.contains(h) && listed.is_some_and(|code| code == "recovered")
+}
+
 /// I2's rule for one engine step of `dev` (`was` before it, `now` after):
 /// the contents the synced tree does not record that the step took from
 /// a real name, or out of the temporary places, without keeping them
@@ -3336,12 +3345,7 @@ fn unsynced_not_kept(
             || now.tree.holds(old)
             || hearth.tree.holds(old)
             || now.temporary.contains(old)
-            || (now.recovered.contains(old)
-                && now
-                    .listed
-                    .get(&ListedAt::Recovered(old.clone()))
-                    .map(String::as_str)
-                    == Some("recovered"))
+            || kept_in_recovered(now, old)
     };
     for (path, kind) in &was.tree.entries {
         let Kind::File { hash: old, .. } = kind else {
@@ -5675,6 +5679,7 @@ fn resync_without_history<'a>(
                     && !a.tree.holds(h)
                     && !hearth_after.holds(h)
                     && !seen.on_hearth.contains(h)
+                    && !kept_in_recovered(a, h)
                 {
                     out.push(violation(
                         guarantee,
