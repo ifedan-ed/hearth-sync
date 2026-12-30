@@ -17,7 +17,11 @@ same mount returns, the folder is synced with it as in R5".
   the old folder; nobody can take 81 names out of everyone's share.
 - While the folder cannot be moved (open in a program, no right to), the
   mount waits, the folder is listed with the reason, and it is tried again
-  each minute. Nothing is sent meanwhile.
+  each minute, later where looking through it takes long. Nothing is sent
+  meanwhile. A share that Hearth says to ask about arrives like any other:
+  its old folder is set aside before the person has answered.
+- A mount that is on the device and that Hearth moves onto a left folder has
+  not arrived. It waits for the place, as before.
 - A folder left at another place than the one Hearth now gives the share is
   in nobody's way and stays as it is.
 - Before the folder goes, the engine looks through it on the disk. What the
@@ -160,8 +164,9 @@ because the place it landed in is not synced.
   (`no_longer_shared`). In the planner this is a wait on the departed
   folder (`Planner::departed_folder_above`), where F5 split the node.
 - How it ends. Moved out to a synced place: the same item, a move on
-  Hearth. "Keep in my files", or the same mount returning: the move is
-  sent into the folder. Deleted inside the departed folder: Hearth's
+  Hearth. "Keep in my files": the move is sent into the folder. (The same
+  mount returning did that too, until E144 of 2026-12-30: now the file is
+  set aside with the folder and Hearth's entry comes down again.) Deleted inside the departed folder: Hearth's
   entry is not deleted; the scanner drops the item's base with its
   picture (`deleted_in_a_departed_folder`) and the entry comes down
   again at its old place (the safe side, as R13).

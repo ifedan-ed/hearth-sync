@@ -707,6 +707,8 @@ pub struct Engine<S: Store> {
     /// could not be set aside (`set_old_copy_aside`). In memory: a start
     /// reads the mounts anyway.
     old_copy_retry_ns: Option<i64>,
+    /// By the folder: until when it is not tried again, and why it stays.
+    old_copy_tries: BTreeMap<NodeId, (i64, String)>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
     /// A network change was reported: operations that back off are tried
@@ -823,6 +825,7 @@ impl<S: Store> Engine<S> {
             next_slow_retry_ns: None,
             next_space_check_ns: None,
             old_copy_retry_ns: None,
+            old_copy_tries: BTreeMap::new(),
             timeline: timeline::Timeline::default(),
             retry_ops_now: false,
             lost_ops: BTreeSet::new(),

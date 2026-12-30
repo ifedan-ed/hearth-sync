@@ -335,6 +335,13 @@ impl<S: Store> Engine<S> {
         };
         self.remote_ok();
         let now = self.timeline.now(env.clock);
+        // Not known yet at the first answer after a start. What follows asks
+        // where folders stand below it, and must not take the home mount
+        // for a share that left (E144's second review, finding 1).
+        if self.root.is_none() {
+            let known = self.store.meta(MetaKey::RootNode)?;
+            self.root = known.and_then(|v| v.parse().ok()).map(NodeId);
+        }
         self.mounts_under_another_id(&ans.mounts)?;
         let mut infos = ans.mounts.clone();
         infos.sort_by(|a, b| a.id.cmp(&b.id));
@@ -641,7 +648,7 @@ impl<S: Store> Engine<S> {
                     .filter(|n| own != Some(*n)),
             );
             for n in left {
-                let why = match self.set_old_copy_aside(env, n)? {
+                let why = match self.try_old_copy(env, n)? {
                     OldCopy::NotInTheWay => continue,
                     OldCopy::SetAside => return Ok(None),
                     OldCopy::Stays(why) => why,
@@ -656,8 +663,8 @@ impl<S: Store> Engine<S> {
                 self.commit(vec![listing])?;
             }
         }
-        self.old_copy_retry_ns =
-            (!in_the_way.is_empty()).then(|| now.saturating_add(super::secs(60)));
+        self.old_copy_tries.retain(|n, _| in_the_way.contains(n));
+        self.old_copy_retry_ns = self.old_copy_tries.values().map(|(at, _)| *at).min();
         // In nobody's way any more: the mount that waited has left again.
         let mut batch = Vec::new();
         for p in self.store.problems()? {
@@ -935,19 +942,77 @@ impl<S: Store> Engine<S> {
             crate::plan::OLD_COPY_KEPT.into(),
             now,
         )?);
+        let mut undo = self.what_these_take(&writes)?;
         self.commit(writes)?;
         self.make_durable()?;
         if let Err(e) = super::exec::looks::rename_looked(self.outside(env)?.fs, looked, &kept) {
-            self.commit(vec![
-                Write::DelRecovered(id),
-                Write::DelProblem(Subject::Path(kept)),
-            ])?;
+            // The folder stays, and what it holds stays held as it was:
+            // without its base an own file in it was planned as a new one.
+            undo.push(Write::DelRecovered(id));
+            undo.push(Write::DelProblem(Subject::Path(kept)));
+            self.commit(undo)?;
             return Ok(OldCopy::Stays(e.to_string()));
         }
         // As for any item kept there: a flush that fails does not undo it.
         let _ = super::exec::flush_rename(self.outside(env)?, &from, &kept);
         self.old_copy_is_gone(env, folder)?;
+        // What the person carried in after the look, while the rest was
+        // still being looked through, went along: asked once more there.
+        if let Ok(late) = self.carried_into(env, &kept)? {
+            let mut b = Vec::new();
+            let mut removed = std::collections::BTreeSet::new();
+            for n in late {
+                b.extend(self.bases_below(n)?);
+                self.remove_local_subtree(n, &mut b, &mut removed)?;
+            }
+            self.commit(b)?;
+        }
         Ok(OldCopy::SetAside)
+    }
+
+    /// `set_old_copy_aside`, not before its next try is due. A folder with
+    /// much in it takes long to look through and nothing else runs
+    /// meanwhile, so the rest is four times as long as the try was, a
+    /// minute at least and an hour at most.
+    fn try_old_copy(&mut self, env: &mut Env<'_>, folder: NodeId) -> EngineResult<OldCopy> {
+        let began = self.timeline.now(env.clock);
+        if let Some((until, why)) = self.old_copy_tries.get(&folder)
+            && began < *until
+        {
+            return Ok(OldCopy::Stays(why.clone()));
+        }
+        let out = self.set_old_copy_aside(env, folder)?;
+        if let OldCopy::Stays(why) = &out {
+            let ended = self.timeline.now(env.clock);
+            let rest = ended.saturating_sub(began).max(0).saturating_mul(4);
+            let rest = rest.clamp(super::secs(60), super::secs(3600));
+            let next = ended.saturating_add(rest);
+            self.old_copy_tries.insert(folder, (next, why.clone()));
+        }
+        Ok(out)
+    }
+
+    /// The bases and pictures that `writes` take from the store, to be put
+    /// back.
+    fn what_these_take(&mut self, writes: &[Write]) -> EngineResult<Vec<Write>> {
+        let mut out = Vec::new();
+        for w in writes {
+            match w {
+                Write::DelSynced(n) => {
+                    let row = self.store.node(*n)?.and_then(|r| r.synced);
+                    out.extend(row.map(Write::PutSynced));
+                }
+                Write::DelLocal(n) => {
+                    let row = self.store.node(*n)?.and_then(|r| r.local);
+                    if row.as_ref().is_some_and(|l| l.hash.is_none()) {
+                        self.hash_queue.insert(*n);
+                    }
+                    out.extend(row.map(Write::PutLocal));
+                }
+                _ => {}
+            }
+        }
+        Ok(out)
     }
 
     /// What the store lets go of before the folder at `from` is set aside:

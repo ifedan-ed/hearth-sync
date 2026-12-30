@@ -166,6 +166,7 @@ impl<S: Store> Engine<S> {
             absent_roots,
             ignored,
             ignored_names,
+            old_copy_tries,
             // By place on the disk.
             old_places,
             stray_moving,
@@ -204,7 +205,7 @@ impl<S: Store> Engine<S> {
         if let Void::Item(n) = what {
             blocked_on.retain(|_, holder| *holder != *n);
         }
-        let of_the_disk: [&mut dyn Keyed<NodeId>; 14] = [
+        let of_the_disk: [&mut dyn Keyed<NodeId>; 15] = [
             scan_queue,
             missing,
             parked,
@@ -219,6 +220,7 @@ impl<S: Store> Engine<S> {
             absent_roots,
             ignored,
             ignored_names,
+            old_copy_tries,
         ];
         let of_hearth: [&mut dyn Keyed<NodeId>; 9] = [
             lock_ends,
