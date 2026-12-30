@@ -250,13 +250,9 @@ between two looks:
 4. For the folder a mount that left kept on the disk (below, "A
    mount's folder gone from the disk"): made again under its number
    with an entry of any kind under a name the leftover had, it reads as
-   the leftover
-   and is taken up by content when the mount returns, and all that it
-   holds goes into the share: where that file differs from the share's,
-   the person's content goes in as a conflict copy beside the share's
-   file (the share's file is not replaced), and every other file or
-   folder the person put there goes into the share as new. Nothing of
-   the share is deleted.
+   the leftover, and is set aside whole when the mount returns (E144),
+   with all the person put there. Nothing of it goes into the share, and
+   nothing of the share is deleted.
 
 5. A mount synced empty has no known child, so its folder made again
    with files is, on the disk, the first files put into an empty mount:
@@ -612,9 +608,9 @@ holds: the mount is listed `mount_root_missing`, their folder
    listed; nothing is sent or deleted. The person moves their folder
    off the place and asks to sync the share again.
 4. The folder a share that left kept on the disk, made again with an
-   old name in it: when the share comes back, what it holds goes into
-   the share (a differing file as a conflict copy beside the share's,
-   the rest as new). Nothing of the share is deleted.
+   old name in it: when the share comes back, it is set aside whole
+   (E144). Nothing of it goes into the share, nothing of the share is
+   deleted.
 5. A share synced empty whose folder is deleted and made again with
    files: the files are sent into the share. Nothing on such a volume
    tells this from the person putting the first files into the empty
@@ -660,7 +656,7 @@ its pictures; the planner holds the mount (`mount_root_missing`) on that
 note, or on a base with no picture. Two things end with it:
 
 - A mount that left keeps its folder on the disk, and its row, so that
-  this very folder is taken up by content when the mount returns (R6).
+  this very folder is set aside whole when the mount returns (R6, E144).
   The folder is known by its identity, as a synced mount's is. When a
   scan finds it gone (removed, or another item at its place), nothing
   is noted: the mount is forgotten durably (`note_root_absent`), and
@@ -668,9 +664,8 @@ note, or on a base with no picture. Two things end with it:
   is then theirs (E49: `mount_place_taken` with content, the mount's
   when empty), never the mount's folder (I3). On a volume without birth
   times that reuses the number, a folder made again with a file under a
-  name the leftover had reads as the leftover and is taken up by
-  content (limit 4 of "A folder's identity": that file goes into the
-  share as a conflict copy, and the folder's new files as new).
+  name the leftover had reads as the leftover and is set aside whole
+  (limit 4 of "A folder's identity").
 - The note ends when the mount comes back after leaving. A folder
   removed before the mount returned (while it was the person's own, R6,
   or before the mount left: E55) is not the returned mount's folder

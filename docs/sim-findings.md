@@ -135,6 +135,17 @@ trace of one or two seeds):
   among them. Limit: while such an operation is kept, the engine is not at
   rest for the count of removals, so removals spread over days can add up to
   the mass-removal question.
+- E144 (the trial of 2026-12-29 with a second account, no simulator seed):
+  a share withdrawn and given again while its old folder was still on the
+  receiver's device was joined with that folder by content (R6 with R5), so
+  what had been deleted or renamed on Hearth meanwhile came back for
+  everyone: 81 old names. By the owner's ruling of 2026-12-30 (decisions)
+  the old folder is now set aside whole and the share comes from Hearth
+  (`Engine::set_old_copy_aside`; the core's `e144_*`). With it came the
+  ruling of 2026-12-16 on R6, built on engine-departed-folder-holds and not
+  merged until now: the person's own synced file moved into a left folder
+  was deleted on Hearth. It is held, and when the folder is set aside
+  Hearth's entry comes down again at its place (`r6_*`).
 - E143 (the long round of 2026-12-29 with a second account, no simulator
   seed): a share became read-only while three writes of its receiver were
   on their way. The first refusal had the mounts read; the edit's own came

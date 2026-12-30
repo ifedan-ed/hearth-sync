@@ -2,6 +2,30 @@
 
 Choices with lasting effect, and why. Newest first.
 
+## 2026-12-30: a share given again comes from Hearth, and the old folder is set aside (E144)
+
+The owner: "easiest, server as source of truth". It replaces R6's "if the
+same mount returns, the folder is synced with it as in R5".
+
+- When a mount arrives, new or back, at a place where a folder stands that
+  a mount left there, that folder is moved in one rename into
+  `.hearthsync/recovered/` and listed there once. Nothing in it is sent,
+  compared, merged or deleted. The mount is then made from Hearth.
+- Why whole: sorting what was unsent from what was only old needs a record
+  of what Hearth did while the device had no access, and a wrong guess
+  brings deleted files back for everyone. The person can take a file out of
+  the old folder; nobody can take 81 names out of everyone's share.
+- While the folder cannot be moved (open in a program, no right to), the
+  mount waits, the folder is listed with the reason, and it is tried again
+  each minute. Nothing is sent meanwhile.
+- A folder left at another place than the one Hearth now gives the share is
+  in nobody's way and stays as it is.
+- The person's own synced file, moved into the left folder, was never taken
+  off Hearth (the ruling of 2026-12-16); it goes aside with the folder and
+  comes down again at its place.
+- A device that was off for the whole time saw nothing leave. It has its
+  base and goes on as any device that was offline.
+
 ## 2026-12-22: what holds a delete back, and what ends it (branch sync-engine-followups)
 
 After the second reading of the watcher's branch. Ruled the same day.
