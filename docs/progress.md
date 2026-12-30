@@ -516,6 +516,74 @@ replays). The kept build folders on the test machine were dropped at
 the hand-over; a first run of any branch builds again from nothing.
 The soak (sync-soak-*) was not touched.
 
+
+## 2026-12-18: R6 simulator comparison at 905bf3a3
+
+On the bench machine, 204 simulator tests passed and seeds 0–199 had zero
+differences. The 400 scenarios starting at 231800 failed on 231925,
+231939, 231991, 232103, 232149, 232163 and 232167, the same seven as
+5b2be380. Both runs took 173,092 engine steps, 81,393 requests and
+243 crashes. The fresh range remains red. Mutation check and review
+still outstanding.
+
+## 2026-12-16: a departed mount's folder holds a move into it (branch engine-departed-folder-holds, off main 8741582)
+
+The lead's ruling of 2026-12-16 on R6 (docs/decisions.md). No public
+type of the core changed.
+
+- The planner holds a synced item the person moved into a departed
+  mount's folder (a wait on that folder, covered by its listing) where
+  it split the node and deleted the entry on Hearth
+  (`Planner::plan_node`, `departed_folder_above`,
+  crates/core/src/plan/mod.rs). The scanner drops the base of such an
+  item deleted there, so Hearth's entry comes down again
+  (`deleted_in_a_departed_folder`, crates/core/src/engine/scan.rs).
+- Tests: crates/core/src/tests/r6_move_into_a_departed_folder.rs, seven:
+  held and not deleted (ext4, APFS, NTFS rules; an edit there is not
+  sent); moved out again is one move; deleted there comes down again;
+  the mount returning sends the move; "keep in my files" sends the
+  move; a move journalled before the share left is held too. Before
+  the change the first sends `delete_file`.
+- A folder of the departed mount standing outside its folder (no
+  listing above it): an item moved into it is listed itself, with the
+  same kind, until that folder has gone up as an ordinary one and the
+  move is sent (the lead's word on the first form's limit, which
+  deleted the entry there). Test
+  `r6_a_move_into_a_departed_shares_folder_standing_outside_it_is_not_a_delete`:
+  one `make_folder` and one `move`, no delete. A plain wait there was
+  listed as a fault in twelve cases of the property search
+  (`known_copy_in_a_departed_mount`, `known_share_back_cases`), which
+  is why it has a listing of its own. Only an item whose entry is
+  already gone from Hearth keeps the old split.
+- On the question whether such a folder itself sits unsynced with no
+  listing: it does not. It is taken for the person's folder in the
+  mount it stands in and goes up there (E27); the test above shows
+  it.
+- A named scenario reaches the rule in the simulator, with two
+  devices: crates/sim/scenarios/regressions/r6-a-file-moved-into-a-departed-shares-folder-is-held.txt
+  (the share leaves, the file is moved into its folder and held, then
+  moved out again: one move). The world's judge did not know the
+  ruling and found Hearth's entry "not on the device"; it now leaves
+  out, on Hearth's side and only while the entry is the item's own,
+  the old place of an item held in a departed mount's folder, as it
+  does for a folder the encryption policy refuses (crates/sim/src/judge.rs).
+  The scenario passes with the three judges.
+- The `CONTRACT` pin is moved to Hearth's f8c450a (the lead's word).
+  Between the old pin and it, docs/sync-api.md changed in wording only
+  (three commits: names in the examples, citations of working notes
+  and of source files taken out, the block-transfer and bundle
+  sections reworded); read through, no request, answer, code or rule
+  differs. The rulings of 2026-12-16 are in docs/sync.md at that
+  commit.
+- The set, on the test machine, with main 5b2be38 merged in: fmt and
+  clippy clean, core 1,108 passed (6 ignored), the simulator's tests
+  with the model all passed, quick 0 to 199: 0 failed, no difference
+  from its list. A fresh range, 163000 to 163399: 6 of 400 fail
+  (163001, 163041, 163097, 163203, 163253, 163305), the same six with
+  the same lines and the same totals on main 5b2be38 run beside it
+  (186,649 engine steps, 88,493 requests): no seed of the range meets
+  the change, in either direction. The model was expected to differ
+  where it still holds the withdrawn rule; in these sets it did not.
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
 Approved by its second reader at the third reading, on the head with

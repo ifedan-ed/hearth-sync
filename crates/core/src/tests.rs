@@ -88,6 +88,7 @@ mod r19_unhashed;
 mod r42_r51;
 mod r52;
 mod r53;
+mod r6_move_into_a_departed_folder;
 mod rc10_probes;
 mod rc11_probes;
 mod rc12_probes;

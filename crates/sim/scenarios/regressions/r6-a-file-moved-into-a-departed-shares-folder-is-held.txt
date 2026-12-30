@@ -1,0 +1,21 @@
+# The ruling of 2026-12-16 on R6: a share leaves, its folder stays on the
+# device, and the person moves a synced file of home into it. The file
+# is held there: Hearth keeps its entry in home, nothing is deleted or
+# uploaded, and the folder's one listing covers it. The other device
+# keeps the file. Then the person moves it out again under another
+# name: one move on Hearth.
+hearth-sync-scenario 2
+seed 6001
+device "Lap" ext4 +0
+device "Desk" apfs +0
+mount "Team" trash=yes versions=yes perms=31 at-start=yes kind=share
+---
+web create "h.txt" c1
+web create "Team/theirs.txt" c2
+settle
+admin share-leave "Team"
+settle
+"Lap" rename "h.txt" "Team/h.txt"
+settle
+"Lap" rename "Team/h.txt" "back.txt"
+settle

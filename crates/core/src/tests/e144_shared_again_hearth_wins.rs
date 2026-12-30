@@ -237,7 +237,10 @@ fn a_share_waits_while_its_old_folder_cannot_be_set_aside() {
     let team = crate::names::LocalPath::from_strs(&["Team"]);
     w.fs.in_use.push(team);
     for _ in 0..3 {
-        minutes_later(&mut w, &mut e, 5);
+        // It tries again each minute, so it is never without a timer near.
+        for _ in 0..300 {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
         assert_eq!(w.remote.files(), before, "Hearth was changed");
         assert_eq!(listed(&e), [(ProblemKind::MountGone, "Team".into())]);
         let here = w.fs.read_file(&["Team", "a.txt"]);

@@ -490,6 +490,13 @@ enum Stays {
     Yes,
 }
 
+/// The words of an item of a mount still synced that the person moved
+/// into a folder of a mount that left, where that folder has no listing
+/// to cover it (the ruling of 2026-12-16 on R6): held, never deleted on
+/// Hearth.
+pub const HELD_IN_A_DEPARTED_FOLDER: &str = "no_longer_shared: moved into a folder of a share that is no longer shared; \
+     kept here and not synced, and kept on Hearth where it was";
+
 /// Why Hearth's side of a node is left out of the planner's input (R21).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Filtered {
@@ -997,6 +1004,46 @@ impl<'a> Planner<'a> {
             && self.local_place(&rec) != view::base_place(&rec)
             && self.base_mount(s)?.is_none_or(|bm| bm == rec.mount)
         {
+            // The ruling of 2026-12-16 on R6 (Hearth docs/sync.md, after
+            // R6), which withdraws the paragraph above for this case: a
+            // person's move of a synced item into a departed mount's
+            // folder never becomes a delete on Hearth because the place
+            // it landed in is not synced. The folder holds the move, as
+            // a folder listed `e2ee_required` or `mount_place_taken`
+            // does: the item keeps its node, its entry and its base,
+            // nothing of it is sent or brought down again, and it waits
+            // inside the folder's one listing (`no_longer_shared`). It is
+            // decided again when the person moves it out (the same item,
+            // moved on Hearth), when the folder becomes an ordinary one
+            // (the move is sent), or when it is deleted there or set
+            // aside with the folder because the mount is back (E144): its
+            // base is dropped, and Hearth's entry comes down again
+            // (`scan`'s `deleted_in_a_departed_folder`).
+            //
+            // Below the departed mount's folder itself, the item waits
+            // on that folder, inside its listing. A folder of the
+            // departed mount may also stand elsewhere, with no listing
+            // above it: Hearth had moved a folder of home into the share
+            // before the share left and the device had not yet followed,
+            // so the folder stands in home still, kept and not synced;
+            // or a folder of the share stands below one Hearth moved out
+            // of it whose new name the volume cannot hold. An item moved
+            // into such a folder is held the same way, under a listing
+            // of its own of the same kind (no folder's listing covers
+            // it, and a wait nothing covers would be listed as a fault).
+            //
+            // With the entry gone from Hearth there is nothing to hold
+            // and nothing that could be deleted there: the item is a
+            // file of the folder's, and the rule above stands.
+            if rec.remote.is_some() {
+                if let Some(folder) = self.departed_folder_above(&rec)? {
+                    return Ok(Decision::Wait(Some(folder)));
+                }
+                return Ok(Decision::Problem(
+                    ProblemKind::MountGone,
+                    HELD_IN_A_DEPARTED_FOLDER.into(),
+                ));
+            }
             return self.split_local(&rec);
         }
         match self.exclusion(&rec)? {
@@ -1460,6 +1507,30 @@ impl<'a> Planner<'a> {
                 .and_then(|l| l.parent);
         }
         Ok(false)
+    }
+
+    /// The folder of a mount that left that the item is in on the disk:
+    /// the nearest folder above it, by the disk's pictures, that is one
+    /// (`departed_root`, or listed `no_longer_shared` and shut out).
+    fn departed_folder_above(&self, rec: &NodeRecord) -> StoreResult<Option<NodeId>> {
+        let mut cur = rec.local.as_ref().and_then(|l| l.parent);
+        for _ in 0..10_000 {
+            let Some(c) = cur else {
+                return Ok(None);
+            };
+            if self.departed_root(c)
+                || (self.unselected.contains(&c)
+                    && self.problems.get(&c) == Some(&ProblemKind::MountGone))
+            {
+                return Ok(Some(c));
+            }
+            cur = self
+                .store
+                .node(c)?
+                .and_then(|r| r.local)
+                .and_then(|l| l.parent);
+        }
+        Ok(None)
     }
 
     /// Whether a node stays, on the disk, in the folder of a share that has
