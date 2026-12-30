@@ -866,11 +866,7 @@ impl<S: Store> Engine<S> {
     /// Recorded before the rename: a stop between the two leaves a record
     /// of nothing, which the next start takes back
     /// (`take_stock_of_recovered`), never a kept folder without one.
-    fn set_old_copy_aside(
-        &mut self,
-        env: &mut Env<'_>,
-        folder: NodeId,
-    ) -> EngineResult<OldCopy> {
+    fn set_old_copy_aside(&mut self, env: &mut Env<'_>, folder: NodeId) -> EngineResult<OldCopy> {
         let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
             return Ok(OldCopy::NotInTheWay);
         };
