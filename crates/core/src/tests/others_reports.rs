@@ -392,7 +392,8 @@ fn opencloud_1375_a_folder_that_cannot_be_entered_deletes_nothing() {
 /// asks for the opposite): a team folder leaves the server's answers, its
 /// app switched off or the share ended. The client deleted the folder on the
 /// device, with ignored files, new files and edits never sent. By R6 the
-/// folder stays as it is, listed; back on Hearth, all of it syncs again.
+/// folder stays as it is, listed; back on Hearth, it comes from there, and
+/// the old folder is set aside whole, ignored and unsent files too (E144).
 #[test]
 fn nextcloud_11114_a_team_folder_that_leaves_keeps_everything_on_the_device() {
     for cut in 0..30 {
@@ -428,16 +429,20 @@ fn nextcloud_11114_a_team_folder_that_leaves_keeps_everything_on_the_device() {
         w.remote.mount_mut("t:1").listed = true;
         look(&mut w, &mut e);
         an_hour_later(&mut w, &mut e);
-        for body in ["plan", "main", "new work", "my edit"] {
+        for body in ["plan", "main"] {
             assert!(holds(&hearth(&w), body), "{what}: {body} not on Hearth");
             assert!(holds(&disk(&w), body), "{what}: {body} not on the disk");
         }
-        assert!(holds(&disk(&w), "only here"), "{what}");
         assert!(!holds(&hearth(&w), "only here"), "{what}");
         assert_same_but(&w, &e, ".git/", &what);
-        nothing_listed(&e, &what);
+        let l = listed(&e);
+        assert!(
+            matches!(l.as_slice(), [(ProblemKind::Recovered, _)]),
+            "{what}: {l:?}"
+        );
         nothing_deleted(&w, from, &what);
         assert_nothing_lost(&w, &[b"plan", b"notes", b"main", b"new work", b"my edit"]);
+        assert_nothing_lost(&w, &[b"only here"]);
     }
 }
 

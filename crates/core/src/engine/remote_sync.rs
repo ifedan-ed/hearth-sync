@@ -370,6 +370,33 @@ impl<S: Store> Engine<S> {
             let same = old
                 .as_ref()
                 .is_some_and(|m| m.storage == info.storage && m.root_remote == info.root);
+            // A mount that arrives, new or back (R6). Hearth is the source
+            // of truth: a folder that a mount left here is of before, so it
+            // makes way, set aside whole, and the mount is made from
+            // Hearth. Joined by content, as it was, what Hearth had deleted
+            // or renamed meanwhile came back for everyone (E144). While it
+            // cannot be set aside the mount waits.
+            if !is_home && old.as_ref().is_none_or(MountRow::has_left) {
+                let own = old.as_ref().filter(|m| same && m.local_path == path);
+                let mut left: Vec<NodeId> = own.map(|m| m.root_node).into_iter().collect();
+                left.extend(self.left_folder_at(&path)?.filter(|n| !left.contains(n)));
+                let mut waits = false;
+                for n in left {
+                    if let Some(why) = self.set_old_copy_aside(env, n)? {
+                        waits = true;
+                        batch.push(self.problem_write(
+                            Subject::Node(n),
+                            ProblemKind::MountGone,
+                            format!("{}: {why}", crate::plan::OLD_COPY_IN_THE_WAY),
+                            now,
+                        )?);
+                    }
+                }
+                if waits {
+                    self.old_copy_retry_ns = Some(now.saturating_add(super::secs(60)));
+                    continue;
+                }
+            }
             let mut row = match old.clone() {
                 Some(m) if same => m,
                 Some(mut m) if is_home => {
@@ -415,8 +442,8 @@ impl<S: Store> Engine<S> {
                 self.mount_left(env, &row, Some(&home.id), now, &mut batch)?;
                 row = self.new_mount(info, kind, &path, false, None, &mut batch)?;
             } else if same && row.has_left() {
-                // The same mount came back (R6): its folder is synced with
-                // it again as a root without history (R5), by content.
+                // The same mount came back (R6): it is made from Hearth, as
+                // a root without history (R5). Its old folder is set aside.
                 changed_storages.insert(info.storage.clone());
                 row.selected = info.prompt != "ask";
                 batch.push(Write::Reselect(row.root_node));
@@ -702,6 +729,134 @@ impl<S: Store> Engine<S> {
             .and_then(|r| r.local)
             .is_some_and(|l| l.kind == Kind::Folder);
         Ok(is_folder.then_some(before.root))
+    }
+
+    /// The folder at a mount's place, where it is one that a mount left on
+    /// the device (R6): of a mount still held as left, or of one whose
+    /// nodes passed to the home mount (`mount_left`, `rehome`).
+    fn left_folder_at(&self, path: &[String]) -> EngineResult<Option<NodeId>> {
+        let Some(root) = self.root else {
+            return Ok(None);
+        };
+        let Some(n) = view::local_node_at(&self.store, root, path, &self.cfg.volume)? else {
+            return Ok(None);
+        };
+        let held = self.store.mounts()?;
+        let left = held.iter().any(|m| m.root_node == n && m.has_left())
+            || (self.store.unselected()?.contains(&n)
+                && !held.iter().any(|m| m.root_node == n)
+                && self
+                    .store
+                    .problem(&Subject::Node(n))?
+                    .is_some_and(|p| p.kind == ProblemKind::MountGone));
+        Ok(left.then_some(n))
+    }
+
+    /// Moves the folder (or file) a mount left on the device to
+    /// `.hearthsync/recovered/`, whole and in one rename, because a mount
+    /// arrives at its place: nothing of it is sent, compared or removed,
+    /// and it is listed there once. None when nothing of it stands in the
+    /// way any more; otherwise why it stays, for the listing.
+    ///
+    /// Recorded before the rename: a stop between the two leaves a record
+    /// of nothing, which the next start takes back
+    /// (`take_stock_of_recovered`), never a kept folder without one.
+    fn set_old_copy_aside(
+        &mut self,
+        env: &mut Env<'_>,
+        folder: NodeId,
+    ) -> EngineResult<Option<String>> {
+        let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
+            return Ok(None);
+        };
+        let Some(from) = view::local_path(&self.store, folder)? else {
+            return Ok(None);
+        };
+        let meta = match self.outside(env)?.fs.stat(&from) {
+            Ok(Some(meta)) => meta,
+            Ok(None) => {
+                self.old_copy_is_gone(env, folder)?;
+                return Ok(None);
+            }
+            Err(e) => return Ok(Some(e.to_string())),
+        };
+        if l.kind == Kind::Folder {
+            match self.outside(env)?.fs.list_dir(&from) {
+                Ok(inside) if inside.is_empty() => return Ok(None),
+                Ok(_) => {}
+                Err(e) => return Ok(Some(e.to_string())),
+            }
+        }
+        let Some(looked) = self.looked_at(env, &l, &from, &meta)? else {
+            // Another folder than the one the mount left is the person's
+            // own; a file is read first.
+            let read_first = l.kind == Kind::File;
+            return Ok(read_first.then(|| "it was changed and is read first".into()));
+        };
+        let below =
+            |p: Option<crate::names::LocalPath>| p.is_some_and(|p| p.0.starts_with(&from.0));
+        for other in self.store.mounts()? {
+            if other.root_node != folder && below(view::local_path(&self.store, other.root_node)?) {
+                return Ok(Some("another shared folder is inside it".into()));
+            }
+        }
+        for n in self.nodes_in_flight(&self.store.ops()?)? {
+            if below(view::local_path(&self.store, n)?) {
+                return Ok(Some("a file in it is still being worked on".into()));
+            }
+        }
+        let Some(name) = from.file_name().cloned() else {
+            return Ok(None);
+        };
+        self.make_durable()?;
+        let (id, kept) = match self.recovered_place(env, &name) {
+            Ok(place) => place,
+            Err(e) => return Ok(Some(e.to_string())),
+        };
+        let now = self.timeline.now(env.clock);
+        let listing = self.problem_write(
+            Subject::Path(kept.clone()),
+            ProblemKind::Recovered,
+            crate::plan::OLD_COPY_KEPT.into(),
+            now,
+        )?;
+        self.commit(vec![
+            Write::PutRecovered(crate::tree::RecoveredRow {
+                id,
+                original: from.clone(),
+                place: kept.clone(),
+                hash: None,
+                size: meta.size,
+                at_ns: env.clock.now_ns(),
+            }),
+            listing,
+        ])?;
+        self.make_durable()?;
+        if let Err(e) = super::exec::looks::rename_looked(self.outside(env)?.fs, looked, &kept) {
+            self.commit(vec![
+                Write::DelRecovered(id),
+                Write::DelProblem(Subject::Path(kept)),
+            ])?;
+            return Ok(Some(e.to_string()));
+        }
+        // As for any item kept there: a flush that fails does not undo it.
+        let _ = super::exec::flush_rename(self.outside(env)?, &from, &kept);
+        self.old_copy_is_gone(env, folder)?;
+        Ok(None)
+    }
+
+    /// Drops the pictures of a left folder known to be gone from its place,
+    /// so that the arriving mount's own takes it. Asked of the disk again,
+    /// a refused look kept them, the next read took the folder for one the
+    /// person had removed, and the share never came.
+    fn old_copy_is_gone(&mut self, env: &mut Env<'_>, folder: NodeId) -> EngineResult<()> {
+        self.absent_roots.insert(folder);
+        let mut b = Vec::new();
+        self.forget_removed_folder_of_returned_mount(env, folder, &mut b)?;
+        if self.is_listed(folder)? {
+            b.push(Write::DelProblem(Subject::Node(folder)));
+        }
+        self.commit(b)
     }
 
     /// The row of a mount the engine did not hold: listed from the start.

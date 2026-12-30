@@ -653,11 +653,11 @@ fn a_share_whose_folder_was_deleted_while_present_is_made_after_it_left_and_arri
     assert_the_share_is_made_again(&w, &e);
 }
 
-/// What must not change: a left share's folder still on the disk when the
-/// share comes back keeps what the person put in it, synced by content
-/// (R6): nothing of the folder is forgotten or made anew.
+/// The neighbour: a left share's folder still on the disk when the share
+/// comes back is set aside with what the person put in it, and the share
+/// is made from Hearth (E144).
 #[test]
-fn a_left_shares_folder_still_on_the_disk_is_synced_by_content_when_the_share_returns() {
+fn a_left_shares_folder_still_on_the_disk_is_set_aside_when_the_share_returns() {
     let (mut w, mut e) = synced_share(20_648);
     set_listed(&mut w, &mut e, false);
     settle(&mut w, &mut e);
@@ -666,11 +666,18 @@ fn a_left_shares_folder_still_on_the_disk_is_synced_by_content_when_the_share_re
     settle(&mut w, &mut e);
     set_listed(&mut w, &mut e, true);
     settle(&mut w, &mut e);
-    assert_eq!(
-        w.remote.read_path(&["Team", "mine.txt"]).as_deref(),
-        Some(&b"mine"[..])
+    assert!(w.remote.read_path(&["Team", "mine.txt"]).is_none());
+    let l = listed(&e);
+    assert!(
+        matches!(l.as_slice(), [(ProblemKind::Recovered, _)]),
+        "{l:?}"
     );
-    assert_the_share_is_made_again(&w, &e);
+    assert_eq!(
+        w.fs.read_file(&["Team", "theirs.txt"]).as_deref(),
+        Some(&b"theirs"[..])
+    );
+    assert_converged(&w, &e);
+    assert_nothing_lost(&w, &[b"mine", b"theirs"]);
 }
 
 // ----- Seed 20823: a listing inside a mount whose folder the person removed -----

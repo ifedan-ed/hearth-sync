@@ -1832,8 +1832,8 @@ fn e5_a_move_on_the_device_into_a_share_is_still_a_copy_and_a_delete() {
 
 /// E6: a share that leaves is listed once, `no_longer_shared`, at its
 /// folder, and not item by item; its folder stays as it is. When the same
-/// share comes back it syncs again by content, the file made meanwhile
-/// included, and the listing goes.
+/// share comes back it comes from Hearth, and the old folder, the file made
+/// meanwhile included, is set aside whole and listed there (E144).
 #[test]
 fn e6_a_share_that_leaves_and_returns_is_synced_again() {
     let (mut w, mut e) = with_share(313, VolumeRules::LINUX);
@@ -1871,12 +1871,10 @@ fn e6_a_share_that_leaves_and_returns_is_synced_again() {
     // Back.
     w.remote.mount_mut("share:1").listed = true;
     run(&mut w, &mut e);
-    assert_eq!(kinds(&e), vec![], "{:#?}", obs(&e).problems);
+    assert_eq!(kinds(&e), vec![ProblemKind::Recovered]);
     assert_converged(&w, &e);
-    assert_eq!(
-        w.remote.read_path(&["Team", "new"]).as_deref(),
-        Some(&b"made here"[..])
-    );
+    assert!(w.remote.read_path(&["Team", "new"]).is_none());
+    assert_nothing_lost(&w, &[b"shared", b"made here"]);
 }
 
 /// E7: two names on Hearth that this volume's rules fold to one (`ẞ` and

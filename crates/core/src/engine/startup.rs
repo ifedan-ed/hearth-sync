@@ -437,7 +437,8 @@ impl<S: Store> Engine<S> {
         let date = env.clock.now_ns();
         let now = self.timeline.now(env.clock);
         for (path, meta) in found {
-            if known.contains(&path) {
+            // Its own row, or that of the folder it was kept with.
+            if known.iter().any(|k| path.0.starts_with(&k.0)) {
                 continue;
             }
             let id = self.alloc_recovered();

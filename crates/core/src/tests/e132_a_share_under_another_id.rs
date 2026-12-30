@@ -83,10 +83,9 @@ fn wrong(w: &World, e: &Engine<MemStore>, what: &str) -> Option<String> {
 
 const EDITS: [&str; 4] = ["nothing", "edited", "added", "renamed"];
 
-/// (z): the share goes, the person works in its folder, and it is back. A
-/// share that comes back is compared by content (R6, R5): nothing is lost
-/// on either side, both contents of an edited file are kept, and a file
-/// renamed meanwhile is there under both names.
+/// (z): the share goes, the person works in its folder, and it is back. It
+/// comes from Hearth as it is there, and the old folder is set aside whole
+/// (E144): nothing is lost, and nothing of it is sent.
 #[test]
 fn e132_a_share_that_goes_and_comes_back_under_its_id() {
     for (seed, what) in (13_200..).zip(EDITS) {
@@ -123,19 +122,26 @@ fn e132_a_share_that_went_comes_back_under_another_id() {
     }
 }
 
-/// At rest, the same on both sides, nothing listed, and every content that
-/// was on either side is still there.
+/// At rest, Hearth as Ada left it and the device the same, the old folder
+/// listed once where it is kept, and every content still on the device.
 fn nothing_lost(w: &World, e: &Engine<MemStore>, what: &str) {
-    assert_eq!(listed(e), vec![], "{what}");
+    let l = listed(e);
+    assert!(
+        matches!(l.as_slice(), [(ProblemKind::Recovered, _)]),
+        "{what}: {l:?}"
+    );
     assert_converged(w, e);
-    let here = w.fs.user_files();
+    let there = w.remote.files();
+    assert_eq!(there.len(), 2, "{what}: {:?}", there.keys());
+    let here: Vec<_> = w.fs.files().into_iter().map(|f| f.hash).collect();
     let mine: &[u8] = match what {
         "edited" => b"a edited here",
         "added" => b"mine",
         _ => b"a by ada",
     };
     for content in [&b"a by ada"[..], b"b by ada", mine] {
-        assert!(here.values().any(|c| c == content), "{what}: {here:?}");
+        let hash = crate::ids::Hash::of(content);
+        assert!(here.contains(&hash), "{what}: {content:?} is lost");
     }
 }
 

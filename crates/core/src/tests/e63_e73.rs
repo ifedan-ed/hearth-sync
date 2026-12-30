@@ -96,11 +96,10 @@ fn listed(e: &Engine<MemStore>) -> Vec<(crate::tree::ProblemKind, String)> {
 /// The read-only share `Team` holds f4.txt, synced; the share leaves
 /// (R6: its folder stays on the device as the person's); the person edits
 /// Team/f4.txt; Hearth is restored from a backup, which brings the share
-/// back. The two are different creations at one name: Hearth keeps the
-/// name, its file is downloaded there, and the device's version steps
-/// aside as a conflict copy, which a read-only share cannot take and so is
-/// listed `read_only_create` where it is. Before, the device's file kept
-/// the name, listed, and Hearth's was never downloaded nor listed.
+/// back. Hearth's file is downloaded at its name, and the device's version
+/// is kept with the old folder, set aside whole (E144). Before, the
+/// device's file kept the name, listed, and Hearth's was never downloaded
+/// nor listed.
 #[test]
 fn e66_after_a_restore_hearths_file_under_an_edit_in_a_read_only_share_is_downloaded() {
     let (mut w, mut e) = setup(6601, VolumeRules::MACOS);
@@ -152,10 +151,8 @@ fn e66_after_a_restore_hearths_file_under_an_edit_in_a_read_only_share_is_downlo
     assert_nothing_lost(&w, &[b"c3", b"c6 edited here"]);
     let kinds = listed(&e);
     assert!(
-        kinds
-            .iter()
-            .all(|(k, p)| *k == crate::tree::ProblemKind::ReadOnly && p != "Team/f4.txt"),
-        "only the device's copy is listed, where it is: {kinds:?}"
+        matches!(kinds.as_slice(), [(crate::tree::ProblemKind::Recovered, _)]),
+        "only the old folder is listed, where it is kept: {kinds:?}"
     );
     let obs = e.observe().expect("ok");
     let unconverged = guarantees::i8_converged(&obs);

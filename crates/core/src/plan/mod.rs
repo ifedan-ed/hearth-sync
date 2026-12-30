@@ -468,6 +468,15 @@ pub const KEPT_FOR_IGNORED: &str = "kept: ignored files remain in it";
 pub const NO_LONGER_SHARED: &str =
     "no_longer_shared: the local folder is kept as it is and not synced";
 
+/// The words where such a mount is back and its old folder could not be set
+/// aside yet, before why.
+pub const OLD_COPY_IN_THE_WAY: &str = "no_longer_shared: shared again, and comes from Hearth \
+     once the old copy here is moved away or deleted; sync could not move it";
+
+/// The words of the old copy set aside because its mount is back.
+pub const OLD_COPY_KEPT: &str =
+    "shared again: this is the old copy from before, kept here and never uploaded";
+
 /// Whether an entry in a folder deleted locally stays on Hearth
 /// (`Planner::remote_child_stays`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

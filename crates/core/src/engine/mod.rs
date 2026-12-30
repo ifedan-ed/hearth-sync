@@ -703,6 +703,10 @@ pub struct Engine<S: Store> {
     /// memory: a start sets it to the start, and the first look stops it
     /// where nothing is so listed.
     next_space_check_ns: Option<i64>,
+    /// When the mounts are read again because one is back whose old folder
+    /// could not be set aside (`set_old_copy_aside`). In memory: a start
+    /// reads the mounts anyway.
+    old_copy_retry_ns: Option<i64>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
     /// A network change was reported: operations that back off are tried
@@ -818,6 +822,7 @@ impl<S: Store> Engine<S> {
             next_problem_retry_ns: None,
             next_slow_retry_ns: None,
             next_space_check_ns: None,
+            old_copy_retry_ns: None,
             timeline: timeline::Timeline::default(),
             retry_ops_now: false,
             lost_ops: BTreeSet::new(),
@@ -1981,6 +1986,7 @@ impl<S: Store> Engine<S> {
         take(self.next_problem_retry_ns);
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
+        take(self.old_copy_retry_ns);
         take(self.next_missing_confirm_ns(now));
         take(
             self.missing_rest
@@ -2020,6 +2026,10 @@ impl<S: Store> Engine<S> {
         if self.next_rescan_ns.is_some_and(|t| t <= now) {
             self.next_rescan_ns = Some(now + secs(self.cfg.rescan_interval_s));
             self.queue_full_scan();
+        }
+        if self.old_copy_retry_ns.is_some_and(|t| t <= now) {
+            self.old_copy_retry_ns = None;
+            self.mounts_stale = true;
         }
         // R46: the items whose lock was to end by now are tried once more.
         let ended: Vec<NodeId> = self
