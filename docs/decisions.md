@@ -216,7 +216,9 @@ call of the disk before the retry), the file went into the share
   item does not stand at, by its nature, and was planned again without
   end. And two files of home that swapped names while Hearth renamed one
   of them ended listed `name_clash` (seed 20787). Inside one mount a move
-  to a place already left shows the entry to nobody new.
+  to a place already left shows the entry to nobody new, but for a home
+  folder the person shares with others: there it is seen until the next
+  move.
 - An upload in pieces is asked the same before each piece and before its
   finish. Its session is aborted, as for a file that changed.
 - An answer already in hand is taken in whatever stands at the place
@@ -226,7 +228,11 @@ call of the disk before the retry), the file went into the share
   Hearth's answer unread, and when the share's folder came back, the
   device's own write was somebody else's: a conflict copy of the person's
   next edit. A write whose answer was lost is settled from the feed before
-  it is dropped, for the same reason (E117).
+  this look drops it, for the same reason (E117). Not yet so once a scan
+  has seen the folder replaced: the older check for a removed mount (E98)
+  comes first then and drops the operation unsettled. Nothing is lost or
+  sent twice; a conflict copy is possible if the share's folder comes
+  back and the file was edited. To be repaired.
 - Removals are sent as before: they say something is gone, which no
   folder standing there now makes untrue.
 - Home has no such folder, so nothing is asked for an item in home.

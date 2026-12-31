@@ -5521,8 +5521,9 @@ impl<S: Store> Engine<S> {
         // again. Sent all the same, a file the person had carried out of a
         // share's folder into a folder of their own, removing the share's
         // folder after it, landed in the share on Hearth (E102, the second
-        // reading of E100, note 8; I3). Inside one mount nobody sees the
-        // entry who did not before, and the step out of a removed folder
+        // reading of E100, note 8; I3). Inside one mount (but for a
+        // home folder shared with others, until the next move) nobody sees
+        // the entry who did not before, and the step out of a removed folder
         // (`Planner::plan_step_out`) goes to a place the person never gave
         // the item: such a move goes as planned, and the next follows it.
         if self.goes_into_another_mount(op, &r)? && !stands_where_its_move_goes(&l, op, &name) {

@@ -325,12 +325,6 @@ fn delete_one_stale_file(w: &mut World, e: &mut Engine<MemStore>) -> usize {
     w.fs.remove(&["f.txt"]);
     e.notify(Event::WatcherOverflow);
     settle(w, e);
-    eprintln!(
-        "requests {:?}\nHearth {:?}\ndisk {:?}",
-        &w.remote.log[from..],
-        w.remote.files().keys().collect::<Vec<_>>(),
-        w.fs.user_files().keys().collect::<Vec<_>>()
-    );
     from
 }
 
