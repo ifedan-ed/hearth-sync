@@ -206,14 +206,17 @@ call of the disk before the retry), the file went into the share
   (`folder_known_here`, the scanner's own rule). If it is not the
   mount's folder, the operation is dropped, the folder above is read,
   and the read stops the mount as it always did.
-- A move is also sent only while the item stands at the place the
-  move was planned to: a read since may have found it elsewhere (the
-  person carried it on, out of the share's folder), and the plan is
-  then made again. Without this a journalled move went out after the
-  read, with no failed call needed.
-- The step out of a removed folder (E124) is such a move to a place the
-  item does not stand at, by its nature. It is sent: the entry is in a
-  folder the device has no more, and stays in its mount.
+- A move into another mount is also sent only while the item stands at
+  the place the move was planned to: a read since may have found it
+  elsewhere (the person carried it on, out of the share's folder), and the
+  plan is then made again. Without this a journalled move went out after
+  the read, with no failed call needed.
+- That was first asked of every move, and is asked only of these since
+  2026-12-31. The step out of a removed folder (E124) goes to a place the
+  item does not stand at, by its nature, and was planned again without
+  end. And two files of home that swapped names while Hearth renamed one
+  of them ended listed `name_clash` (seed 20787). Inside one mount a move
+  to a place already left shows the entry to nobody new.
 - An upload in pieces is asked the same before each piece and before its
   finish. Its session is aborted, as for a file that changed.
 - An answer already in hand is taken in whatever stands at the place

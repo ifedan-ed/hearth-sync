@@ -5514,16 +5514,18 @@ impl<S: Store> Engine<S> {
         let Some(l) = rec.local.clone() else {
             return fail(Fail::replan());
         };
-        // The move takes the entry to the place the device has the item
-        // at, as it was when the move was planned. A read since may have
-        // found the item somewhere else (the person carried it on): the
-        // plan is then of a place it has left, and is made again. Sent
-        // all the same, a file the person had carried out of a share's
-        // folder into a folder of their own, removing the share's folder
-        // after it, landed in the share on Hearth (E102, the second
-        // reading of E100, note 8; I3). The step out of a removed folder
-        // goes to no place the person gave the item (E124).
-        if !stands_where_its_move_goes(&l, op, &name) && !self.steps_out(op, &rec, &r)? {
+        // A move into another mount takes the entry to the place the device
+        // has the item at, as it was when the move was planned. A read
+        // since may have found the item somewhere else (the person carried
+        // it on): the plan is then of a place it has left, and is made
+        // again. Sent all the same, a file the person had carried out of a
+        // share's folder into a folder of their own, removing the share's
+        // folder after it, landed in the share on Hearth (E102, the second
+        // reading of E100, note 8; I3). Inside one mount nobody sees the
+        // entry who did not before, and the step out of a removed folder
+        // (`Planner::plan_step_out`) goes to a place the person never gave
+        // the item: such a move goes as planned, and the next follows it.
+        if self.goes_into_another_mount(op, &r)? && !stands_where_its_move_goes(&l, op, &name) {
             return fail(Fail::replan());
         }
         // And an item a read would no longer picture there (renamed by
@@ -5620,24 +5622,17 @@ impl<S: Store> Engine<S> {
         }
     }
 
-    /// Whether the move may be the step out of a folder the person removed
-    /// (`Planner::plan_step_out`), whose target is a free name beside that
-    /// folder and not the item's place on the device: the entry is in a
-    /// folder the device has no more, and stays in its mount.
-    fn steps_out(
+    /// Whether the move `op` takes the entry `r` into another mount than the
+    /// one it is in.
+    fn goes_into_another_mount(
         &self,
         op: &OpRow,
-        rec: &NodeRecord,
         r: &crate::tree::RemoteRow,
     ) -> EngineResult<bool> {
-        let (Some(from), Some(to)) = (&r.parent, op.target_parent) else {
+        let Some(to) = op.target_parent else {
             return Ok(false);
         };
-        let Some(from) = self.store.node_by_remote(from)? else {
-            return Ok(false);
-        };
-        Ok(self.rec(from)?.is_some_and(|f| f.local.is_none())
-            && self.rec(to)?.is_some_and(|t| t.mount == rec.mount))
+        Ok(self.rec(to)?.is_some_and(|t| t.mount != r.mount))
     }
 
     /// The person's move that a refused `MoveRemote` stands for: the one

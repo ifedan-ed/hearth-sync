@@ -8,7 +8,7 @@ The look at the mount's folder before a write (built 2026-12-16, below),
 merged onto main with E144. New against that branch: an answer in hand is
 taken in, a write with its answer lost is settled before it is dropped, an
 upload in pieces is looked at before each piece and its finish, and the
-step out of a removed folder (E124, later than that branch) is not held.
+place a move was planned to is asked only of moves into another mount.
 Scenes: `tests/e102_*` and the second half of
 `tests/grouped_unread_answers.rs`, where the share's folder is replaced
 before every single call of the disk in the step that sends.
