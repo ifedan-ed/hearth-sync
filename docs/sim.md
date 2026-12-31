@@ -155,7 +155,9 @@ R41" below says item by item what is built), section by section: discovery, moun
 feed with numbers per storage, markers decided when the change is made
 (one per departing entry; a move inside a mount leaves a marker that is
 delivered only if the entry has left the mount when the feed is read),
-`list` on every folder placed by a move or restore after the cursor,
+`list` on every folder a move or restore ever placed, pages that carry the
+folders above their entries and what moved inside the mount before their
+end (changelog (y) and (bb)),
 `rootSize` on every listing,
 paging that never ends between equal numbers, cursors sealed and expiring
 by retention, epoch, `ahead` and `invalid`; listings paged by id; one

@@ -489,8 +489,8 @@ pub struct Ent {
     pub exec: bool,
     /// The number of its last change.
     pub seq: u64,
-    /// The number of the move or restore that put a folder where it is
-    /// (the `list` flag, sync-api.md 6.3).
+    /// The number of the move or restore that put a folder where it is;
+    /// with one, its upserts carry `list` (sync-api.md 6.3, changelog (y)).
     pub placed_seq: Option<u64>,
     /// In the trash.
     pub trashed: bool,

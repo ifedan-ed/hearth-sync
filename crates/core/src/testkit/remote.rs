@@ -16,7 +16,10 @@
 //! on): an id is never given out twice unless a test forces it; numbers
 //! are per storage and never cross storages (6.2); an entry belongs to
 //! the mount whose root is nearest above it; a marker's reason is the
-//! truth about that removal (6.10); with `epoch-writes` (8.1, changelog
+//! truth about that removal (6.10); a page that is not the last also
+//! carries the folders above its entries and what moved inside the mount
+//! before its end, where their own number comes after it (6.3, changelog
+//! (y) and (bb)); with `epoch-writes` (8.1, changelog
 //! (l)) every write is judged on the device's epochs first, a write naming
 //! no present epoch is 412 `epoch` and changes nothing, and once the
 //! device has sent epochs a write without them is 428. The fake judges
@@ -165,10 +168,9 @@ pub struct FakeRemote {
     entries: BTreeMap<u64, FEntry>,
     /// Hearth's trash: what each trashed entry took with it, by its id.
     bin: BTreeMap<u64, Vec<FEntry>>,
-    /// Folders put where they are by a move or a restore, with the number
-    /// of that change: their upsert carries `list` for a cursor below it
-    /// (6.3).
-    placed: BTreeMap<u64, u64>,
+    /// Folders a move or a restore ever put in their place: their upsert
+    /// carries `list`, wherever the cursor stands (6.3, changelog (y)).
+    placed: BTreeSet<u64>,
     storages: BTreeMap<String, Storage>,
     /// Every mount; the first is home.
     pub mounts: Vec<FakeMount>,
@@ -206,6 +208,10 @@ pub struct FakeRemote {
     /// changed while a listing was read: 6.4 lets a listing miss such an
     /// entry, since the feed from its cursor delivers it (F6).
     pub listing_skips: BTreeSet<u64>,
+    /// Hearth as it was before changelog (bb): a page that ends between an
+    /// entry's move inside the mount and its latest change says nothing of
+    /// that entry, so a device can keep it at its old place for good.
+    pub silent_on_moves_between_pages: bool,
     /// How many of the next reads return damaged bytes (a fault in the
     /// network or a proxy; I5 must keep them off the disk).
     pub corrupt_reads: u32,
@@ -288,7 +294,7 @@ impl FakeRemote {
             storage_epochs: BTreeMap::new(),
             entries: BTreeMap::new(),
             bin: BTreeMap::new(),
-            placed: BTreeMap::new(),
+            placed: BTreeSet::new(),
             storages: BTreeMap::new(),
             mounts: Vec::new(),
             next_id: 100,
@@ -303,6 +309,7 @@ impl FakeRemote {
             log: Vec::new(),
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
+            silent_on_moves_between_pages: false,
             corrupt_reads: 0,
             misreported_reads: 0,
             misreport_size: false,
@@ -567,6 +574,15 @@ impl FakeRemote {
         }
     }
 
+    /// An entry as an upsert of the feed gives it: with `list` on a folder
+    /// a move or a restore ever put in its place (6.3).
+    fn feed_entry_of(&self, e: &FEntry) -> Entry {
+        Entry {
+            list: self.placed.contains(&e.id),
+            ..self.entry_of(e)
+        }
+    }
+
     fn details_entry(&self, id: u64) -> Details {
         Details {
             entry: self.entries.get(&id).map(|e| self.entry_of(e)),
@@ -595,6 +611,39 @@ impl FakeRemote {
     fn new_etag(&mut self) -> u64 {
         self.next_etag += 1;
         self.next_etag
+    }
+
+    /// What a page that is not the last carries on top of its own entries
+    /// (6.3 and 6.4, changelog (y) and (bb)): every folder above an entry
+    /// in `told`, and every entry in `moved` with the folders above it, all
+    /// below `root`. A folder comes before what is in it. The caller leaves
+    /// out what the page or an earlier one has told already.
+    fn told_ahead(&self, root: u64, told: &[u64], moved: &[u64]) -> Vec<&FEntry> {
+        let folders = told
+            .iter()
+            .filter(|i| **i != root)
+            .filter_map(|i| self.entries.get(i)?.parent);
+        let mut ids = BTreeSet::new();
+        for start in folders.chain(moved.iter().copied()) {
+            let mut cur = Some(start);
+            while let Some(c) = cur
+                && c != root
+                && ids.insert(c)
+            {
+                cur = self.entries.get(&c).and_then(|e| e.parent);
+            }
+        }
+        let mut out: Vec<&FEntry> = ids.iter().filter_map(|i| self.entries.get(i)).collect();
+        out.sort_by_cached_key(|e| self.depth(e.id));
+        out
+    }
+
+    /// How many folders are above an entry, itself counted.
+    fn depth(&self, id: u64) -> usize {
+        std::iter::successors(self.entries.get(&id), |e| {
+            e.parent.and_then(|p| self.entries.get(&p))
+        })
+        .count()
     }
 
     /// Runs the fault queue for one request: Some(answer) to give instead.
@@ -1472,7 +1521,7 @@ impl FakeRemote {
             if e.kind == Kind::File {
                 e.etag = etag;
             } else {
-                self.placed.insert(id, e.seq);
+                self.placed.insert(id);
             }
         }
     }
@@ -1531,7 +1580,7 @@ impl FakeRemote {
         if let Some(e) = self.entries.get_mut(&top) {
             e.seq = seq;
             if e.kind == Kind::Folder {
-                self.placed.insert(top, seq);
+                self.placed.insert(top);
             }
         }
     }
@@ -1716,6 +1765,19 @@ impl FakeRemote {
             };
             e.content = Vec::new();
             e.hash = (e.kind == Kind::File).then(|| Hash::of(&[]));
+            e.seq = seq;
+        }
+    }
+
+    /// A folder changes once more without a move, as when its encryption
+    /// is turned on: it takes a new number and nothing else changes.
+    pub fn client_change_folder(&mut self, path: &[&str]) {
+        let Some(id) = self.locate(path) else {
+            return;
+        };
+        let storage = self.storage_of(id);
+        let seq = self.bump(&storage);
+        if let Some(e) = self.entries.get_mut(&id) {
             e.seq = seq;
         }
     }
@@ -2019,9 +2081,7 @@ impl Remote for FakeRemote {
         }
         for e in self.entries.values() {
             if e.seq > from && self.mount_of(e.id) == Some(m) {
-                let mut entry = self.entry_of(e);
-                entry.list = self.placed.get(&e.id).is_some_and(|s| *s > from);
-                items.push((e.seq, 1, Change::Upsert(entry)));
+                items.push((e.seq, 1, Change::Upsert(self.feed_entry_of(e))));
             }
         }
         // Changelog (q): the person's policy, in the mount it was put in
@@ -2060,6 +2120,32 @@ impl Remote for FakeRemote {
             }
             out.push(c.clone());
             last = *seq;
+        }
+        if more {
+            // The folders above the page's entries, and what moved inside
+            // the mount before the page's end, where their own number is
+            // after it: as they are now, numbered with the page's end.
+            let told: Vec<u64> = out
+                .iter()
+                .filter_map(|c| match c {
+                    Change::Upsert(e) => Self::parse_id(&e.id),
+                    _ => None,
+                })
+                .collect();
+            let moved: Vec<u64> = st
+                .moves
+                .iter()
+                .filter(|k| !self.silent_on_moves_between_pages && k.seq > from && k.seq <= last)
+                .filter(|k| k.mount == self.mounts[m].id && self.mount_of(k.id) == Some(m))
+                .map(|k| k.id)
+                .collect();
+            for e in self.told_ahead(self.mounts[m].root, &told, &moved) {
+                if e.seq > last {
+                    let mut entry = self.feed_entry_of(e);
+                    entry.seq = last;
+                    out.push(Change::Upsert(entry));
+                }
+            }
         }
         // F11: with `more: false` the cursor stands at the storage's head.
         let cursor_seq = if more { last } else { st.seq };
@@ -2118,12 +2204,23 @@ impl Remote for FakeRemote {
         ids.sort_unstable();
         ids.retain(|i| after.is_none_or(|a| *i > a) && !self.listing_skips.contains(i));
         let limit = limit.max(1) as usize;
-        let slice: Vec<Entry> = ids
+        let next = (ids.len() > limit).then(|| format!("p{}:{cur}", ids[limit - 1]));
+        let given = &ids[..limit.min(ids.len())];
+        let mut slice: Vec<Entry> = given
             .iter()
-            .take(limit)
             .map(|i| self.entry_of(&self.entries[i]))
             .collect();
-        let next = (ids.len() > limit).then(|| format!("p{}:{cur}", ids[limit - 1]));
+        if next.is_some() {
+            // The folders above them that the paging reaches later (6.4,
+            // changelog (y)): they come again in their own page.
+            let last = ids[limit - 1];
+            slice.extend(
+                self.told_ahead(top, given, &[])
+                    .into_iter()
+                    .filter(|e| e.id > last && !self.listing_skips.contains(&e.id))
+                    .map(|e| self.entry_of(e)),
+            );
+        }
         Ok(TreePage {
             epoch: self.mount_epoch(m),
             root_size: Some(root_size),
