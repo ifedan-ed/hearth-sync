@@ -1515,7 +1515,12 @@ impl Fs for FakeFs {
         if self.unflushable.contains(path) {
             return Err(FsError::Io("the flush failed".into()));
         }
+        // It is opened as a folder and for reading, as a real one is.
+        self.check_denied(path)?;
         let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        if !matches!(self.inodes[&d].content, Content::Dir(_)) {
+            return Err(FsError::NotAFolder);
+        }
         self.flushed(d);
         Ok(())
     }
