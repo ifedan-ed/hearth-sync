@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::engine::{Event, StepOutcome};
-use crate::ids::{Kind, RemoteId};
+use crate::ids::RemoteId;
 use crate::observe::RemoteView;
 
 /// The requests that change something on Hearth.
@@ -72,6 +72,16 @@ fn restarted(e: Engine<MemStore>) -> Engine<MemStore> {
     Engine::new(e.into_store(), World::config(VolumeRules::LINUX)).expect("valid settings")
 }
 
+/// The entry that moves, and how it changes once more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum What {
+    FileEdited,
+    FolderRenamed,
+    /// A change that is no move (its encryption turned on): no marker of
+    /// its own tells of it later.
+    FolderChanged,
+}
+
 /// What becomes of the folder the entry moved into before the next page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
@@ -85,8 +95,8 @@ enum Then {
 /// end. After the page the device holds it in `into`, numbered with the
 /// page's end; whatever follows, it ends equal to Hearth and sends
 /// nothing.
-fn moved_then_changed(seed: u64, kind: Kind, then: Then, page: u32, restart: bool) {
-    let what = format!("{kind:?}, {then:?}, pages of {page}, restart {restart}");
+fn moved_then_changed(seed: u64, entry: What, then: Then, page: u32, restart: bool) {
+    let what = format!("{entry:?}, {then:?}, pages of {page}, restart {restart}");
     let (mut w, mut e) = setup(seed, VolumeRules::LINUX);
     w.remote.limits.page_max = page;
     w.remote
@@ -98,7 +108,11 @@ fn moved_then_changed(seed: u64, kind: Kind, then: Then, page: u32, restart: boo
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
     let into = w.remote.id_at(&["into"]).expect("there");
-    let old = if kind == Kind::File { "f.txt" } else { "dir" };
+    let old = if entry == What::FileEdited {
+        "f.txt"
+    } else {
+        "dir"
+    };
     let id = w.remote.id_at(&[old]).expect("there");
     let from = w.remote.log.len();
 
@@ -107,10 +121,10 @@ fn moved_then_changed(seed: u64, kind: Kind, then: Then, page: u32, restart: boo
         w.remote
             .client_write(&[format!("other{i}.txt").as_str()], b"other");
     }
-    if kind == Kind::File {
-        w.remote.client_write(&["into", "f.txt"], b"edited");
-    } else {
-        w.remote.client_move(&["into", "dir"], &["into", "named"]);
+    match entry {
+        What::FileEdited => w.remote.client_write(&["into", "f.txt"], b"edited"),
+        What::FolderRenamed => w.remote.client_move(&["into", "dir"], &["into", "named"]),
+        What::FolderChanged => w.remote.client_change_folder(&["into", "dir"]),
     }
     one_page(&mut w, &mut e);
     let r = held(&e, &id).expect("held");
@@ -139,12 +153,12 @@ fn moved_then_changed(seed: u64, kind: Kind, then: Then, page: u32, restart: boo
     assert_empty(&conflict_copies(&w));
 }
 
-fn every_way(seed: u64, kind: Kind) {
+fn every_way(seed: u64, entry: What) {
     let mut seed = seed;
     for then in [Then::Trashed, Then::IntoTheShare, Then::Stays] {
         for page in [1, 2] {
             for restart in [false, true] {
-                moved_then_changed(seed, kind, then, page, restart);
+                moved_then_changed(seed, entry, then, page, restart);
                 seed += 1;
             }
         }
@@ -153,12 +167,17 @@ fn every_way(seed: u64, kind: Kind) {
 
 #[test]
 fn bb_a_file_moved_before_the_pages_end_and_edited_after_it() {
-    every_way(30_100, Kind::File);
+    every_way(30_100, What::FileEdited);
 }
 
 #[test]
 fn bb_a_folder_moved_before_the_pages_end_and_renamed_after_it() {
-    every_way(30_200, Kind::Folder);
+    every_way(30_200, What::FolderRenamed);
+}
+
+#[test]
+fn bb_a_folder_moved_before_the_pages_end_and_changed_in_place_after_it() {
+    every_way(30_250, What::FolderChanged);
 }
 
 /// (y), the feed: a new file's page ends before the changes of the two
@@ -260,10 +279,7 @@ fn y_a_restored_folder_changed_after_the_pages_end_comes_with_its_contents() {
         }
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
-        assert_eq!(
-            w.fs.read_file(&["d", "x.txt"]).as_deref(),
-            Some(&b"x"[..])
-        );
+        assert_eq!(w.fs.read_file(&["d", "x.txt"]).as_deref(), Some(&b"x"[..]));
         assert_converged(&w, &e);
         assert_eq!(writes_since(&w, from), Vec::<String>::new());
     }
@@ -346,5 +362,9 @@ fn a_stale_file_deleted_lists_the_mount_afresh_and_loses_nothing() {
 fn a_stale_files_neighbour_is_not_uploaded_as_new() {
     let (mut w, mut e) = with_two_stale_files(30_600);
     delete_one_stale_file(&mut w, &mut e);
-    assert_eq!(w.remote.id_at(&["g.txt"]), None, "g.txt came back on Hearth");
+    assert_eq!(
+        w.remote.id_at(&["g.txt"]),
+        None,
+        "g.txt came back on Hearth"
+    );
 }

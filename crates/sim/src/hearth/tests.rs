@@ -494,27 +494,29 @@ fn a_page_between_a_move_and_the_next_change_tells_of_the_moved_entry() {
         assert!(h.web_rename(name, &format!("into/{name}")));
         assert!(h.web_write("other", b"o".to_vec(), true));
         let end = h.state.storages[&h.mount("home").unwrap().storage].head;
-        let last = if folder {
-            assert!(h.web_rename("into/dir", "into/named"));
-            "named"
+        if folder {
+            // A change that is no move, as its encryption turned on.
+            let id = h.at_path("into/dir").unwrap();
+            let storage = h.state.entries[&id].storage.clone();
+            let seq = h.next_seq(&storage);
+            h.state.entries.get_mut(&id).unwrap().seq = seq;
         } else {
             assert!(h.web_write("into/f", b"edited".to_vec(), false));
-            "f"
-        };
+        }
         let (changes, c1, more) = told(&h, &c0, 1);
         assert!(more);
         assert_eq!(changes.len(), 2, "{changes:?}");
         assert_eq!((changes[0].0.as_str(), changes[0].1), ("other", end));
         assert_eq!(
             changes[1],
-            (last.to_owned(), end, Some(into.clone()), folder),
+            (name.to_owned(), end, Some(into.clone()), folder),
             "as it is now, with the page's number"
         );
         let (changes, _, more) = told(&h, &c1, 1);
         assert!(!more);
         assert_eq!(
             changes,
-            vec![(last.to_owned(), end + 1, Some(into.clone()), folder)],
+            vec![(name.to_owned(), end + 1, Some(into.clone()), folder)],
             "its own change follows"
         );
         // The folder it moved into leaves before the next page: the one
@@ -552,8 +554,17 @@ fn a_page_carries_the_folders_above_its_entries() {
     assert!(changes.iter().all(|c| c.1 == changes[0].1), "{changes:?}");
     // The listing goes by id: the file is older than both folders.
     let first = h.tree(&home(), None, None, 2).unwrap();
-    let names: Vec<&str> = first.entries.iter().skip(1).map(|e| e.name.as_str()).collect();
-    assert_eq!(names, ["f", "top", "mid"], "the root, the file, its folders");
+    let names: Vec<&str> = first
+        .entries
+        .iter()
+        .skip(1)
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["f", "top", "mid"],
+        "the root, the file, its folders"
+    );
     let second = h.tree(&home(), None, first.page.as_deref(), 2).unwrap();
     let names: Vec<&str> = second.entries.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(names, ["top", "mid"], "they come again in their own page");
