@@ -6837,6 +6837,8 @@ impl<S: Store> Engine<S> {
         ]))
     }
 
+    // The request's checks in their order, each with its reason.
+    #[allow(clippy::too_many_lines)]
     fn op_aside_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());

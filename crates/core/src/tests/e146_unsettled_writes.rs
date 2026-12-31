@@ -95,32 +95,85 @@ fn how_it_ended(w: &World, e: &Engine<MemStore>, what: &str) -> String {
     )
 }
 
+/// How the share's folder is away and comes back.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Away {
+    /// Nothing stands at its place meanwhile.
+    Gone,
+    /// The person's own folder does, seen to go before the share's is back.
+    OwnThenGone,
+    /// The person's own folder does, and the share's takes its place back
+    /// between two reads.
+    Own,
+}
+
 /// Point 1: the scan has noted the share's folder gone when the write's
 /// next try comes.
 #[test]
 fn e146_a_lost_answer_is_settled_also_once_a_scan_noted_the_shares_folder_gone() {
     let mut wrong = Vec::new();
-    for new in [false, true] {
-        for pieces in [false, true] {
-            for rests in [false, true] {
-                let what = format!("new {new}, in pieces {pieces}, rests {rests}");
-                let (mut w, mut e, id, op) = answer_lost(new, pieces);
-                w.fs.rename(&["Team"], &["Team.tmp"]);
-                w.fs.mkdir_all(&["Team"]);
-                e.notify(Event::WatcherOverflow);
-                until_gone(&mut w, &mut e, op, &what);
-                if rests {
-                    rest(&mut w, &mut e);
-                }
-                w.fs.remove(&["Team"]);
-                w.fs.rename(&["Team.tmp"], &["Team"]);
-                if !edited_and_sent_once(&mut w, &mut e, new, &id) {
-                    wrong.push(how_it_ended(&w, &e, &what));
+    for away in [Away::Gone, Away::OwnThenGone] {
+        for new in [false, true] {
+            for pieces in [false, true] {
+                for rests in [false, true] {
+                    let what = format!("{away:?}, new {new}, in pieces {pieces}, rests {rests}");
+                    let (mut w, mut e, id, op) = answer_lost(new, pieces);
+                    w.fs.rename(&["Team"], &["Team.tmp"]);
+                    if away != Away::Gone {
+                        w.fs.mkdir_all(&["Team"]);
+                    }
+                    e.notify(Event::WatcherOverflow);
+                    until_gone(&mut w, &mut e, op, &what);
+                    if rests {
+                        rest(&mut w, &mut e);
+                    }
+                    if away != Away::Gone {
+                        w.fs.remove(&["Team"]);
+                        e.notify(Event::WatcherOverflow);
+                        rest(&mut w, &mut e);
+                    }
+                    w.fs.rename(&["Team.tmp"], &["Team"]);
+                    if !edited_and_sent_once(&mut w, &mut e, new, &id) {
+                        wrong.push(how_it_ended(&w, &e, &what));
+                    }
                 }
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// PROBE: no answer lost; does the share's folder come back at all?
+#[test]
+fn e146_probe() {
+    let mut out = Vec::new();
+    for away in [Away::Gone, Away::OwnThenGone, Away::Own] {
+        for edit in [false, true] {
+            let (mut w, mut e) = scene(146_009, VolumeRules::LINUX);
+            w.fs.rename(&["Team"], &["Team.tmp"]);
+            if away != Away::Gone {
+                w.fs.mkdir_all(&["Team"]);
+            }
+            e.notify(Event::WatcherOverflow);
+            rest(&mut w, &mut e);
+            if away != Away::Gone {
+                w.fs.remove(&["Team"]);
+            }
+            if away == Away::OwnThenGone {
+                e.notify(Event::WatcherOverflow);
+                rest(&mut w, &mut e);
+            }
+            w.fs.rename(&["Team.tmp"], &["Team"]);
+            if edit {
+                w.fs.write(&["Team", "theirs.txt"], LATER);
+            }
+            e.notify(Event::WatcherOverflow);
+            go_on(&mut w, &mut e);
+            let same = w.fs.user_files() == w.remote.files();
+            out.push(how_it_ended(&w, &e, &format!("{away:?}, edit {edit}, same {same}")));
+        }
+    }
+    panic!("{out:#?}");
 }
 
 /// Point 5: the system refuses the look at the share's folder.

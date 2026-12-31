@@ -422,7 +422,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 26, "{kept:?}");
+        assert_eq!(kept.len(), 27, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -467,7 +467,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 27);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 28);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.settled_ops.contains(&OpId(3)));
