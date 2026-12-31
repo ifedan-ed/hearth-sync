@@ -738,10 +738,15 @@ fn an_own_item_carried_in_at_the_rename_stays_while_nothing_can_look() {
             let (mut w, mut e) = carried_in_at_the_rename(14_491, what, None);
             let was = as_it_was(&w);
             w.fs.unlistable.push(kept);
-            minutes_later(&mut w, &mut e, 65);
-            assert_eq!(w.remote.files(), was.0, "{told}: Hearth was changed");
-            for _ in 0..starts {
-                e = started_again(&mut w, e, 65);
+            for start in 0..=starts {
+                if start > 0 {
+                    e = restarted(e);
+                }
+                // It looks again each minute, so it is never without a
+                // timer near.
+                for _ in 0..600 {
+                    let _ = step_or_wake(&mut w, &mut e);
+                }
                 assert_eq!(w.remote.files(), was.0, "{told}: Hearth was changed");
             }
             w.fs.unlistable.clear();
@@ -969,5 +974,6 @@ fn an_own_file_being_sent_as_it_is_carried_in_stays_on_hearth() {
         assert!(own.is_some(), "{told}: deleted on Hearth, {:?}", listed(&e));
         assert_nothing_lost(&w, &[b"own", b"own, edited", b"a by ada"]);
         assert_converged(&w, &e);
-    }    assert!(met, "the file was never on its way at the rename");
+    }
+    assert!(met, "the file was never on its way at the rename");
 }

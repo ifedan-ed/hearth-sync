@@ -975,7 +975,10 @@ impl<S: Store> Engine<S> {
             .store
             .path_problems()?
             .into_iter()
-            .filter(|p| p.reason.starts_with(crate::plan::OLD_COPY_NOT_LOOKED_THROUGH))
+            .filter(|p| {
+                p.reason
+                    .starts_with(crate::plan::OLD_COPY_NOT_LOOKED_THROUGH)
+            })
             .filter_map(|p| match p.subject {
                 Subject::Path(at) => Some(at),
                 Subject::Node(_) => None,
