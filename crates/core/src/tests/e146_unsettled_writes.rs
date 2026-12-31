@@ -461,7 +461,7 @@ fn until_interrupted(w: &mut World, e: &mut Engine<MemStore>) {
 /// the share's place with the file in it: it does not go into the share.
 #[test]
 fn e146_an_interrupted_item_is_not_sent_from_the_persons_own_folder() {
-    let (mut w, mut e, first) = crossed_in_the_journal(false);
+    let (mut w, mut e, _) = crossed_in_the_journal(false);
     until_interrupted(&mut w, &mut e);
     let mut turns = 0;
     while w.remote.id_at(&["Team", "x.txt"]).is_some() {
@@ -477,35 +477,24 @@ fn e146_an_interrupted_item_is_not_sent_from_the_persons_own_folder() {
     w.fs.remove(&["Team"]);
     w.fs.mkdir_all(&["Team"]);
     w.fs.rename(&["x.tmp"], &["Team", "x.txt"]);
-    let mut trace = Vec::new();
-    let look = |w: &World, e: &Engine<MemStore>| {
-        let listed = e.observe().expect("observable").problems;
-        let listed: Vec<_> = listed.iter().map(|p| (p.kind, p.path.clone())).collect();
-        let ops: Vec<_> = e.store().ops().expect("readable");
-        let ops: Vec<_> = ops.iter().map(|o| (o.kind, o.state)).collect();
-        let n = e.store().node(first).expect("readable");
-        let n = n.map(|n| (n.local.map(|l| (l.parent, l.name)), n.synced.map(|s| s.name)));
-        format!("{listed:?} {ops:?} {n:?} {:?}", w.remote.files().keys())
-    };
-    for part in 0..3 {
-        if part > 0 {
-            e.notify(Event::WatcherOverflow);
-        }
-        for _ in 0..200 {
-            let _ = step_or_wake(&mut w, &mut e);
-            let now = look(&w, &e);
-            if trace.last() != Some(&now) {
-                trace.push(now);
-            }
-        }
-    }
     go_on(&mut w, &mut e);
-    trace.push(look(&w, &e));
     assert!(
         w.remote.read_path(&["Team", "x.txt"]).is_none(),
         "sent into the share"
     );
-    assert!(interrupted(&e), "{}", trace.join("\n"));
+    assert!(interrupted(&e), "the person is told");
+    // Its folder gone from the device, it has only its old name to go back
+    // to, and goes there once that is free.
+    w.fs.remove(&["x.txt"]);
+    e.notify(Event::WatcherOverflow);
+    go_on(&mut w, &mut e);
+    let names: Vec<_> = w.remote.files().into_keys().collect();
+    assert_eq!(names, ["Team/theirs.txt", "h.txt", "keep.txt", "x.txt"]);
+    assert_eq!(
+        w.remote.read_path(&["x.txt"]).as_deref(),
+        Some(&b"home's own"[..])
+    );
+    assert!(!interrupted(&e));
     assert_nothing_lost(&w, &[b"home's own", b"the share's own"]);
 }
 

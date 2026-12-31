@@ -801,7 +801,8 @@ impl<S: Store> Engine<S> {
     /// condition to the place it has on the device as soon as that place
     /// is free on Hearth; until then it stays listed and the step waits
     /// with the backoff. Moved or renamed there by someone else, or gone
-    /// from the device, it is no longer this operation's: planned again.
+    /// from the device, it is no longer this operation's: planned again. One
+    /// whose folder went from the device waits for its old place instead.
     fn swap_interrupted_step(
         &mut self,
         env: &mut Env<'_>,
@@ -811,7 +812,19 @@ impl<S: Store> Engine<S> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());
         };
-        let (Some(r), Some(place)) = (rec.remote.clone(), crate::view::local_place(&rec)) else {
+        let here = crate::view::local_place(&rec);
+        let on_device = here.is_some();
+        // With neither picture nor base its folder went, not the item: it
+        // goes back to the place it had. Left alone, it came down under the
+        // transient name (E146).
+        let place = here.or_else(|| {
+            let name = m.from_name.clone().filter(|_| rec.synced.is_none())?;
+            Some(crate::view::Place {
+                parent: m.from_parent,
+                name,
+            })
+        });
+        let (Some(r), Some(place)) = (rec.remote.clone(), place) else {
             return Ok(Outcome::Done(Vec::new()));
         };
         let aside_parent = self.remote_id(op.target_parent)?;
@@ -828,7 +841,7 @@ impl<S: Store> Engine<S> {
         }
         // Nor is it sent from a folder that is not its mount's (E102,
         // E146): it waits on, listed.
-        if let Some(mut f) = self.not_the_mounts_folder(env, op, op.node)? {
+        if on_device && let Some(mut f) = self.not_the_mounts_folder(env, op, op.node)? {
             f.failure = Failure::Retry { after_s: None };
             return fail(f);
         }
