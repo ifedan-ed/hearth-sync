@@ -1380,3 +1380,215 @@ fn two_shares_back_at_once_with_a_failed_flush_or_look() {
         }
     }
 }
+
+// ----- the second review (2026-12-31) -----
+
+/// The person's new item and how its creation goes unconfirmed.
+const UNCONFIRMED: [(&str, &str); 6] = [
+    ("new.txt", "answer lost"),
+    ("new.txt", "stopped"),
+    ("new", "answer lost"),
+    ("new", "stopped"),
+    ("big.bin", "answer lost"),
+    ("big.bin", "joining"),
+];
+
+/// A new item of the person's `(what, how)` is on its way to Hearth: `at`
+/// steps on, or, for `stopped`, the program stopped at write `at` and was
+/// started again; none when it had no such write.
+fn new_item_unconfirmed(
+    seed: u64,
+    (what, how): (&str, &str),
+    at: usize,
+) -> Option<(World, Engine<MemStore>)> {
+    let lose = |w: &mut World, request: &str| {
+        let fault = crate::testkit::Fault::LoseAnswerTo(request.into());
+        w.remote.faults.push_back(fault);
+    };
+    let (mut w, mut e) = withdrawn_beside_own_files(seed);
+    match what {
+        "new" => w.fs.write(&["new", "n.txt"], b"in a new folder"),
+        "new.txt" => w.fs.write(&["new.txt"], b"new"),
+        _ => {
+            w.remote.limits.chunk_min = 1;
+            let mut cfg = e.config().clone();
+            cfg.small_file_max = 8;
+            cfg.chunk_size = 4;
+            cfg.range_size = 4;
+            e = Engine::new(e.into_store(), cfg).expect("valid settings");
+            settle(&mut w, &mut e);
+            w.fs.write(&["big.bin"], b"new, sent in chunks");
+        }
+    }
+    e.notify(Event::WatcherOverflow);
+    if how == "stopped" {
+        return stopped_at_write(&mut w, e, at).map(|e| (w, e));
+    }
+    match (what, how) {
+        (_, "joining") => w.remote.slow_finishes = 1000,
+        ("new", _) => lose(&mut w, "make_folder"),
+        ("new.txt", _) => lose(&mut w, "create_file"),
+        _ => lose(&mut w, "upload_finish"),
+    }
+    let asked = |w: &World| {
+        let sent = ["make_folder", "create_file", "upload_finish"];
+        w.remote
+            .log
+            .iter()
+            .filter(|r| sent.contains(&r.as_str()))
+            .count()
+    };
+    let before = asked(&w);
+    for _ in 0..400 {
+        if asked(&w) > before {
+            break;
+        }
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    assert!(asked(&w) > before, "{what} was never sent");
+    for _ in 0..at {
+        let _ = step_or_wake(&mut w, &mut e);
+    }
+    Some((w, e))
+}
+
+/// Hearth stops being slow, and a file still being joined is made when the
+/// device gives its session up.
+fn the_join_ends(w: &mut World, how: &str) {
+    if how == "joining" {
+        w.remote.slow_finishes = 0;
+        w.remote.join_lands_on_abort = true;
+    }
+}
+
+/// A: Hearth has made the person's new item, or is making it, and the
+/// device does not know when the item is carried into the old folder at
+/// the rename. Let go of, it was still taken for the device's own when the
+/// creation was settled, and deleted on Hearth.
+#[test]
+fn a_new_item_not_yet_confirmed_and_carried_in_at_the_rename_stays_on_hearth() {
+    use crate::store::Store;
+    let mut met = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for (what, how) in UNCONFIRMED {
+        for restart in [false, true] {
+            for at in 0..if how == "stopped" { 60 } else { 16 } {
+                let told = format!("{what}, {how}, restart {restart}, at {at}");
+                let Some((mut w, mut e)) = new_item_unconfirmed(14_509, (what, how), at) else {
+                    break;
+                };
+                let place = crate::names::LocalPath::from_strs;
+                w.fs.at_rename = Some(crate::testkit::AtRename {
+                    of: place(&["Team"]),
+                    carried: (place(&[what]), place(&["Team", what])),
+                    then_fails: None,
+                });
+                w.remote.mount_mut("share:1").listed = true;
+                e.notify(Event::RemoteHint);
+                let mut busy = false;
+                for _ in 0..400 {
+                    if w.fs.at_rename.is_none() {
+                        break;
+                    }
+                    busy = e.store().op_count().expect("readable") > 0;
+                    let _ = step_or_wake(&mut w, &mut e);
+                }
+                assert!(w.fs.at_rename.is_none(), "{told}: not set aside");
+                the_join_ends(&mut w, how);
+                let mut made = w.remote.id_at(&[what]);
+                if busy && (made.is_some() || how == "joining") {
+                    met.insert((what, how));
+                }
+                e.notify(Event::WatcherOverflow);
+                if restart {
+                    e = restarted(e);
+                }
+                for _ in 0..1500 {
+                    let _ = step_or_wake(&mut w, &mut e);
+                    made = made.or_else(|| w.remote.id_at(&[what]));
+                }
+                settle(&mut w, &mut e);
+                if w.remote.id_at(&[what]) != made || w.remote.files() != w.fs.user_files() {
+                    wrong.push(format!(
+                        "{told}: Hearth {:?}, here {:?}, {:?}",
+                        w.remote.files().keys().collect::<Vec<_>>(),
+                        w.fs.user_files().keys().collect::<Vec<_>>(),
+                        listed(&e)
+                    ));
+                    continue;
+                }
+                assert_converged(&w, &e);
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    assert_eq!(met.len(), UNCONFIRMED.len(), "met only {met:?}");
+}
+
+/// The control of the above: the person really deletes the new item while
+/// its creation is not confirmed. It goes on Hearth too, as before, also
+/// while an old folder is set aside.
+#[test]
+fn a_new_item_deleted_before_it_is_confirmed_is_deleted_on_hearth() {
+    let mut met = BTreeSet::new();
+    for (what, how) in UNCONFIRMED {
+        for back in [false, true] {
+            for restart in [false, true] {
+                for at in 0..if how == "stopped" { 60 } else { 16 } {
+                    let told = format!("{what}, {how}, back {back}, restart {restart}, at {at}");
+                    let Some((mut w, mut e)) = new_item_unconfirmed(14_510, (what, how), at)
+                    else {
+                        break;
+                    };
+                    if w.remote.id_at(&[what]).is_some() || how == "joining" {
+                        met.insert((what, how));
+                    }
+                    w.fs.remove(&[what]);
+                    the_join_ends(&mut w, how);
+                    w.remote.mount_mut("share:1").listed = back;
+                    e.notify(Event::RemoteHint);
+                    e.notify(Event::WatcherOverflow);
+                    if restart {
+                        e = restarted(e);
+                    }
+                    minutes_later(&mut w, &mut e, 65);
+                    assert!(
+                        w.remote.id_at(&[what]).is_none(),
+                        "{told}: still on Hearth, {:?}",
+                        listed(&e)
+                    );
+                    assert!(!w.fs.exists(&[what]), "{told}: came back");
+                    assert_converged(&w, &e);
+                }
+            }
+        }
+    }
+    assert_eq!(met.len(), UNCONFIRMED.len(), "met only {met:?}");
+}
+
+/// B: the root goes away at the first flush, another folder stands there
+/// when it is back, and the person confirms it. The same engine goes on.
+#[test]
+fn a_root_replaced_at_the_flush_and_confirmed_goes_on_syncing() {
+    use crate::engine::StepOutcome;
+    let refused = Some(("sync_dir", FsError::RootUnavailable));
+    let (mut w, mut e) = carried_in_at_the_rename(14_511, "own.txt", refused);
+    assert!(until_set_aside(&mut w, &mut e));
+    w.fs = crate::testkit::FakeFs::new(VolumeRules::LINUX);
+    let mut paused = false;
+    for _ in 0..50 {
+        let out = step_or_wake(&mut w, &mut e);
+        paused |= out == StepOutcome::Paused(PauseReason::RootUnavailable);
+    }
+    assert!(paused, "{:?}", listed(&e));
+    e.confirm_replaced_root(&mut w.env()).expect("confirmed");
+    still_syncs(&mut w, &mut e, "another root, confirmed");
+    settle(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["own.txt"]).as_deref(), Some(&b"own"[..]));
+    assert_converged(&w, &e);
+}
