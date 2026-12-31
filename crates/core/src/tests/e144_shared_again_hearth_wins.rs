@@ -660,11 +660,7 @@ fn started_again(w: &mut World, e: Engine<MemStore>, minutes: usize) -> Engine<M
 
 /// Runs until the store fails its write number `at`, as a stop there: the
 /// step ends with that batch lost. None when it rests before.
-fn stopped_at_write(
-    w: &mut World,
-    mut e: Engine<MemStore>,
-    at: usize,
-) -> Option<Engine<MemStore>> {
+fn stopped_at_write(w: &mut World, mut e: Engine<MemStore>, at: usize) -> Option<Engine<MemStore>> {
     use crate::store::Store;
     e.store_mut().fail_writes_after(Some(at));
     if run_to_idle(&mut e, w, BOUND).is_ok() {
@@ -701,7 +697,12 @@ fn own_item_kept_and_deletes_go(
     minutes_later(w, e, 65);
     let mut want = before.clone();
     want.remove(&other.join("/"));
-    assert_eq!(w.remote.files(), want, "{told}: the delete, {:?}", listed(e));
+    assert_eq!(
+        w.remote.files(),
+        want,
+        "{told}: the delete, {:?}",
+        listed(e)
+    );
     assert_converged(w, e);
 }
 
@@ -817,7 +818,12 @@ fn a_rename_undone_by_a_power_cut_is_made_again() {
             }
         }
     }
-    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }
 
 /// The folder cannot be moved, and the program is stopped at each of its
@@ -938,6 +944,8 @@ fn a_present_share_carried_in_at_the_rename_goes_on_when_it_is_moved_back() {
 /// sent: the file on its way is not let go of under its operation.
 #[test]
 fn an_own_file_being_sent_as_it_is_carried_in_stays_on_hearth() {
+    use crate::store::Store;
+    let mut met = false;
     for steps in 0..40 {
         let told = format!("the share is back {steps} steps into the sending");
         let (mut w, mut e) = carried_in_at_the_rename(14_497, "own.txt", None);
@@ -950,10 +958,16 @@ fn an_own_file_being_sent_as_it_is_carried_in_stays_on_hearth() {
         }
         w.remote.mount_mut("share:1").listed = true;
         e.notify(Event::RemoteHint);
+        for _ in 0..60 {
+            let sending = e.store().op_count().expect("readable") > 0;
+            let waits = w.fs.at_rename.is_some();
+            let _ = step_or_wake(&mut w, &mut e);
+            met |= sending && waits && w.fs.at_rename.is_none();
+        }
         minutes_later(&mut w, &mut e, 65);
         let own = w.remote.read_path(&["own.txt"]);
         assert!(own.is_some(), "{told}: deleted on Hearth, {:?}", listed(&e));
         assert_nothing_lost(&w, &[b"own", b"own, edited", b"a by ada"]);
         assert_converged(&w, &e);
-    }
+    }    assert!(met, "the file was never on its way at the rename");
 }

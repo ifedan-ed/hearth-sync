@@ -24,11 +24,26 @@ same mount returns, the folder is synced with it as in R5".
   not arrived. It waits for the place, as before.
 - A folder left at another place than the one Hearth now gives the share is
   in nobody's way and stays as it is.
-- Before the folder goes, the engine looks through it on the disk. What the
-  person carried in and no read has seen yet is let go of first, as is
-  everything known in the folder: with a base kept, each would read as
-  deleted by the person and be deleted on Hearth (the review's findings 1
-  and 2).
+- Before the folder goes, the engine looks through it on the disk, for what
+  must keep it in its place (another share, a file being worked on). After
+  the rename it is looked through once more, and what the person carried in
+  is let go of, as is everything known in the folder: with a base kept, each
+  would read as deleted by the person and be deleted on Hearth (the review's
+  findings 1 and 2).
+- 2026-12-31: nothing is let go of before the rename. A stop between the two
+  left the person's edited file in the folder without its base, and it was
+  moved out. Until the look after the rename has succeeded, over any stop,
+  the listing of the kept folder says that it is still to be looked through,
+  and nothing missing is taken for deleted. Without that a file carried in
+  just before the rename was deleted on Hearth when the look was refused or
+  the program stopped.
+- 2026-12-31: the rename is flushed before anything else is done. While the
+  flush fails sync waits, listed, and tries again each minute. Without that
+  a power cut could put the old folder back as one nobody knew, in the way
+  of its own share for good.
+- 2026-12-31: a share still given that is carried in at that moment keeps
+  what is known of it. A place the person frees is taken as soon as a read
+  has seen it, not at the next try.
 - The person's own synced file, moved into the left folder, was never taken
   off Hearth (the ruling of 2026-12-16); it goes aside with the folder and
   comes down again at its place.

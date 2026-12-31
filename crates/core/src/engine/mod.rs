@@ -707,8 +707,15 @@ pub struct Engine<S: Store> {
     /// could not be set aside (`set_old_copy_aside`). In memory: a start
     /// reads the mounts anyway.
     old_copy_retry_ns: Option<i64>,
-    /// By the folder: until when it is not tried again, and why it stays.
-    old_copy_tries: BTreeMap<NodeId, (i64, String)>,
+    /// By the folder: when it is tried again, and why it stays.
+    old_copy_tries: BTreeMap<NodeId, remote_sync::OldCopyTry>,
+    /// When the old copies just set aside are flushed and looked through
+    /// (`look_in_old_copies`); none when nothing of that is left to do. In
+    /// memory: a start sets it from their listings.
+    old_copy_look_ns: Option<i64>,
+    /// The rename of one of them may still be undone by a power cut: its
+    /// flush failed, and nothing else is done before it succeeds.
+    old_copy_unflushed: bool,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
     /// A network change was reported: operations that back off are tried
@@ -826,6 +833,8 @@ impl<S: Store> Engine<S> {
             next_space_check_ns: None,
             old_copy_retry_ns: None,
             old_copy_tries: BTreeMap::new(),
+            old_copy_look_ns: None,
+            old_copy_unflushed: false,
             timeline: timeline::Timeline::default(),
             retry_ops_now: false,
             lost_ops: BTreeSet::new(),
@@ -952,6 +961,17 @@ impl<S: Store> Engine<S> {
             }
             startup::Window::Waiting => return Ok(false),
             startup::Window::Clear => {}
+        }
+        // An old copy just set aside: its rename made durable first, then
+        // what went along with it let go of.
+        if self.old_copy_look_ns.is_some_and(|t| t <= now) {
+            if self.flush_old_copies(env)? {
+                self.look_in_old_copies(env)?;
+            }
+            return Ok(self.worked_otherwise());
+        }
+        if self.old_copy_unflushed {
+            return Ok(false);
         }
         // The person's answer to a mass-removal question: Hearth is read
         // again before anything is planned on it (`read_before_the_answer`).
@@ -1990,6 +2010,7 @@ impl<S: Store> Engine<S> {
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
         take(self.old_copy_retry_ns);
+        take(self.old_copy_look_ns);
         take(self.next_missing_confirm_ns(now));
         take(
             self.missing_rest

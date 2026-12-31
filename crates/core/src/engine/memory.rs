@@ -136,6 +136,8 @@ impl<S: Store> Engine<S> {
             next_slow_retry_ns: _,
             next_space_check_ns: _,
             old_copy_retry_ns: _,
+            old_copy_look_ns: _,
+            old_copy_unflushed: _,
             timeline: _,
             retry_ops_now: _,
             // The outage's end: a switch.

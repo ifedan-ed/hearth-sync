@@ -2549,6 +2549,13 @@ impl<S: Store> Engine<S> {
         now: i64,
     ) -> EngineResult<Option<bool>> {
         let mut done = false;
+        // Any of them may have gone along with an old copy, unseen.
+        if let Some(kept) = self.old_copies_to_look_through()?.first() {
+            let why = format!("it may be in {:?}, which cannot be read", kept.place.display());
+            self.mark_held(gone);
+            let held: Vec<_> = gone.drain(..).map(|n| (n, why.clone())).collect();
+            return Ok(Some(self.list_held(held, now)?));
+        }
         if self.something_is_not_scanned()? {
             // A rest between two looks: every read of a folder leads here
             // again. Nothing is decided meanwhile, which costs a delete
@@ -2677,7 +2684,7 @@ impl<S: Store> Engine<S> {
     /// folder above it retyped, E38's device order): the removal of the
     /// picture wakes it only when there is one to remove, and without this
     /// mark it waited on itself for good, listed `Stuck`.
-    fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
+    pub(super) fn leave_missing(&mut self, n: NodeId, batch: &mut Vec<Write>) -> EngineResult<()> {
         self.missing_rest = None;
         if self.missing.remove(&n).is_some() && self.store.node(n)?.is_some() {
             batch.push(Write::MarkDirty(n));
