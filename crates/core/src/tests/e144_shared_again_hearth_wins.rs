@@ -1000,7 +1000,10 @@ fn kept_folders_deleted(w: &mut World) -> bool {
     let Some(f) = kept else {
         return false;
     };
-    let top: Vec<String> = f.path.0[..4].iter().map(crate::names::LocalName::display).collect();
+    let top: Vec<String> = f.path.0[..4]
+        .iter()
+        .map(crate::names::LocalName::display)
+        .collect();
     let top: Vec<&str> = top.iter().map(String::as_str).collect();
     w.fs.remove(&top);
     true
