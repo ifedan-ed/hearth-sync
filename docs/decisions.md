@@ -258,11 +258,23 @@ call of the disk before the retry), the file went into the share
   Hearth's answer unread, and when the share's folder came back, the
   device's own write was somebody else's: a conflict copy of the person's
   next edit. A write whose answer was lost is settled from the feed before
-  this look drops it, for the same reason (E117). Not yet so once a scan
-  has seen the folder replaced: the older check for a removed mount (E98)
-  comes first then and drops the operation unsettled. Nothing is lost or
-  sent twice; a conflict copy is possible if the share's folder comes
-  back and the file was edited. To be repaired.
+  this look drops it, for the same reason (E117).
+- The same holds once a scan has seen the folder gone or replaced (E146,
+  2026-12-31): the older check for a removed mount (E98), which comes
+  first then, settles such a write before it drops it, and gives up an
+  upload partly sent. A look the system refuses settles it too, before the
+  item is listed.
+- A circle of names between home and a share is one operation (R53), and
+  every item of it is looked at before each of its requests (E146). Not
+  begun, it is planned again; begun, it goes back, also when the share's
+  folder was removed: the requests back only undo its own, and without
+  them an item stayed under the transient name.
+- A step aside on Hearth is asked the same (E146). A new folder carried
+  into another mount before it was made is not made in the one it left.
+- Where the folder above cannot be read, nothing tells of the person's
+  folder, and the write was planned again without end (I7). From the
+  second time in a row on it waits, longer each time, to the longest
+  retry delay (E146).
 - Removals are sent as before: they say something is gone, which no
   folder standing there now makes untrue.
 - Home has no such folder, so nothing is asked for an item in home.
