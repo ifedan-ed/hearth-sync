@@ -272,7 +272,6 @@ call of the disk before the retry), the file went into the share
   Turned back, every item of it is planned again, and a look the system
   refuses lists every item. The item of an interrupted circle that waits
   under the transient name is looked at before it is moved to its place.
-  When its folder went from the device it waits for the place it had.
 - A step aside on Hearth is asked the same (E146). A new folder carried
   into another mount before it was made is not made in the one it left;
   one with a base is, for an unsent edit in it (ruling B.2).

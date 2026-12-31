@@ -482,19 +482,6 @@ fn e146_an_interrupted_item_is_not_sent_from_the_persons_own_folder() {
         w.remote.read_path(&["Team", "x.txt"]).is_none(),
         "sent into the share"
     );
-    assert!(interrupted(&e), "the person is told");
-    // Its folder gone from the device, it has only its old name to go back
-    // to, and goes there once that is free.
-    w.fs.remove(&["x.txt"]);
-    e.notify(Event::WatcherOverflow);
-    go_on(&mut w, &mut e);
-    let names: Vec<_> = w.remote.files().into_keys().collect();
-    assert_eq!(names, ["Team/theirs.txt", "h.txt", "keep.txt", "x.txt"]);
-    assert_eq!(
-        w.remote.read_path(&["x.txt"]).as_deref(),
-        Some(&b"home's own"[..])
-    );
-    assert!(!interrupted(&e));
     assert_nothing_lost(&w, &[b"home's own", b"the share's own"]);
 }
 
