@@ -36,23 +36,29 @@ same mount returns, the folder is synced with it as in R5".
   let go of together with the record made before the rename: only that look
   knows it is there, and the person may delete the kept folder before the
   next look. If the folder cannot be moved after all, Hearth's entry comes
-  down again at its place and the device holds the content twice. Until the look after the rename has succeeded, over any stop,
-  the listing of the kept folder says that it is still to be looked through,
-  and nothing missing is taken for deleted. Without that a file carried in
-  just before the rename was deleted on Hearth when the look was refused or
-  the program stopped.
+  down again at its place and the device holds the content twice. Until the
+  look after the rename has succeeded, over any stop, the listing of the
+  kept folder says that it is still to be looked through, and nothing
+  missing is taken for deleted. Without that a file carried in just before
+  the rename was deleted on Hearth when the look was refused or the program
+  stopped.
+- 2026-12-31: a new file or folder of the person's whose creation Hearth has
+  not confirmed yet, carried in just before the rename, comes down again
+  when Hearth has made it. It was taken for the device's own, with no file,
+  and deleted on Hearth.
 - 2026-12-31: the rename is flushed before anything else is done. While the
   disk fails that flush sync waits, listed, asks Hearth nothing, and tries
   again each minute. A folder that is gone, is no folder any more or may not
-  be read is not waited for, and a root that is gone is the usual pause. Without that
-  a power cut could put the old folder back as one nobody knew, in the way
-  of its own share for good.
+  be read is not waited for, and a root that is gone is the usual pause.
+  Without that a power cut could put the old folder back as one nobody knew,
+  in the way of its own share for good.
 - 2026-12-31: a share still given that is carried in at that moment keeps
   what is known of it. A place the person frees is taken as soon as a read
   has seen it, not at the next try.
 - Open: a file carried in between the last look and the rename, where the
   look after it fails or the program stops, and the person then removes the
-  kept folder before the next look. It reads as deleted by them.
+  kept folder, or only that file from it, before the next look. It reads as
+  deleted by them.
 - The person's own synced file, moved into the left folder, was never taken
   off Hearth (the ruling of 2026-12-16); it goes aside with the folder and
   comes down again at its place.

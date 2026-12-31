@@ -427,8 +427,10 @@ impl<S: Store> Engine<S> {
         let moved = self.old_copies_to_look_through()?;
         if !moved.is_empty() {
             self.old_copy_look_ns = Some(0);
-            self.old_copies_unflushed = moved.into_iter().map(|r| r.place).collect();
         }
+        // Also when none is left: a place of the old root, replaced since,
+        // held everything up for good.
+        self.old_copies_unflushed = moved.into_iter().map(|r| r.place).collect();
         let known: std::collections::BTreeSet<crate::names::LocalPath> = self
             .store
             .recovered()?

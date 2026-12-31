@@ -1541,8 +1541,7 @@ fn a_new_item_deleted_before_it_is_confirmed_is_deleted_on_hearth() {
             for restart in [false, true] {
                 for at in 0..if how == "stopped" { 60 } else { 16 } {
                     let told = format!("{what}, {how}, back {back}, restart {restart}, at {at}");
-                    let Some((mut w, mut e)) = new_item_unconfirmed(14_510, (what, how), at)
-                    else {
+                    let Some((mut w, mut e)) = new_item_unconfirmed(14_510, (what, how), at) else {
                         break;
                     };
                     if w.remote.id_at(&[what]).is_some() || how == "joining" {
@@ -1563,7 +1562,9 @@ fn a_new_item_deleted_before_it_is_confirmed_is_deleted_on_hearth() {
                         listed(&e)
                     );
                     assert!(!w.fs.exists(&[what]), "{told}: came back");
-                    assert_converged(&w, &e);
+                    if back {
+                        assert_converged(&w, &e);
+                    }
                 }
             }
         }

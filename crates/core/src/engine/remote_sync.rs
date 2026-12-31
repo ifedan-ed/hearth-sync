@@ -49,7 +49,7 @@ use crate::ids::{Cursor, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::remote::{Change, E2eePolicy, Entry, ErrorCode, GoneReason, RemoteError};
 use crate::store::{MetaKey, Store, Write};
 use crate::tree::{
-    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpState, ProblemKind,
+    Crypt, FolderListRow, ListReason, Listing, MountKind, MountRow, OpKind, OpState, ProblemKind,
     RemoteRow, RowSource, Subject,
 };
 use crate::view;
@@ -1095,7 +1095,11 @@ impl<S: Store> Engine<S> {
     /// (`carried_into`) and of everything below them. An operation of one
     /// is no reason to wait: it ends as for any item gone from its place,
     /// while waiting for it here waited for itself, since an operation of a
-    /// missing item waits until the item is decided. A share that is still
+    /// missing item waits until the item is decided. A creation loses the
+    /// name it was sent under, in the journal, so over a stop too: what
+    /// Hearth made of it is then nobody's here and comes down like any
+    /// entry. Adopted, it had a base and no file, and was deleted on
+    /// Hearth as if the person had deleted it. A share that is still
     /// given and was carried in keeps what is known of it: the scans find
     /// its folder missing, which deletes nothing.
     fn let_go_of(&mut self, carried: &[NodeId]) -> EngineResult<Vec<Write>> {
@@ -1122,6 +1126,14 @@ impl<S: Store> Engine<S> {
         }
         for n in carried.iter().filter(|n| going.contains(n)) {
             self.remove_local_subtree(*n, &mut writes, &mut removed)?;
+        }
+        for mut op in self.store.ops()? {
+            if going.contains(&op.node)
+                && matches!(op.kind, OpKind::UploadNew | OpKind::MkdirRemote)
+            {
+                op.target_name = None;
+                writes.push(Write::PutOp(op));
+            }
         }
         Ok(writes)
     }
