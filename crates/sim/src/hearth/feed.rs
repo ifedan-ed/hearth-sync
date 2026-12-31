@@ -10,19 +10,25 @@
 //! - A page of changes is in ascending `seq`, a marker before an entry of
 //!   the same number, and never ends between two changes of equal number
 //!   (6.3).
+//! - A page that is not the last leaves the client with no entry whose
+//!   folder it is only told of later, and with none at a place the entry
+//!   left by a move the page passes: such folders and entries come at the
+//!   page's end, numbered with it (6.3, 6.4, changelog (y) and (bb)).
 //! - F1: every change of the storage with a number at or below a cursor
 //!   handed out was in that answer or an earlier one; so every cursor
 //!   handed out is at most the storage's head.
 //! - A cursor is sealed: one the client altered, or of another mount or
 //!   instance, is `cursor_invalid`, never read on (6.8).
 
+use std::collections::BTreeSet;
+
 use hearth_sync_core::ids::{Cursor, Etag, Hash, Kind, MountId, RemoteId};
 use hearth_sync_core::remote::{
-    Change, ChangesPage, Details, GoneReason, HaveHash, ReadAnswer, RemoteResult, TreePage,
+    Change, ChangesPage, Details, Entry, GoneReason, HaveHash, ReadAnswer, RemoteResult, TreePage,
     WaitAnswer,
 };
 
-use super::{Answer, Hearth, Marker, refuse, refuse0, rid};
+use super::{Answer, Ent, Hearth, Marker, refuse, refuse0, rid};
 
 /// A cursor's sealed content (sync-api.md 6.8): instance, mount, storage,
 /// epoch and number. "Sealed" here is a checksum: a cursor the client
@@ -197,9 +203,7 @@ impl Hearth {
             if e.storage != m.storage || e.trashed || e.seq <= facts.seq {
                 continue;
             }
-            let mut w = self.wire(e);
-            w.list = e.kind == Kind::Folder && e.placed_seq.is_some_and(|p| p > facts.seq);
-            all.push((e.seq, 1, Change::Upsert(w)));
+            all.push((e.seq, 1, Change::Upsert(self.feed_wire(e))));
         }
         all.sort_by_key(|a| (a.0, a.1));
         let mut take = all.len().min(limit);
@@ -209,17 +213,92 @@ impl Hearth {
         }
         let more = take < all.len();
         let next = if more { all[take - 1].0 } else { s.head };
+        let mut changes: Vec<Change> = all.into_iter().take(take).map(|c| c.2).collect();
+        if more {
+            let told: Vec<u64> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    Change::Upsert(e) => self.live(&e.id).map(|e| e.id),
+                    _ => None,
+                })
+                .collect();
+            let moved: Vec<u64> = s
+                .markers
+                .iter()
+                .filter(|mk| mk.inner && mk.seq > facts.seq && mk.seq <= next && in_mount(mk.id))
+                .map(|mk| mk.id)
+                .collect();
+            for id in self.told_ahead(m.root, &told, &moved) {
+                let e = &self.state.entries[&id];
+                if e.seq > next {
+                    // As it is now, with the page's number: its own change
+                    // comes in a later page and counts as newer.
+                    let mut w = self.feed_wire(e);
+                    w.seq = next;
+                    changes.push(Change::Upsert(w));
+                }
+            }
+        }
         Ok(ChangesPage {
             epoch: s.epoch.clone(),
-            changes: all.into_iter().take(take).map(|c| c.2).collect(),
+            changes,
             cursor: self.cursor(&m.id, next),
             more,
             mounts_tag: self.tag(),
         })
     }
 
+    /// An entry as an upsert of the feed gives it: `list` is on every
+    /// folder a move or a restore ever placed, wherever the cursor stands
+    /// (6.3, changelog (y)).
+    fn feed_wire(&self, e: &Ent) -> Entry {
+        Entry {
+            list: e.placed_seq.is_some(),
+            ..self.wire(e)
+        }
+    }
+
+    /// What a page that is not the last may carry on top of its own
+    /// entries (6.3 and 6.4, changelog (y) and (bb)): every folder above an
+    /// entry in `told`, and every entry in `moved` with the folders above
+    /// it, all below `root`, by path, so a folder comes before what is in
+    /// it. The caller leaves out what is told already.
+    fn told_ahead(&self, root: u64, told: &[u64], moved: &[u64]) -> Vec<u64> {
+        let above = |id: u64| self.state.entries.get(&id).and_then(|e| e.parent);
+        let folders = told
+            .iter()
+            .filter(|i| **i != root)
+            .filter_map(|i| above(*i));
+        let mut ids = BTreeSet::new();
+        for start in folders.chain(moved.iter().copied()) {
+            let mut cur = Some(start);
+            while let Some(c) = cur
+                && c != root
+                && ids.insert(c)
+            {
+                cur = above(c);
+            }
+        }
+        let mut out: Vec<u64> = ids.into_iter().collect();
+        out.sort_by_cached_key(|i| {
+            let mut path = Vec::new();
+            let mut cur = Some(*i);
+            while let Some(c) = cur
+                && c != root
+            {
+                path.push(self.state.entries[&c].name.as_str());
+                cur = above(c);
+            }
+            path.reverse();
+            path
+        });
+        out
+    }
+
     /// `GET /sync/tree` (6.4): pages by id, no order promised; the cursor
-    /// is the mount's as it stood at the first page.
+    /// is the mount's as it stood at the first page. A page that is not the
+    /// last also carries the folders above its entries, below the root,
+    /// that the paging reaches later (changelog (y)).
     pub(crate) fn tree(
         &self,
         mount: &MountId,
@@ -271,7 +350,7 @@ impl Hearth {
             .map(|i| self.state.entries[i].bytes.len() as u64)
             .sum();
         let rest: Vec<u64> = ids.into_iter().filter(|i| *i > after).collect();
-        let this: Vec<u64> = rest.iter().take(limit).copied().collect();
+        let mut this: Vec<u64> = rest.iter().take(limit).copied().collect();
         let epoch = self.state.storages[&m.storage].epoch.clone();
         let next = (rest.len() > this.len()).then(|| {
             format!(
@@ -280,6 +359,11 @@ impl Hearth {
                 m.id
             )
         });
+        if next.is_some() {
+            let last = this.last().copied().unwrap_or(after);
+            let ahead = self.told_ahead(root_id, &this, &[]);
+            this.extend(ahead.into_iter().filter(|i| *i > last));
+        }
         Ok(TreePage {
             epoch,
             root_size: Some(root_size),

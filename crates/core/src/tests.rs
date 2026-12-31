@@ -56,6 +56,7 @@ mod e96_window_folder_gone;
 mod e98_write_into_a_removed_mount;
 mod e99_listing_after_a_denial_ends;
 mod faults;
+mod feed_told_between_pages;
 mod fresh2_scenes;
 mod fresh_23200;
 mod grouped_transfers;

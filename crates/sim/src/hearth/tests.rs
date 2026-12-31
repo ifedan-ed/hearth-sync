@@ -459,6 +459,128 @@ fn a_page_takes_every_change_of_the_number_it_would_end_on() {
     assert!(rest.is_empty(), "{rest:?}");
 }
 
+/// One page of home's feed: each upsert's name, number, parent and `list`,
+/// and whether more follows.
+type Told = (String, u64, Option<RemoteId>, bool);
+
+fn told(h: &Hearth, c: &Cursor, limit: u32) -> (Vec<Told>, Cursor, bool) {
+    let page = h.changes(&home(), c, limit).expect("a page");
+    let upserts = page
+        .changes
+        .into_iter()
+        .map(|c| match c {
+            Change::Upsert(e) => (e.name, e.seq, e.parent, e.list),
+            other => panic!("only upserts here: {other:?}"),
+        })
+        .collect();
+    (upserts, page.cursor, page.more)
+}
+
+/// Changelog (bb), the server's own case: an entry moves inside the mount
+/// and changes once more, and a page ends between the two. The page tells
+/// of it where it is now, numbered with the page's end, on top of the
+/// limit; its own change comes in the next page.
+#[test]
+fn a_page_between_a_move_and_the_next_change_tells_of_the_moved_entry() {
+    for folder in [false, true] {
+        let mut h = hearth();
+        assert!(h.web_mkdir("into"));
+        assert!(h.web_mkdir("dir"));
+        assert!(h.web_write("dir/x", b"x".to_vec(), true));
+        assert!(h.web_write("f", b"f".to_vec(), true));
+        let into = id_at(&h, "into");
+        let c0 = cursor(&h, &home());
+        let name = if folder { "dir" } else { "f" };
+        assert!(h.web_rename(name, &format!("into/{name}")));
+        assert!(h.web_write("other", b"o".to_vec(), true));
+        let end = h.state.storages[&h.mount("home").unwrap().storage].head;
+        let last = if folder {
+            assert!(h.web_rename("into/dir", "into/named"));
+            "named"
+        } else {
+            assert!(h.web_write("into/f", b"edited".to_vec(), false));
+            "f"
+        };
+        let (changes, c1, more) = told(&h, &c0, 1);
+        assert!(more);
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!((changes[0].0.as_str(), changes[0].1), ("other", end));
+        assert_eq!(
+            changes[1],
+            (last.to_owned(), end, Some(into.clone()), folder),
+            "as it is now, with the page's number"
+        );
+        let (changes, _, more) = told(&h, &c1, 1);
+        assert!(!more);
+        assert_eq!(
+            changes,
+            vec![(last.to_owned(), end + 1, Some(into.clone()), folder)],
+            "its own change follows"
+        );
+        // The folder it moved into leaves before the next page: the one
+        // marker is the folder's, which now covers it.
+        assert!(h.web_delete("into"));
+        let (changes, _) = feed(&h, &home(), &c1);
+        assert_eq!(
+            changes,
+            vec![(format!("gone {:?}", GoneReason::Trashed), into.0, false)]
+        );
+    }
+}
+
+/// Changelog (y): a page that is not the last carries the folders above
+/// its entries whose own number is after its end, the upper one first; and
+/// so does a page of a listing for the folders the paging reaches later.
+#[test]
+fn a_page_carries_the_folders_above_its_entries() {
+    let mut h = hearth();
+    assert!(h.web_write("f", b"x".to_vec(), true));
+    let c0 = cursor(&h, &home());
+    assert!(h.web_mkdir("top"));
+    assert!(h.web_mkdir("top/mid"));
+    assert!(h.web_rename("f", "top/mid/f"));
+    for path in ["top/mid", "top"] {
+        let id = h.at_path(path).unwrap();
+        let storage = h.state.entries[&id].storage.clone();
+        let seq = h.next_seq(&storage);
+        h.state.entries.get_mut(&id).unwrap().seq = seq;
+    }
+    let (changes, _, more) = told(&h, &c0, 1);
+    assert!(more);
+    let names: Vec<&str> = changes.iter().map(|c| c.0.as_str()).collect();
+    assert_eq!(names, ["f", "top", "mid"]);
+    assert!(changes.iter().all(|c| c.1 == changes[0].1), "{changes:?}");
+    // The listing goes by id: the file is older than both folders.
+    let first = h.tree(&home(), None, None, 2).unwrap();
+    let names: Vec<&str> = first.entries.iter().skip(1).map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["f", "top", "mid"], "the root, the file, its folders");
+    let second = h.tree(&home(), None, first.page.as_deref(), 2).unwrap();
+    let names: Vec<&str> = second.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["top", "mid"], "they come again in their own page");
+    // Listed from the upper folder, that folder is no news.
+    let mid = id_at(&h, "top/mid");
+    let below = h.tree(&home(), Some(&mid), None, 1).unwrap();
+    assert_eq!(below.entries.len(), 1, "{:?}", below.entries);
+}
+
+/// Changelog (y): `list` is on a folder a restore placed also when the
+/// restore came before the cursor and the folder changed once more since.
+#[test]
+fn a_placed_folder_carries_list_wherever_the_cursor_stands() {
+    let mut h = hearth();
+    assert!(h.web_mkdir("d"));
+    assert!(h.web_write("d/f", b"x".to_vec(), true));
+    assert!(h.web_delete("d"));
+    assert!(h.web_restore("d"));
+    let c = cursor(&h, &home());
+    let id = h.at_path("d").unwrap();
+    let storage = h.state.entries[&id].storage.clone();
+    let seq = h.next_seq(&storage);
+    h.state.entries.get_mut(&id).unwrap().seq = seq;
+    let (changes, _) = feed(&h, &home(), &c);
+    assert_eq!(changes, vec![("upsert".to_owned(), rid(id).0, true)]);
+}
+
 /// The run's `pageMax` is one of the small choices and is announced as
 /// such (review N4: with 1000 no run ever had a second page).
 #[test]
