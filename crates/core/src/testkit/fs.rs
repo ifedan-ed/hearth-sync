@@ -133,6 +133,9 @@ pub enum NameCompare {
     CodePoints,
 }
 
+/// Something the person does on the fake disk (`FakeFs::person_acts_at`).
+pub type PersonsAct = fn(&mut FakeFs);
+
 /// The fake disk.
 // Each switch is one way a real disk differs from another (it reports
 // birth times or not, change times or not, ...), set alone by the tests
@@ -246,7 +249,7 @@ pub struct FakeFs {
     /// What the person does just before the engine's call of this number
     /// (counted in `calls`, as `fail_at`), once: a change that lands
     /// between two calls of one step.
-    pub person_acts_at: Option<(usize, fn(&mut FakeFs))>,
+    pub person_acts_at: Option<(usize, PersonsAct)>,
     /// The next read of a file at or below this path returns its first
     /// byte altered, once; the file itself keeps its bytes (a fault of
     /// the disk or its driver on the way to the engine, as the

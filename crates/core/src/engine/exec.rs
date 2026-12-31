@@ -5466,6 +5466,8 @@ impl<S: Store> Engine<S> {
         fail(Fail::new(Failure::Retry { after_s: None }).rescan(into))
     }
 
+    // The looks before the request and its answers, read in one place.
+    #[allow(clippy::too_many_lines)]
     fn op_move_remote(&mut self, env: &mut Env<'_>, op: &OpRow) -> EngineResult<Outcome> {
         let Some(rec) = self.rec(op.node)? else {
             return fail(Fail::replan());

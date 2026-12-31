@@ -219,9 +219,11 @@ fn b1_an_unread_creation_then_a_removal_does_not_come_back() {
 // E102 at a group's step: the uploads of several files of a share are sent
 // together, and each file's step runs again with its answer. The person
 // replaces the share's folder just before any one of the disk's calls of
-// that step (`FakeFs::person_acts_at`): before the first look, between the
-// looks and the request, and between Hearth's answers and the second
-// halves. What Hearth did is taken in, and nothing goes out after.
+// that step (`FakeFs::person_acts_at`), and right after its last one. The
+// second halves, which take in Hearth's answers, ask the disk nothing, so
+// that last moment is also the one between the answers and them. (A second
+// half that looked at the folder again had calls there, and dropped the
+// answer.) What Hearth did is taken in, and nothing goes out after.
 
 /// The files the device sends into the share.
 const OURS: [&str; 3] = ["f0.txt", "f1.txt", "f2.txt"];
@@ -381,17 +383,23 @@ fn on_hearth(w: &World) -> Vec<Option<crate::ids::RemoteId>> {
 }
 
 /// The person's act falls just before the disk's call `at` of the sending
-/// step, and the files are edited after the step. Returns what Hearth had
-/// after the step, and the length of the log then.
+/// step, whose calls are `calls`, or after its last one. Returns what Hearth
+/// had after the step, and the length of the log then.
 fn swapped_at(
     w: &mut World,
     e: &mut Engine<MemStore>,
+    calls: &std::ops::Range<usize>,
     at: usize,
     act: fn(&mut FakeFs),
 ) -> (Vec<Option<crate::ids::RemoteId>>, usize) {
-    w.fs.person_acts_at = Some((at, act));
+    if at < calls.end {
+        w.fs.person_acts_at = Some((at, act));
+    }
     let _ = step_or_wake(w, e);
     assert!(w.fs.person_acts_at.is_none(), "the call {at} was made");
+    if at == calls.end {
+        act(&mut w.fs);
+    }
     w.remote.faults.clear();
     (on_hearth(w), w.remote.log.len())
 }
@@ -405,15 +413,15 @@ fn edit_all(w: &mut World) {
 /// The person's folder stays at the share's place.
 fn a_folder_of_ones_own_stays(sent: Sent, batches: bool, answered: Answered) {
     let (_, _, calls) = about_to_send(sent, batches, answered);
-    for at in calls.clone() {
+    for at in calls.start..=calls.end {
         let what = format!("{sent:?}, batches {batches}, {answered:?}, call {at} of {calls:?}");
         let (mut w, mut e, _) = about_to_send(sent, batches, answered);
-        let (had, from) = swapped_at(&mut w, &mut e, at, replaced);
+        let (had, from) = swapped_at(&mut w, &mut e, &calls, at, replaced);
         let made = had.iter().flatten().count();
         if at == calls.start {
             assert_eq!(made, 0, "{what}: replaced before the first look");
         }
-        if at + 1 == calls.end {
+        if at == calls.end {
             let expected = OURS.len() - usize::from(answered == Answered::Forbidden);
             assert_eq!(made, expected, "{what}: replaced after the answers");
         }
@@ -449,10 +457,10 @@ fn a_folder_of_ones_own_stays(sent: Sent, batches: bool, answered: Answered) {
 /// goes up once, with no conflict copy.
 fn the_shares_folder_comes_back(sent: Sent, batches: bool, answered: Answered) {
     let (_, _, calls) = about_to_send(sent, batches, answered);
-    for at in calls.clone() {
+    for at in calls.start..=calls.end {
         let what = format!("{sent:?}, batches {batches}, {answered:?}, call {at} of {calls:?}");
         let (mut w, mut e, _) = about_to_send(sent, batches, answered);
-        let (had, from) = swapped_at(&mut w, &mut e, at, taken_away);
+        let (had, from) = swapped_at(&mut w, &mut e, &calls, at, taken_away);
         put_back(&mut w.fs);
         edit_all(&mut w);
         e.notify(Event::WatcherOverflow);
@@ -537,7 +545,7 @@ fn e102_a_write_with_its_answer_lost_is_kept_while_the_shares_folder_is_away() {
         for batches in [false, true] {
             let what = format!("{sent:?}, batches {batches}");
             let (mut w, mut e, calls) = about_to_send(sent, batches, Answered::Lost);
-            let (had, from) = swapped_at(&mut w, &mut e, calls.end - 1, taken_away);
+            let (had, from) = swapped_at(&mut w, &mut e, &calls, calls.end, taken_away);
             assert_eq!(had.iter().flatten().count(), OURS.len(), "{what}");
             let tried = ops_of(&e)
                 .into_iter()
