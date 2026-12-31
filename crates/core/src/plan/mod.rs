@@ -477,6 +477,12 @@ pub const OLD_COPY_IN_THE_WAY: &str = "no_longer_shared: shared again, and comes
 pub const OLD_COPY_KEPT: &str =
     "shared again: this is the old copy from before, kept here and never uploaded";
 
+/// The words of the same from before its rename until what went along with
+/// it unseen has been looked for, before why that waits: the record of what
+/// is still to be done (`Engine::look_in_old_copies`).
+pub const OLD_COPY_NOT_LOOKED_THROUGH: &str = "shared again: this is the old copy from before, \
+     kept here and never uploaded; it is still to be looked through";
+
 /// Whether an entry in a folder deleted locally stays on Hearth
 /// (`Planner::remote_child_stays`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
