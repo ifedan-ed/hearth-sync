@@ -36,6 +36,7 @@ mod e141_a_refused_move_rests;
 mod e142_refused_between_two_names;
 mod e143_refused_edit_decided_again;
 mod e144_shared_again_hearth_wins;
+mod e146_unsettled_writes;
 mod e30;
 mod e36;
 mod e40;

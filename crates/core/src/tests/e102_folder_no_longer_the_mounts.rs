@@ -15,7 +15,7 @@ use crate::store::Store;
 use crate::tree::{OpKind, ProblemKind};
 
 /// A synced home file, a share `Team` with a file and an empty folder.
-fn scene(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
+pub(super) fn scene(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = setup(seed, rules);
     w.remote
         .add_mount("team:1", "share", "team:1", "Team", "ada");
@@ -29,7 +29,7 @@ fn scene(seed: u64, rules: VolumeRules) -> (World, Engine<MemStore>) {
 }
 
 /// Steps until an operation of `kind` is in the journal, not yet sent.
-fn until_journalled(w: &mut World, e: &mut Engine<MemStore>, kind: OpKind) {
+pub(super) fn until_journalled(w: &mut World, e: &mut Engine<MemStore>, kind: OpKind) {
     let mut steps = 0;
     while !e
         .store()
@@ -58,7 +58,7 @@ fn the_shares_folder_replaced_keeping(w: &mut World, file: &str) {
 
 /// Runs to rest. A failed read of the root's marker stops sync for the
 /// root; the person starts it again.
-fn rest(w: &mut World, e: &mut Engine<MemStore>) {
+pub(super) fn rest(w: &mut World, e: &mut Engine<MemStore>) {
     for _ in 0..8 {
         match crate::testkit::run_to_idle(e, w, BOUND).expect("no store failure") {
             crate::testkit::Settled::Idle { .. } => return,
@@ -72,7 +72,7 @@ fn rest(w: &mut World, e: &mut Engine<MemStore>) {
 }
 
 /// The engine goes on with no word from the watcher, then with it.
-fn go_on(w: &mut World, e: &mut Engine<MemStore>) {
+pub(super) fn go_on(w: &mut World, e: &mut Engine<MemStore>) {
     rest(w, e);
     w.clock.advance(3_600_000_000_000);
     rest(w, e);
@@ -279,7 +279,7 @@ fn e102_a_failed_look_at_the_shares_folder_sends_nothing() {
 
 /// What goes to Hearth of an upload in pieces, whole or by blocks, or of
 /// any other write.
-fn sent_since(w: &World, from: usize) -> Vec<String> {
+pub(super) fn sent_since(w: &World, from: usize) -> Vec<String> {
     const SENDS: [&str; 12] = [
         "upload_start",
         "upload_chunk",
@@ -443,7 +443,7 @@ fn e102_an_upload_partly_sent_is_tried_again_when_the_shares_folder_is_back() {
 }
 
 /// Steps until `request`, whose answer is lost, was made.
-fn until_lost(w: &mut World, e: &mut Engine<MemStore>, request: &str) {
+pub(super) fn until_lost(w: &mut World, e: &mut Engine<MemStore>, request: &str) {
     w.remote
         .faults
         .push_back(crate::testkit::Fault::LoseAnswerTo(request.into()));

@@ -1530,6 +1530,57 @@ fn a_new_item_not_yet_confirmed_and_carried_in_at_the_rename_stays_on_hearth() {
     assert_eq!(met.len(), UNCONFIRMED.len(), "met only {met:?}");
 }
 
+/// E146: a big new file whose finish went unanswered, let go of like the
+/// above. The device asked the session what became of it, and Hearth's
+/// entry, which the feed had brought by then as nobody's, counted as an
+/// answer that cannot be true: the whole of home was listed anew.
+#[test]
+fn e146_a_big_new_file_let_go_of_does_not_have_home_listed_anew() {
+    let mut met = 0;
+    let mut wrong = Vec::new();
+    for how in ["answer lost", "joining"] {
+        for at in 0..16 {
+            let what = ("big.bin", how);
+            let Some((mut w, mut e)) = new_item_unconfirmed(14_512, what, at) else {
+                break;
+            };
+            let place = crate::names::LocalPath::from_strs;
+            w.fs.at_rename = Some(crate::testkit::AtRename {
+                of: place(&["Team"]),
+                carried: (place(&["big.bin"]), place(&["Team", "big.bin"])),
+                then_fails: None,
+            });
+            w.remote.mount_mut("share:1").listed = true;
+            e.notify(Event::RemoteHint);
+            assert!(until_set_aside(&mut w, &mut e), "{how}, at {at}");
+            the_join_ends(&mut w, how);
+            met += usize::from(w.remote.id_at(&["big.bin"]).is_some());
+            e.notify(Event::WatcherOverflow);
+            let mut anew = false;
+            for _ in 0..1500 {
+                let _ = step_or_wake(&mut w, &mut e);
+                anew |= home_is_listed(&e);
+            }
+            if anew {
+                wrong.push(format!("{how}, at {at}"));
+            }
+            settle(&mut w, &mut e);
+            assert_converged(&w, &e);
+        }
+    }
+    assert!(met > 0, "never made before it was let go of");
+    assert!(wrong.is_empty(), "home listed anew: {wrong:?}");
+}
+
+/// Whether the device is asking for the whole listing of home.
+fn home_is_listed(e: &Engine<MemStore>) -> bool {
+    use crate::store::Store;
+    let mounts = e.store().mounts().expect("readable");
+    mounts
+        .iter()
+        .any(|m| m.local_path.is_empty() && m.listing.is_some())
+}
+
 /// The control of the above: the person really deletes the new item while
 /// its creation is not confirmed. It goes on Hearth too, as before, also
 /// while an old folder is set aside.
