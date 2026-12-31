@@ -1621,8 +1621,11 @@ impl<S: Store> Engine<S> {
                     let op2 = self.clearing_temp(env, op.clone(), now);
                     b.push(Write::PutOp(op2));
                 } else {
+                    // Every item of a circle: the others were taken off the
+                    // plan when it was journalled (E146).
+                    let planned_again = self.nodes_in_flight(std::slice::from_ref(&op))?;
                     b.push(Write::DelOp(op.id));
-                    b.push(Write::MarkDirty(op.node));
+                    b.extend(planned_again.into_iter().map(Write::MarkDirty));
                 }
                 if f.rehash
                     && let Some(mut l) = self.store.node(op.node)?.and_then(|r| r.local)
@@ -5103,8 +5106,12 @@ impl<S: Store> Engine<S> {
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
         // Carried into another mount since the plan, it is not made in the
         // one it left (E146). Moved within its mount it is made as planned,
-        // and its move follows.
+        // and its move follows. Only one never synced: one with a base is
+        // made again for the unsent edit in it, in its last synced folder
+        // whatever mount it stands in now (`Planner::place_onto_hearth`),
+        // and turned back here it was planned the same again without end.
         if !at_target
+            && rec.synced.is_none()
             && let (Some(here), Some(planned)) = (l.parent, op.target_parent)
             && self.rec(here)?.map(|r| r.mount) != self.rec(planned)?.map(|r| r.mount)
         {

@@ -269,8 +269,12 @@ call of the disk before the retry), the file went into the share
   begun, it is planned again; begun, it goes back, also when the share's
   folder was removed: the requests back only undo its own, and without
   them an item stayed under the transient name.
+  Turned back, every item of it is planned again, and a look the system
+  refuses lists every item. The item of an interrupted circle that waits
+  under the transient name is looked at before it is moved to its place.
 - A step aside on Hearth is asked the same (E146). A new folder carried
-  into another mount before it was made is not made in the one it left.
+  into another mount before it was made is not made in the one it left;
+  one with a base is, for an unsent edit in it (ruling B.2).
 - Where the folder above cannot be read, nothing tells of the person's
   folder, and the write was planned again without end (I7). From the
   second time in a row on it waits, longer each time, to the longest

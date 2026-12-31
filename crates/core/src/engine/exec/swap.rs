@@ -174,6 +174,15 @@ impl<S: Store> Engine<S> {
         // it is planned again; begun, it goes back, so that no item stays
         // under the transient name.
         if let Some(f) = self.swap_folders_not_their_own(env, &op, &members)? {
+            if members[0].at == SwapAt::From && matches!(f.failure, Failure::WaitForChange(..)) {
+                // Listed on every item of it, as a refusal of Hearth's is.
+                let refusal = SwapRefusal {
+                    failure: f.failure,
+                    no_permission: false,
+                    kept_folder: None,
+                };
+                return self.swap_after_back(env, &op, &members, Some(refusal));
+            }
             if members[0].at == SwapAt::From || matches!(f.failure, Failure::Retry { .. }) {
                 return fail(f);
             }
@@ -816,6 +825,12 @@ impl<S: Store> Engine<S> {
         };
         if self.remote_name_taken(&parent, &place.name, op.node)? {
             return fail(Fail::new(Failure::Retry { after_s: None }));
+        }
+        // Nor is it sent from a folder that is not its mount's (E102,
+        // E146): it waits on, listed.
+        if let Some(mut f) = self.not_the_mounts_folder(env, op, op.node)? {
+            f.failure = Failure::Retry { after_s: None };
+            return fail(f);
         }
         let Some(condition) = move_condition(m.condition.as_ref()) else {
             return Ok(Outcome::Done(Vec::new()));
