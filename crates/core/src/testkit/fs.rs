@@ -133,6 +133,18 @@ pub enum NameCompare {
     CodePoints,
 }
 
+/// The person's move in the moment between the engine's last look and its
+/// rename (`FakeFs::at_rename`).
+#[derive(Clone, Debug)]
+pub struct AtRename {
+    /// The item whose rename by the engine this waits for.
+    pub of: LocalPath,
+    /// What the person moves right before it, from and to.
+    pub carried: (LocalPath, LocalPath),
+    /// The call that then fails once after it (`FakeFs::fail_call`).
+    pub then_fails: Option<(&'static str, FsError)>,
+}
+
 /// The fake disk.
 // Each switch is one way a real disk differs from another (it reports
 // birth times or not, change times or not, ...), set alone by the tests
@@ -243,6 +255,13 @@ pub struct FakeFs {
     /// move, as with any write. For tests of an edit that lands between
     /// the engine's look at a file and its rename to a temporary name (I2).
     pub edit_after_call: Option<(&'static str, Vec<u8>)>,
+    /// What the person does, and what the disk refuses after it, at the
+    /// engine's next rename of one item, once.
+    pub at_rename: Option<AtRename>,
+    /// Folders whose flush (`sync_dir`) fails, for as long as they are
+    /// listed: the engine is told that a power cut may still undo what it
+    /// changed in them.
+    pub unflushable: Vec<LocalPath>,
     /// The next read of a file at or below this path returns its first
     /// byte altered, once; the file itself keeps its bytes (a fault of
     /// the disk or its driver on the way to the engine, as the
@@ -306,6 +325,8 @@ impl FakeFs {
             unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
             edit_after_call: None,
+            at_rename: None,
+            unflushable: Vec::new(),
             bitrot_next_read_under: None,
             bitrot_mask: 0x5a,
             durability: None,
@@ -1491,6 +1512,9 @@ impl Fs for FakeFs {
     fn sync_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         self.check_call("sync_dir", &[path], None, false, false);
         self.check_fault("sync_dir")?;
+        if self.unflushable.contains(path) {
+            return Err(FsError::Io("the flush failed".into()));
+        }
         let d = self.resolve(path)?.ok_or(FsError::NotFound)?;
         self.flushed(d);
         Ok(())
@@ -1505,6 +1529,10 @@ impl Fs for FakeFs {
             self.is_folder(from),
         );
         self.check_fault("rename_noreplace")?;
+        if let Some(a) = self.at_rename.take_if(|a| a.of == *from) {
+            self.rename_path(&a.carried.0, &a.carried.1);
+            self.fail_call = a.then_fails;
+        }
         self.check_writable(from)?;
         self.check_writable(to)?;
         self.check_move_in_use(from)?;

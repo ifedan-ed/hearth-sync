@@ -9,7 +9,7 @@
 use super::*;
 use crate::engine::{Event, PauseReason};
 use crate::fs::FsError;
-use crate::ids::Hash;
+use crate::ids::{Hash, RemoteId};
 use crate::tree::ProblemKind;
 
 /// Every content of the old folder at the time the share is back.
@@ -618,5 +618,342 @@ fn an_edited_own_file_waits_untouched_in_a_folder_that_cannot_be_moved() {
         minutes_later(&mut w, &mut e, 65);
         hearth_untouched(&w, &e, &before, from, "let go");
         assert_nothing_lost(&w, &[b"own, edited in Team"]);
+    }
+}
+
+// ----- the moment of the rename itself (2026-12-31) -----
+
+/// The share is back over its left folder, and in the moment between the
+/// engine's look through that folder and its rename the person moves
+/// `what`, their own and synced, into it. Nothing has run yet.
+fn carried_in_at_the_rename(
+    seed: u64,
+    what: &str,
+    then_fails: Option<(&'static str, FsError)>,
+) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = withdrawn_beside_own_files(seed);
+    let at = crate::names::LocalPath::from_strs;
+    w.fs.at_rename = Some(crate::testkit::AtRename {
+        of: at(&["Team"]),
+        carried: (at(&[what]), at(&["Team", what])),
+        then_fails,
+    });
+    w.remote.mount_mut("share:1").listed = true;
+    e.notify(Event::RemoteHint);
+    (w, e)
+}
+
+/// Where the old folder is kept, from a run without a fault.
+fn kept_at(mut w: World, mut e: Engine<MemStore>) -> crate::names::LocalPath {
+    settle(&mut w, &mut e);
+    let kept = e.observe().expect("observable").recovered;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    kept[0].path.clone()
+}
+
+/// The program is stopped and started again, and `minutes` pass.
+fn started_again(w: &mut World, e: Engine<MemStore>, minutes: usize) -> Engine<MemStore> {
+    let mut e = restarted(e);
+    minutes_later(w, &mut e, minutes);
+    e
+}
+
+/// Runs until the store fails its write number `at`, as a stop there: the
+/// step ends with that batch lost. None when it rests before.
+fn stopped_at_write(
+    w: &mut World,
+    mut e: Engine<MemStore>,
+    at: usize,
+) -> Option<Engine<MemStore>> {
+    use crate::store::Store;
+    e.store_mut().fail_writes_after(Some(at));
+    if run_to_idle(&mut e, w, BOUND).is_ok() {
+        return None;
+    }
+    let cfg = e.config().clone();
+    let mut store = e.into_store();
+    store.fail_writes_after(None);
+    Some(Engine::new(store, cfg).expect("valid settings"))
+}
+
+/// `what`, carried into the old folder at its rename, is still the same
+/// entry on Hearth and is back on the device; and what the person does
+/// delete is deleted there.
+fn own_item_kept_and_deletes_go(
+    w: &mut World,
+    e: &mut Engine<MemStore>,
+    (before, ids, from): &(BTreeMap<String, Vec<u8>>, [Option<RemoteId>; 2], usize),
+    what: &str,
+    told: &str,
+) {
+    hearth_untouched(w, e, before, *from, told);
+    let now = [&["own.txt"][..], &["box", "in.txt"]].map(|p| w.remote.id_at(p));
+    assert_eq!(&now, ids, "{told}: another entry");
+    let all: BTreeSet<Hash> = w.fs.files().into_iter().map(|f| f.hash).collect();
+    assert!(all.contains(&Hash::of(b"a by ada")), "{told}");
+    let other: &[&str] = if what == "box" {
+        &["own.txt"]
+    } else {
+        &["box", "in.txt"]
+    };
+    w.fs.remove(other);
+    e.notify(Event::WatcherOverflow);
+    minutes_later(w, e, 65);
+    let mut want = before.clone();
+    want.remove(&other.join("/"));
+    assert_eq!(w.remote.files(), want, "{told}: the delete, {:?}", listed(e));
+    assert_converged(w, e);
+}
+
+fn as_it_was(w: &World) -> (BTreeMap<String, Vec<u8>>, [Option<RemoteId>; 2], usize) {
+    let ids = [&["own.txt"][..], &["box", "in.txt"]].map(|p| w.remote.id_at(p));
+    (w.remote.files(), ids, w.remote.log.len())
+}
+
+/// The look after the rename is refused once.
+#[test]
+fn an_own_item_carried_in_at_the_rename_stays_when_the_look_is_refused_once() {
+    for what in ["own.txt", "box"] {
+        let refused = Some(("list_dir", FsError::PermissionDenied));
+        let (mut w, mut e) = carried_in_at_the_rename(14_490, what, refused);
+        let was = as_it_was(&w);
+        minutes_later(&mut w, &mut e, 65);
+        for _ in 0..2 {
+            e = started_again(&mut w, e, 65);
+        }
+        own_item_kept_and_deletes_go(&mut w, &mut e, &was, what, what);
+    }
+}
+
+/// The folder cannot be looked through where it is kept, over two starts;
+/// then it can.
+#[test]
+fn an_own_item_carried_in_at_the_rename_stays_while_nothing_can_look() {
+    for what in ["own.txt", "box"] {
+        for starts in [0, 2] {
+            let told = format!("{what}, {starts} starts");
+            let (w, e) = carried_in_at_the_rename(14_491, what, None);
+            let kept = kept_at(w, e);
+            let (mut w, mut e) = carried_in_at_the_rename(14_491, what, None);
+            let was = as_it_was(&w);
+            w.fs.unlistable.push(kept);
+            minutes_later(&mut w, &mut e, 65);
+            assert_eq!(w.remote.files(), was.0, "{told}: Hearth was changed");
+            for _ in 0..starts {
+                e = started_again(&mut w, e, 65);
+                assert_eq!(w.remote.files(), was.0, "{told}: Hearth was changed");
+            }
+            w.fs.unlistable.clear();
+            minutes_later(&mut w, &mut e, 65);
+            own_item_kept_and_deletes_go(&mut w, &mut e, &was, what, &told);
+        }
+    }
+}
+
+/// The program is stopped at each of its writes, the ones right after the
+/// rename among them.
+#[test]
+fn an_own_item_carried_in_at_the_rename_stays_over_a_stop_at_any_write() {
+    for what in ["own.txt", "box"] {
+        for at in 0..500 {
+            let told = format!("{what}, stopped at write {at}");
+            let (mut w, e) = carried_in_at_the_rename(14_492, what, None);
+            let was = as_it_was(&w);
+            let Some(e) = stopped_at_write(&mut w, e, at) else {
+                assert!(at > 10, "never stopped");
+                break;
+            };
+            let mut e = started_again(&mut w, e, 5);
+            e = started_again(&mut w, e, 65);
+            own_item_kept_and_deletes_go(&mut w, &mut e, &was, what, &told);
+        }
+    }
+}
+
+/// The rename is made and a flush of one of its two folders fails; some
+/// steps later the power goes, which undoes the rename. What the store
+/// recorded meanwhile must not have the old folder taken for new.
+#[test]
+fn a_rename_undone_by_a_power_cut_is_made_again() {
+    let (w, e) = back_again(14_493, "share:1");
+    let kept = kept_at(w, e);
+    let sides = [
+        ("no", None),
+        ("where it is kept", kept.parent()),
+        ("where it was", Some(crate::names::LocalPath::root())),
+    ];
+    let mut wrong = Vec::new();
+    for (side, folder) in sides {
+        for steps in 0..16 {
+            for keep in [0, usize::MAX] {
+                let told = format!("{side} flush fails, cut {steps} steps later, keep {keep}");
+                let (mut w, mut e) = back_again(14_493, "share:1");
+                let before = w.remote.files();
+                let old = w.fs.file_id_at(&["Team"]);
+                w.fs.unflushable.extend(folder.clone());
+                while w.fs.file_id_at(&["Team"]) == old {
+                    let _ = step_or_wake(&mut w, &mut e);
+                }
+                for _ in 0..steps {
+                    let _ = step_or_wake(&mut w, &mut e);
+                }
+                let undone = w.fs.power_cut();
+                w.fs.unflushable.clear();
+                let cfg = e.config().clone();
+                let mut store = e.into_store();
+                store.lose_unsynced(keep);
+                e = Engine::new(store, cfg).expect("valid settings");
+                minutes_later(&mut w, &mut e, 65);
+                let all: BTreeSet<Hash> = w.fs.files().into_iter().map(|f| f.hash).collect();
+                let lost = OLD.iter().any(|c| !all.contains(&Hash::of(c)));
+                if w.remote.files() != before || w.fs.user_files() != before || lost {
+                    wrong.push(format!(
+                        "{told}, {undone} undone: Hearth {:?}, here {:?}, lost {lost}, {:?}",
+                        w.remote.files().keys().collect::<Vec<_>>(),
+                        w.fs.user_files().keys().collect::<Vec<_>>(),
+                        listed(&e)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The folder cannot be moved, and the program is stopped at each of its
+/// writes, the one between letting go of what is in the folder and taking
+/// that back among them. The person's own file in it, edited there, stays
+/// where it is until the folder is let go.
+#[test]
+fn an_edited_own_file_waits_untouched_over_a_stop_at_any_write() {
+    for held in [&["Team"][..], &["Team", "a.txt"][..]] {
+        for at in 0..500 {
+            let told = format!("{held:?}, stopped at write {at}");
+            let (mut w, mut e) = withdrawn_beside_own_files(14_494);
+            w.fs.open_files_pin_folders = true;
+            w.fs.rename(&["own.txt"], &["Team", "own.txt"]);
+            e.notify(Event::WatcherOverflow);
+            minutes_later(&mut w, &mut e, 65);
+            w.fs.write(&["Team", "own.txt"], b"own, edited in Team");
+            w.fs.in_use.push(crate::names::LocalPath::from_strs(held));
+            w.remote.mount_mut("share:1").listed = true;
+            let (before, here) = (w.remote.files(), w.fs.user_files());
+            let from = w.remote.log.len();
+            e.notify(Event::WatcherOverflow);
+            e.notify(Event::RemoteHint);
+            let Some(stopped) = stopped_at_write(&mut w, e, at) else {
+                assert!(at > 10, "never stopped");
+                break;
+            };
+            e = stopped;
+            for _ in 0..300 {
+                let _ = step_or_wake(&mut w, &mut e);
+                assert_eq!(w.remote.files(), before, "{told}: Hearth was changed");
+                assert_eq!(w.fs.user_files(), here, "{told}: {:?}", listed(&e));
+            }
+            w.fs.in_use.clear();
+            minutes_later(&mut w, &mut e, 65);
+            hearth_untouched(&w, &e, &before, from, &told);
+            assert_nothing_lost(&w, &[b"own, edited in Team"]);
+        }
+    }
+}
+
+/// The person moves the old folder out of the way, or deletes it, before
+/// the next try is due: the read that sees it is enough, and the share
+/// comes without a wait.
+#[test]
+fn a_place_the_person_frees_is_taken_at_once() {
+    for renamed in [true, false] {
+        let (mut w, mut e) = withdrawn_beside_own_files(14_495);
+        w.fs.in_use
+            .push(crate::names::LocalPath::from_strs(&["Team"]));
+        w.remote.mount_mut("share:1").listed = true;
+        let before = w.remote.files();
+        e.notify(Event::RemoteHint);
+        for _ in 0..100 {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        assert_eq!(listed(&e), [(ProblemKind::MountGone, "Team".into())]);
+        w.fs.in_use.clear();
+        if renamed {
+            w.fs.rename(&["Team"], &["Team 2025"]);
+        } else {
+            w.fs.remove(&["Team"]);
+        }
+        e.notify(Event::WatcherOverflow);
+        // The clock stands still: no timer falls due.
+        for _ in 0..300 {
+            let _ = e.step(&mut w.env()).expect("no store failure");
+        }
+        let mut here = w.fs.user_files();
+        here.remove("Team 2025/a.txt");
+        assert_eq!(here, before, "renamed: {renamed}, {:?}", listed(&e));
+        assert_eq!(w.remote.files(), before, "Hearth was changed");
+    }
+}
+
+/// Another share, still given, is moved into the old folder in the moment
+/// of the rename. It is not the person's own item that comes down again:
+/// what is known of it stays, so that moved back it goes on as it was, what
+/// was edited in it sent and nothing deleted.
+#[test]
+fn a_present_share_carried_in_at_the_rename_goes_on_when_it_is_moved_back() {
+    let start = || {
+        let (mut w, mut e) = withdrawn_beside_own_files(14_496);
+        w.remote
+            .add_mount("share:7", "share", "home:7", "Club", "bob");
+        w.remote.client_write(&["Club", "c.txt"], b"c by bob");
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let at = crate::names::LocalPath::from_strs;
+        w.fs.at_rename = Some(crate::testkit::AtRename {
+            of: at(&["Team"]),
+            carried: (at(&["Club"]), at(&["Team", "Club"])),
+            then_fails: None,
+        });
+        w.remote.mount_mut("share:1").listed = true;
+        e.notify(Event::RemoteHint);
+        (w, e)
+    };
+    let (w, e) = start();
+    let kept = kept_at(w, e);
+    let (mut w, mut e) = start();
+    let before = w.remote.files();
+    minutes_later(&mut w, &mut e, 65);
+    assert_eq!(w.remote.files(), before, "Hearth was changed");
+    let club = kept.join(&crate::names::LocalName(b"Club".to_vec()));
+    w.fs.rename_path(&club, &crate::names::LocalPath::from_strs(&["Club"]));
+    assert!(w.fs.exists(&["Club", "c.txt"]), "{:?}", listed(&e));
+    w.fs.write(&["Club", "c.txt"], b"c edited here");
+    e.notify(Event::WatcherOverflow);
+    minutes_later(&mut w, &mut e, 65);
+    let mut want = before;
+    want.insert("Club/c.txt".into(), b"c edited here".to_vec());
+    assert_eq!(w.remote.files(), want, "{:?}", listed(&e));
+    assert_converged(&w, &e);
+}
+
+/// The person's own file is carried in at the rename while it is being
+/// sent: the file on its way is not let go of under its operation.
+#[test]
+fn an_own_file_being_sent_as_it_is_carried_in_stays_on_hearth() {
+    for steps in 0..40 {
+        let told = format!("the share is back {steps} steps into the sending");
+        let (mut w, mut e) = carried_in_at_the_rename(14_497, "own.txt", None);
+        w.remote.mount_mut("share:1").listed = false;
+        settle(&mut w, &mut e);
+        w.fs.write(&["own.txt"], b"own, edited");
+        e.notify(Event::WatcherOverflow);
+        for _ in 0..steps {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        w.remote.mount_mut("share:1").listed = true;
+        e.notify(Event::RemoteHint);
+        minutes_later(&mut w, &mut e, 65);
+        let own = w.remote.read_path(&["own.txt"]);
+        assert!(own.is_some(), "{told}: deleted on Hearth, {:?}", listed(&e));
+        assert_nothing_lost(&w, &[b"own", b"own, edited", b"a by ada"]);
+        assert_converged(&w, &e);
     }
 }

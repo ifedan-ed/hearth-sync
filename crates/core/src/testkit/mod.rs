@@ -17,7 +17,7 @@ use crate::env::{Clock, Env, Random, Scheduler};
 use crate::names::VolumeRules;
 use crate::store::Store;
 
-pub use fs::FakeFs;
+pub use fs::{AtRename, FakeFs};
 pub use probe::kit_volume;
 pub use remote::{FakeRemote, Fault};
 pub use watch::Watched;
