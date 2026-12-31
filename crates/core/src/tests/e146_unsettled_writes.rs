@@ -12,7 +12,7 @@ use super::e102_folder_no_longer_the_mounts::{
 };
 use super::*;
 use crate::engine::Event;
-use crate::ids::{OpId, RemoteId};
+use crate::ids::{NodeId, OpId, RemoteId};
 use crate::names::LocalPath;
 use crate::store::Store;
 use crate::tree::{OpKind, ProblemKind};
@@ -348,6 +348,156 @@ fn e146_a_circle_is_not_sent_from_the_persons_own_folder_at_the_shares_place() {
         assert_nothing_lost(&w, &[b"home's own", b"the share's own"]);
     }
     assert!(wrong.is_empty(), "sent into the share: {wrong:#?}");
+}
+
+/// `crossed` with the circle in the journal, not begun, and its first item:
+/// home's file, or the share's when `shares_first`.
+fn crossed_in_the_journal(shares_first: bool) -> (World, Engine<MemStore>, NodeId) {
+    let (mut w, mut e) = scene(146_010, VolumeRules::LINUX);
+    let own = (&["x.txt"][..], &b"home's own"[..]);
+    let theirs = (&["Team", "x.txt"][..], &b"the share's own"[..]);
+    let order = if shares_first {
+        [theirs, own]
+    } else {
+        [own, theirs]
+    };
+    for (at, body) in order {
+        w.remote.client_write(at, body);
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+    }
+    w.fs.rename(&["x.txt"], &["x.tmp"]);
+    w.fs.rename(&["Team", "x.txt"], &["x.txt"]);
+    w.fs.rename(&["x.tmp"], &["Team", "x.txt"]);
+    e.notify(Event::WatcherOverflow);
+    assert!(until(&mut w, &mut e, |_, e| planned(e, OpKind::SwapRemote)));
+    let ops = e.store().ops().expect("readable");
+    let circle = ops.iter().find(|o| o.kind == OpKind::SwapRemote);
+    let first = circle.expect("planned").node;
+    (w, e, first)
+}
+
+/// The review of E146, 2: the share's folder is away for the circle's first
+/// step, and then the person gives the first item another name: there is
+/// no circle any more, and the other item's move still goes.
+#[test]
+fn e146_a_circle_turned_back_leaves_no_item_unsent() {
+    let mut firsts = Vec::new();
+    for shares_first in [false, true] {
+        let (mut w, mut e, first) = crossed_in_the_journal(shares_first);
+        w.fs.rename(&["Team"], &["Team.tmp"]);
+        while planned(&e, OpKind::SwapRemote) {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        w.fs.rename(&["Team.tmp"], &["Team"]);
+        let at = crate::view::local_path(e.store(), first).expect("readable");
+        let in_home = at == Some(LocalPath::from_strs(&["x.txt"]));
+        firsts.push(in_home);
+        if in_home {
+            w.fs.rename(&["x.txt"], &["z.txt"]);
+        } else {
+            w.fs.rename(&["Team", "x.txt"], &["Team", "z.txt"]);
+        }
+        e.notify(Event::WatcherOverflow);
+        go_on(&mut w, &mut e);
+        assert_eq!(
+            w.remote.files(),
+            w.fs.user_files(),
+            "in home {in_home}: {:?}",
+            e.observe().expect("observable").problems
+        );
+        assert_converged(&w, &e);
+    }
+    assert_ne!(firsts[0], firsts[1], "each item was the first once");
+}
+
+/// The same with the look refused: no item is left unsent and unlisted,
+/// and the circle goes once the folder may be read.
+#[test]
+fn e146_a_circle_whose_look_is_refused_is_listed_whole() {
+    for shares_first in [false, true] {
+        let (mut w, mut e, _) = crossed_in_the_journal(shares_first);
+        w.fs.denied.push(LocalPath::from_strs(&["Team"]));
+        go_on(&mut w, &mut e);
+        let listed = e.observe().expect("observable").problems;
+        for at in ["x.txt", "Team/x.txt"] {
+            assert!(
+                listed.iter().any(|p| p.path == at),
+                "shares first {shares_first}: {at} not in {listed:?}"
+            );
+        }
+        w.fs.denied.clear();
+        go_on(&mut w, &mut e);
+        assert_eq!(w.remote.files(), w.fs.user_files());
+        assert_converged(&w, &e);
+    }
+}
+
+fn interrupted(e: &Engine<MemStore>) -> bool {
+    let listed = e.observe().expect("observable").problems;
+    listed
+        .iter()
+        .any(|p| p.kind == ProblemKind::SwapInterrupted)
+}
+
+fn moves(w: &World) -> usize {
+    w.remote.log.iter().filter(|r| *r == "move").count()
+}
+
+/// Steps until the circle's first item is held under the transient name:
+/// the second move, the way back and the other's own move meet a lock.
+fn until_interrupted(w: &mut World, e: &mut Engine<MemStore>) {
+    let from = moves(w);
+    assert!(until(w, e, |w, _| moves(w) > from), "never begun");
+    for _ in 0..3 {
+        let locked = crate::testkit::Fault::RefuseRequest("move".into(), 423, "locked".into());
+        w.remote.faults.push_back(locked);
+    }
+    assert!(until(w, e, |_, e| interrupted(e)), "never interrupted");
+}
+
+/// The review of E146, 3: home's file waits under the transient name, the
+/// other item has left its place, and the person's own folder stands at
+/// the share's place with the file in it: it does not go into the share.
+#[test]
+fn e146_an_interrupted_item_is_not_sent_from_the_persons_own_folder() {
+    let (mut w, mut e, _) = crossed_in_the_journal(false);
+    until_interrupted(&mut w, &mut e);
+    let mut turns = 0;
+    while w.remote.id_at(&["Team", "x.txt"]).is_some() {
+        turns += 1;
+        assert!(turns < 5_000, "the other item never left");
+        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
+            w.clock.advance(60_000_000_000);
+        }
+    }
+    assert!(interrupted(&e), "still under the transient name");
+    w.fs.rename(&["Team", "x.txt"], &["x.tmp"]);
+    w.fs.remove(&["Team", "theirs.txt"]);
+    w.fs.remove(&["Team"]);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.rename(&["x.tmp"], &["Team", "x.txt"]);
+    go_on(&mut w, &mut e);
+    assert!(
+        w.remote.read_path(&["Team", "x.txt"]).is_none(),
+        "sent into the share"
+    );
+    assert!(interrupted(&e), "the person is told");
+    assert_nothing_lost(&w, &[b"home's own", b"the share's own"]);
+}
+
+/// The same item deleted by the person while it waits: it does not stay on
+/// Hearth under the transient name.
+#[test]
+fn e146_an_interrupted_item_the_person_deleted_leaves_no_transient_name() {
+    let (mut w, mut e, _) = crossed_in_the_journal(false);
+    until_interrupted(&mut w, &mut e);
+    w.fs.remove(&["Team", "x.txt"]);
+    e.notify(Event::WatcherOverflow);
+    go_on(&mut w, &mut e);
+    let names: Vec<_> = w.remote.files().into_keys().collect();
+    let expected = ["Team/theirs.txt", "h.txt", "keep.txt", "x.txt"];
+    assert_eq!(names, expected, "here {:?}", w.fs.user_files().keys());
 }
 
 /// Point 3: a file of the share steps aside on Hearth for the person's

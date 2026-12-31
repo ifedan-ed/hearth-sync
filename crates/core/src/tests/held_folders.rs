@@ -3055,6 +3055,45 @@ fn seed_21351_a_file_the_disk_refuses_stays_listed_denied_inside_a_ring_of_names
     assert_converged(&w, &e);
 }
 
+/// E146: the same as the next with the file in a folder of the share, moved
+/// whole. The folder is made again in the share for the edit in it (ruling
+/// B.2), though it stands in home on the device now.
+#[test]
+fn e146_a_shares_folder_with_an_edit_moved_below_a_hold_is_made_again_in_the_share() {
+    let (mut w, mut e) = setup(146_020, VolumeRules::LINUX);
+    w.remote
+        .add_mount("club:1", "share", "club:1", "Club", "ada");
+    w.remote.client_write(&["Club", "d", "g.txt"], b"g");
+    w.remote.client_write(&["Club", "keep.txt"], b"keep");
+    settle(&mut w, &mut e);
+    w.fs.mkdir_all(&["Team"]);
+    w.fs.write(&["Team", "mine.txt"], b"mine");
+    w.remote
+        .add_mount("team:1", "share", "team:1", "Team", "bob");
+    w.remote.client_write(&["Team", "theirs.txt"], b"theirs");
+    look_at_both(&mut w, &mut e);
+    let hold = (ProblemKind::MountPlaceTaken, "Team".to_owned());
+    assert_eq!(listed(&e), vec![hold.clone()]);
+    w.fs.write(&["Club", "d", "g.txt"], b"g edited here");
+    w.fs.rename(&["Club", "d"], &["Team", "d"]);
+    w.remote.client_delete(&["Club", "d"]);
+    for _ in 0..3 {
+        look_at_both(&mut w, &mut e);
+    }
+    assert_eq!(
+        w.fs.read_file(&["Team", "d", "g.txt"]).as_deref(),
+        Some(&b"g edited here"[..]),
+        "it stays where the person put it"
+    );
+    let club = in_club(&w);
+    assert_eq!(
+        club.get("Club/d/g.txt").map(Vec::as_slice),
+        Some(&b"g edited here"[..]),
+        "{club:?}"
+    );
+    assert_eq!(listed(&e), vec![hold]);
+}
+
 /// Finding 5 of the second review of 2026-12-04, as the lead ruled it:
 /// the person edits a file of the share `Club` and moves it into a
 /// folder of theirs that is held out of sync (it stands at an arriving
