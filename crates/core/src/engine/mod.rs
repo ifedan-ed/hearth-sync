@@ -713,9 +713,10 @@ pub struct Engine<S: Store> {
     /// (`look_in_old_copies`); none when nothing of that is left to do. In
     /// memory: a start sets it from their listings.
     old_copy_look_ns: Option<i64>,
-    /// The rename of one of them may still be undone by a power cut: its
-    /// flush failed, and nothing else is done before it succeeds.
-    old_copy_unflushed: bool,
+    /// Those of them, by where they are kept, whose rename a power cut may
+    /// still undo: nothing else is done before it is flushed. In memory: a
+    /// start takes every one still to be looked through for such a one.
+    old_copies_unflushed: BTreeSet<crate::names::LocalPath>,
     /// The clock every timer above is read on (`timeline`).
     timeline: timeline::Timeline,
     /// A network change was reported: operations that back off are tried
@@ -834,7 +835,7 @@ impl<S: Store> Engine<S> {
             old_copy_retry_ns: None,
             old_copy_tries: BTreeMap::new(),
             old_copy_look_ns: None,
-            old_copy_unflushed: false,
+            old_copies_unflushed: BTreeSet::new(),
             timeline: timeline::Timeline::default(),
             retry_ops_now: false,
             lost_ops: BTreeSet::new(),
@@ -970,7 +971,7 @@ impl<S: Store> Engine<S> {
             }
             return Ok(self.worked_otherwise());
         }
-        if self.old_copy_unflushed {
+        if !self.old_copies_unflushed.is_empty() {
             return Ok(false);
         }
         // The person's answer to a mass-removal question: Hearth is read

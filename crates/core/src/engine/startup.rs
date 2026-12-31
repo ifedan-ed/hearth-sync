@@ -424,8 +424,10 @@ impl<S: Store> Engine<S> {
         }
         self.commit(b)?;
         // Stopped after such a rename: what is left to do comes first.
-        if !self.old_copies_to_look_through()?.is_empty() {
+        let moved = self.old_copies_to_look_through()?;
+        if !moved.is_empty() {
             self.old_copy_look_ns = Some(0);
+            self.old_copies_unflushed = moved.into_iter().map(|r| r.place).collect();
         }
         let known: std::collections::BTreeSet<crate::names::LocalPath> = self
             .store

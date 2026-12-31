@@ -875,9 +875,13 @@ impl<S: Store> Engine<S> {
     /// of nothing, which the next start takes back
     /// (`take_stock_of_recovered`), never a kept folder without one. The
     /// listing says that it is still to be looked through, until the rename
-    /// is durable and what went along is let go of. Only then: let go of
-    /// before, a stop with the folder still in its place left the person's
-    /// own files in it without their bases, and they were moved out of it.
+    /// is durable and what went along is let go of. What is known in the
+    /// folder only then: let go of before, a stop with the folder still in
+    /// its place left the person's own files in it without their bases, and
+    /// they were moved out of it. What no read has seen in it yet is let go
+    /// of with the record: only this look knows that it is there, and the
+    /// person may take the kept folder away before the next one. Should the
+    /// folder stay after all, Hearth's entry comes down again at its place.
     fn set_old_copy_aside(&mut self, env: &mut Env<'_>, folder: NodeId) -> EngineResult<OldCopy> {
         let Some(l) = self.store.node(folder)?.and_then(|r| r.local) else {
             return Ok(OldCopy::NotInTheWay);
@@ -920,9 +924,10 @@ impl<S: Store> Engine<S> {
             self.commit(b)?;
             return Ok(OldCopy::NotInTheWay);
         };
-        if let Err(why) = self.may_be_set_aside(env, &from)? {
-            return Ok(OldCopy::Stays(why));
-        }
+        let unread = match self.may_be_set_aside(env, &from)? {
+            Ok(unread) => unread,
+            Err(why) => return Ok(OldCopy::Stays(why)),
+        };
         let Some(name) = from.file_name().cloned() else {
             return Ok(OldCopy::NotInTheWay);
         };
@@ -946,7 +951,9 @@ impl<S: Store> Engine<S> {
             crate::plan::OLD_COPY_NOT_LOOKED_THROUGH.into(),
             now,
         )?;
-        self.commit(vec![record, listing])?;
+        let mut writes = self.let_go_of(&unread)?;
+        writes.extend([record, listing]);
+        self.commit(writes)?;
         self.make_durable()?;
         if let Err(e) = super::exec::looks::rename_looked(self.outside(env)?.fs, looked, &kept) {
             self.commit(vec![
@@ -955,6 +962,7 @@ impl<S: Store> Engine<S> {
             ])?;
             return Ok(OldCopy::Stays(e.to_string()));
         }
+        self.old_copies_unflushed.insert(kept);
         if self.flush_old_copies(env)? {
             self.old_copy_is_gone(env, folder)?;
             self.look_in_old_copies(env)?;
@@ -993,21 +1001,38 @@ impl<S: Store> Engine<S> {
     /// done before (`run`), so that a power cut that undoes the rename
     /// finds the folder still known as the old copy. Taken for gone, it
     /// stood in the way of its own share as a folder of the person's.
+    ///
+    /// Only a failure of the disk is waited for. A folder that is gone, is
+    /// no folder any more or may not be read will not be flushed however
+    /// often it is asked, and the device is not stopped for it.
     pub(super) fn flush_old_copies(&mut self, env: &mut Env<'_>) -> EngineResult<bool> {
         for r in self.old_copies_to_look_through()? {
-            match super::exec::flush_rename(self.outside(env)?, &r.original, &r.place) {
-                // A folder that is gone has no name to give back.
-                Ok(()) | Err(FsError::NotFound) => {}
-                Err(e) => {
-                    self.old_copy_unflushed = true;
-                    let next = self.timeline.now(env.clock).saturating_add(super::secs(60));
-                    self.old_copy_look_ns = Some(next);
-                    self.list_not_looked_through(env, r.place, &e.to_string())?;
-                    return Ok(false);
+            if !self.old_copies_unflushed.contains(&r.place) {
+                continue;
+            }
+            for dir in [r.place.parent(), r.original.parent()]
+                .into_iter()
+                .flatten()
+            {
+                match self.outside(env)?.fs.sync_dir(&dir) {
+                    Ok(())
+                    | Err(FsError::NotFound | FsError::NotAFolder | FsError::PermissionDenied) => {}
+                    Err(FsError::RootUnavailable) => {
+                        self.pause = Some(super::PauseReason::RootUnavailable);
+                        return Ok(false);
+                    }
+                    Err(e) => {
+                        let next = self.timeline.now(env.clock).saturating_add(super::secs(60));
+                        self.old_copy_look_ns = Some(next);
+                        self.list_not_looked_through(env, r.place, &e.to_string())?;
+                        return Ok(false);
+                    }
                 }
             }
+            self.old_copies_unflushed.remove(&r.place);
         }
-        self.old_copy_unflushed = false;
+        // One the person has taken away meanwhile has no row to go by.
+        self.old_copies_unflushed.clear();
         Ok(true)
     }
 
@@ -1021,8 +1046,9 @@ impl<S: Store> Engine<S> {
         self.old_copy_look_ns = None;
         for r in self.old_copies_to_look_through()? {
             let began = self.timeline.now(env.clock);
-            match self.let_go_of_what_went_along(env, &r.place)? {
-                Ok(mut writes) => {
+            match self.carried_into(env, &r.place)? {
+                Ok(late) => {
+                    let mut writes = self.let_go_of(&late)?;
                     writes.push(self.problem_write(
                         Subject::Path(r.place),
                         ProblemKind::Recovered,
@@ -1065,38 +1091,27 @@ impl<S: Store> Engine<S> {
         self.commit(vec![listing])
     }
 
-    /// The bases and pictures of what stands in the old copy kept at `kept`
-    /// and is pictured elsewhere (`look_in_old_copies`). A share that is
-    /// still given and was carried in keeps what is known of it: the scans
-    /// find its folder missing, which deletes nothing. The error: why it
-    /// must wait.
-    fn let_go_of_what_went_along(
-        &mut self,
-        env: &mut Env<'_>,
-        kept: &crate::names::LocalPath,
-    ) -> EngineResult<Result<Vec<Write>, String>> {
-        let late = match self.carried_into(env, kept)? {
-            Ok(late) => late,
-            Err(why) => return Ok(Err(why)),
-        };
+    /// Takes the bases and pictures of the items `carried` into an old copy
+    /// (`carried_into`) and of everything below them. An operation of one
+    /// is no reason to wait: it ends as for any item gone from its place,
+    /// while waiting for it here waited for itself, since an operation of a
+    /// missing item waits until the item is decided. A share that is still
+    /// given and was carried in keeps what is known of it: the scans find
+    /// its folder missing, which deletes nothing.
+    fn let_go_of(&mut self, carried: &[NodeId]) -> EngineResult<Vec<Write>> {
         let mut shares = Vec::new();
         for m in self.store.mounts()? {
-            if !m.has_left() && late.contains(&m.root_node) {
+            if !m.has_left() && carried.contains(&m.root_node) {
                 shares.extend(view::local_path(&self.store, m.root_node)?);
             }
         }
-        let in_flight = self.nodes_in_flight(&self.store.ops()?)?;
         let mut going = std::collections::BTreeSet::new();
-        for n in &late {
+        for n in carried {
             for inside in self.with_all_below(*n)? {
                 let at = view::local_path(&self.store, inside)?;
-                if at.is_some_and(|at| shares.iter().any(|s| at.0.starts_with(&s.0))) {
-                    continue;
+                if !at.is_some_and(|at| shares.iter().any(|s| at.0.starts_with(&s.0))) {
+                    going.insert(inside);
                 }
-                if in_flight.contains(&inside) {
-                    return Ok(Err("a file in it is still being worked on".into()));
-                }
-                going.insert(inside);
             }
         }
         let mut writes = Vec::new();
@@ -1105,10 +1120,10 @@ impl<S: Store> Engine<S> {
             writes.push(Write::DelSynced(*n));
             self.leave_missing(*n, &mut writes)?;
         }
-        for n in late.iter().filter(|n| going.contains(n)) {
+        for n in carried.iter().filter(|n| going.contains(n)) {
             self.remove_local_subtree(*n, &mut writes, &mut removed)?;
         }
-        Ok(Ok(writes))
+        Ok(writes)
     }
 
     /// `set_old_copy_aside`, not before its next try is due. A folder with
@@ -1157,13 +1172,14 @@ impl<S: Store> Engine<S> {
         Ok(!free.is_empty())
     }
 
-    /// Whether the folder at `from` may be set aside as it stands now. The
+    /// Whether the folder at `from` may be set aside as it stands now, with
+    /// what the person carried into it that no read has seen yet. The
     /// error: why it must stay for now.
     fn may_be_set_aside(
         &mut self,
         env: &mut Env<'_>,
         from: &crate::names::LocalPath,
-    ) -> EngineResult<Result<(), String>> {
+    ) -> EngineResult<Result<Vec<NodeId>, String>> {
         for other in self.store.mounts()? {
             if !other.has_left() && self.is_below(other.root_node, from)? {
                 return Ok(Err("another shared folder is inside it".into()));
@@ -1179,8 +1195,8 @@ impl<S: Store> Engine<S> {
             Ok(nodes) => nodes,
             Err(why) => return Ok(Err(why)),
         };
-        for n in carried_in {
-            for inside in self.with_all_below(n)? {
+        for n in &carried_in {
+            for inside in self.with_all_below(*n)? {
                 if self.is_mount_root(inside)? {
                     return Ok(Err("another shared folder is inside it".into()));
                 }
@@ -1189,7 +1205,7 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        Ok(Ok(()))
+        Ok(Ok(carried_in))
     }
 
     /// Whether the store pictures the node at `top` or below.
@@ -2653,6 +2669,10 @@ impl<S: Store> Engine<S> {
             return Ok(WaitOutcome::Paused(p.clone()));
         }
         if self.hello.is_none() {
+            return Ok(WaitOutcome::NotAsked);
+        }
+        // Nor does it come before the flush of an old copy's rename (`run`).
+        if !self.old_copies_unflushed.is_empty() {
             return Ok(WaitOutcome::NotAsked);
         }
         // R24 (b): not even the wait comes before a replaced file's check.

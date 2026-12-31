@@ -1000,7 +1000,7 @@ fn kept_folders_deleted(w: &mut World) -> bool {
     let Some(f) = kept else {
         return false;
     };
-    let top: Vec<String> = f.path.0[..4].iter().map(|n| n.display()).collect();
+    let top: Vec<String> = f.path.0[..4].iter().map(crate::names::LocalName::display).collect();
     let top: Vec<&str> = top.iter().map(String::as_str).collect();
     w.fs.remove(&top);
     true
@@ -1019,7 +1019,11 @@ fn an_operation_on_a_file_carried_in_at_the_rename_does_not_hold_the_deletes() {
         for restart in [false, true] {
             for steps in 0..24 {
                 let told = format!("{how}, restart {restart}, {steps} steps");
-                let now = if how == "moved" { "own2.txt" } else { "own.txt" };
+                let now = if how == "moved" {
+                    "own2.txt"
+                } else {
+                    "own.txt"
+                };
                 let (mut w, mut e) = withdrawn_beside_own_files(14_500);
                 let at = crate::names::LocalPath::from_strs;
                 if how == "moved" {
@@ -1207,7 +1211,12 @@ fn still_syncs(w: &mut World, e: &mut Engine<MemStore>, told: &str) {
         let _ = step_or_wake(w, e);
     }
     let sent = w.remote.read_path(&["later.txt"]);
-    assert_eq!(sent.as_deref(), Some(&b"later"[..]), "{told}: {:?}", listed(e));
+    assert_eq!(
+        sent.as_deref(),
+        Some(&b"later"[..]),
+        "{told}: {:?}",
+        listed(e)
+    );
 }
 
 /// Finding 3 (b): the flush failed, the program stopped, and the folder the
@@ -1220,15 +1229,14 @@ fn an_old_place_that_cannot_be_flushed_any_more_does_not_stop_the_device() {
         w.fs.unflushable.extend(team.parent());
         assert!(until_set_aside(&mut w, &mut e), "{how}");
         w.fs.unflushable.clear();
-        match how {
-            "no right" => w.fs.denied.extend(team.parent()),
-            _ => {
-                w.fs.rename(&["Projects"], &["Old projects"]);
-                if how == "a file" {
-                    w.fs.write(&["Projects"], b"a note");
-                } else {
-                    w.fs.symlink(&["Projects"], "Old projects");
-                }
+        if how == "no right" {
+            w.fs.denied.extend(team.parent());
+        } else {
+            w.fs.rename(&["Projects"], &["Old projects"]);
+            if how == "a file" {
+                w.fs.write(&["Projects"], b"a note");
+            } else {
+                w.fs.symlink(&["Projects"], "Old projects");
             }
         }
         e = restarted(e);
