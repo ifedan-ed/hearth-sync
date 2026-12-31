@@ -456,6 +456,60 @@ fn until_interrupted(w: &mut World, e: &mut Engine<MemStore>) {
     assert!(until(w, e, |_, e| interrupted(e)), "never interrupted");
 }
 
+/// Steps until the other item has left the interrupted one's place.
+fn until_its_place_is_free(w: &mut World, e: &mut Engine<MemStore>) {
+    let mut turns = 0;
+    while w.remote.id_at(&["Team", "x.txt"]).is_some() {
+        turns += 1;
+        assert!(turns < 5_000, "the other item never left");
+        if step_or_wake(w, e) != crate::engine::StepOutcome::Worked {
+            w.clock.advance(60_000_000_000);
+        }
+    }
+    assert!(interrupted(e), "still under the transient name");
+}
+
+/// The second review: the looks at the share's folder are answered "in
+/// use" for a while. The circle waits, not begun, begun or interrupted, and
+/// goes on after.
+#[test]
+fn e146_a_circle_whose_looks_are_in_use_waits() {
+    let mut wrong = Vec::new();
+    for stage in ["not begun", "begun", "interrupted"] {
+        let (mut w, mut e, _) = crossed_in_the_journal(false);
+        match stage {
+            "not begun" => {}
+            "begun" => {
+                let from = moves(&w);
+                assert!(until(&mut w, &mut e, |w, _| moves(w) > from));
+            }
+            _ => {
+                until_interrupted(&mut w, &mut e);
+                until_its_place_is_free(&mut w, &mut e);
+            }
+        }
+        w.fs.refuse_calls
+            .push(("stat", crate::fs::FsError::InUse));
+        let from = w.fs.calls.len();
+        for _ in 0..60 {
+            let _ = step_or_wake(&mut w, &mut e);
+        }
+        let looks = w.fs.calls[from..].iter().filter(|c| **c == "stat").count();
+        assert!(looks > 2, "{stage}: {looks} looks");
+        if !planned(&e, OpKind::SwapRemote) {
+            wrong.push(format!("{stage}: dropped"));
+        }
+        w.fs.refuse_calls.clear();
+        go_on(&mut w, &mut e);
+        if w.remote.read_path(&["Team", "x.txt"]).as_deref() != Some(b"home's own")
+            || w.remote.files() != w.fs.user_files()
+        {
+            wrong.push(how_it_ended(&w, &e, stage));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The review of E146, 3: home's file waits under the transient name, the
 /// other item has left its place, and the person's own folder stands at
 /// the share's place with the file in it: it does not go into the share.
@@ -463,15 +517,7 @@ fn until_interrupted(w: &mut World, e: &mut Engine<MemStore>) {
 fn e146_an_interrupted_item_is_not_sent_from_the_persons_own_folder() {
     let (mut w, mut e, _) = crossed_in_the_journal(false);
     until_interrupted(&mut w, &mut e);
-    let mut turns = 0;
-    while w.remote.id_at(&["Team", "x.txt"]).is_some() {
-        turns += 1;
-        assert!(turns < 5_000, "the other item never left");
-        if step_or_wake(&mut w, &mut e) != crate::engine::StepOutcome::Worked {
-            w.clock.advance(60_000_000_000);
-        }
-    }
-    assert!(interrupted(&e), "still under the transient name");
+    until_its_place_is_free(&mut w, &mut e);
     w.fs.rename(&["Team", "x.txt"], &["x.tmp"]);
     w.fs.remove(&["Team", "theirs.txt"]);
     w.fs.remove(&["Team"]);
