@@ -6,6 +6,41 @@ much and why, and what would bring it in. Nothing here is a release-build
 figure on a reference machine yet (that is step 3, on GitHub's runners and
 a laptop per OS).
 
+## 2026-12-16: the look at a mount's folder before a write from it (E102; branch engine-folder-not-the-mounts; counts, not times)
+
+Before a planned upload, a new file's or folder's creation, or a move
+is sent for an item that stands in a mount's folder (a share, a team
+folder, outside storage; never home), the step looks at that mount's
+folder (`Engine::mounts_folder_above_not_its_own`). Not measured; the
+cost by reading:
+
+- An upload in pieces looks again before each piece and its finish: a
+  step that sends one chunk makes one look (since 2026-12-31).
+- In the store: a walk up the item's folders to the mount's folder,
+  one row read per level.
+- On the disk, on a volume with birth times (ext4, APFS, NTFS, btrfs):
+  one `stat` of the mount's folder per such write. For n new files in
+  a share that is n more `stat` calls beside the n uploads.
+- On a volume without birth times (NFS, some FUSE volumes), where a
+  folder is known by what it holds: that `stat` and one listing of the
+  mount's top folder per such write. For n new files made directly at
+  the top of a share that is n listings of a folder of at least n
+  entries: n squared entries read. For files made deeper in the share
+  it is n listings of the top folder only, whatever it holds.
+- Considered and not done: keeping the answer for the rest of a pass.
+  A kept answer is the stale belief this look exists to refuse: the
+  person may replace the folder between two steps of one pass, and the
+  first write after that is the one that must not go. A cheaper sign
+  that the folder is unchanged since it was last read (its own change
+  time) was not used either: the looks do not rest on change times,
+  which some volumes do not keep (NTFS through some drivers; the
+  review of the looks, 2026-12-15).
+- If the squared case is met in use (a first upload of a very large
+  flat folder at the top of a share on NFS), the remedy is a held name
+  in the disk layer (a folder handle kept open by the engine, asked
+  whether it is still the folder at the path), which Mac and Windows
+  need for `at_name` as well.
+
 ## 2026-12-15: the looks through `at_name` (branch engine-looks; counts, not times)
 
 The looks before a request to Hearth now ask one function what a read

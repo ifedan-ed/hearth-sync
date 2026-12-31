@@ -16,6 +16,7 @@ mod delta_review4;
 mod delta_review5;
 mod e100_moved_into_own_folder_at_a_removed_shares_place;
 mod e101_unreadable_folder_removed;
+mod e102_folder_no_longer_the_mounts;
 mod e109_stopped_before_the_record;
 mod e112_deleted_in_a_folder_moved_to_a_taken_place;
 mod e116_folder_removed_while_an_answer_is_out;

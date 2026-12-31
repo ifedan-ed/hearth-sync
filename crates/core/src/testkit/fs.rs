@@ -243,6 +243,10 @@ pub struct FakeFs {
     /// move, as with any write. For tests of an edit that lands between
     /// the engine's look at a file and its rename to a temporary name (I2).
     pub edit_after_call: Option<(&'static str, Vec<u8>)>,
+    /// What the person does just before the engine's call of this number
+    /// (counted in `calls`, as `fail_at`), once: a change that lands
+    /// between two calls of one step.
+    pub person_acts_at: Option<(usize, fn(&mut FakeFs))>,
     /// The next read of a file at or below this path returns its first
     /// byte altered, once; the file itself keeps its bytes (a fault of
     /// the disk or its driver on the way to the engine, as the
@@ -306,6 +310,7 @@ impl FakeFs {
             unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
             edit_after_call: None,
+            person_acts_at: None,
             bitrot_next_read_under: None,
             bitrot_mask: 0x5a,
             durability: None,
@@ -737,6 +742,13 @@ impl FakeFs {
 
     fn check_fault(&mut self, name: &'static str) -> FsResult<()> {
         self.calls.push(name);
+        if self
+            .person_acts_at
+            .is_some_and(|(at, _)| at + 1 == self.calls.len())
+            && let Some((_, act)) = self.person_acts_at.take()
+        {
+            act(self);
+        }
         if let Some((at, _)) = &self.fail_at
             && *at + 1 == self.calls.len()
             && let Some((_, e)) = self.fail_at.take()

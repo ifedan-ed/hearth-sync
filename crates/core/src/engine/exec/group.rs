@@ -196,6 +196,12 @@ impl Group {
         self.parked.contains_key(&op)
     }
 
+    /// Whether the answer to this operation's grouped call is in hand, not
+    /// yet read by its step: that step takes it in and sends nothing.
+    pub(in crate::engine) fn has_answer(&self, op: OpId) -> bool {
+        self.answers.contains_key(&op)
+    }
+
     /// Whether nothing is held (between steps, always).
     pub(in crate::engine) fn is_empty(&self) -> bool {
         !self.gathering && self.parked.is_empty() && self.asks.is_empty() && self.answers.is_empty()

@@ -95,25 +95,63 @@ struct Scene {
     name: &'static str,
     /// The change, made after the first sync.
     change: fn(&mut World),
+    /// What comes before the change, with the engine going: a step of
+    /// the person's that the engine has taken into its journal and not
+    /// yet sent when the change is made.
+    before: Option<fn(&mut World, &mut Engine<MemStore>)>,
+    /// Whether the scene ends with a folder of the person's held out of
+    /// sync (listed), so that the disk and Hearth differ at rest as they
+    /// should. The ends are compared all the same.
+    ends_held: bool,
+}
+
+/// The person moves `full/a.txt` into the share `team`, and the engine
+/// runs until that move is in its journal, not yet sent.
+fn a_move_into_the_share_journalled(w: &mut World, e: &mut Engine<MemStore>) {
+    use crate::store::Store;
+    w.fs.rename(&["full", "a.txt"], &["team", "a.txt"]);
+    e.notify(Event::WatcherOverflow);
+    let mut steps = 0;
+    while !e
+        .store()
+        .ops()
+        .expect("readable")
+        .iter()
+        .any(|o| o.kind == crate::tree::OpKind::MoveRemote)
+    {
+        steps += 1;
+        assert!(steps < BOUND, "the move was never planned");
+        if step_or_wake(w, e) != crate::engine::StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+        }
+    }
 }
 
 /// The scenes: one for every way the engine changes the disk.
-const SCENES: [Scene; 17] = [
+const SCENES: [Scene; 19] = [
     Scene {
         name: "an empty folder moved into a share",
         change: |w| w.remote.client_move(&["empty"], &["team", "sub", "moved"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a full folder moved into a share",
         change: |w| w.remote.client_move(&["full"], &["team", "sub", "moved"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "an empty folder moved inside home",
         change: |w| w.remote.client_move(&["empty"], &["other", "moved"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a full folder renamed",
         change: |w| w.remote.client_move(&["full"], &["renamed"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file moved to another folder",
@@ -121,18 +159,26 @@ const SCENES: [Scene; 17] = [
             w.remote
                 .client_move(&["full", "a.txt"], &["other", "a2.txt"]);
         },
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a folder renamed by case alone",
         change: |w| w.remote.client_move(&["full"], &["FULL"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file renamed by case alone",
         change: |w| w.remote.client_move(&["full", "a.txt"], &["full", "A.txt"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a folder made, with a file in it",
         change: |w| w.remote.client_write(&["new", "n.txt"], b"new file"),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file replaced",
@@ -140,14 +186,20 @@ const SCENES: [Scene; 17] = [
             w.remote
                 .client_write(&["full", "a.txt"], b"a, second version");
         },
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file deleted",
         change: |w| w.remote.client_delete(&["full", "a.txt"]),
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a folder deleted with what it holds",
         change: |w| w.remote.client_delete(&["full"]),
+        before: None,
+        ends_held: false,
     },
     // The scenes below have the person's change beside Hearth's: the
     // person's item steps aside as a conflict copy, or is looked at under
@@ -159,6 +211,8 @@ const SCENES: [Scene; 17] = [
             w.remote
                 .client_write(&["full", "a.txt"], b"a, second version");
         },
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file edited here and deleted on Hearth",
@@ -166,6 +220,8 @@ const SCENES: [Scene; 17] = [
             w.fs.write(&["full", "a.txt"], b"a, the person's version");
             w.remote.client_delete(&["full", "a.txt"]);
         },
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a file made here where Hearth makes a folder",
@@ -174,6 +230,8 @@ const SCENES: [Scene; 17] = [
             w.remote
                 .client_write(&["clash", "in.txt"], b"in the folder");
         },
+        before: None,
+        ends_held: false,
     },
     Scene {
         name: "a folder made here where Hearth makes a file",
@@ -181,6 +239,8 @@ const SCENES: [Scene; 17] = [
             w.fs.write(&["clash", "mine.txt"], b"the person's file");
             w.remote.client_write(&["clash"], b"Hearth's file");
         },
+        before: None,
+        ends_held: false,
     },
     // E95, the lead's ruling of 2026-12-15: Hearth's edited file steps
     // aside on Hearth for the person's folder (the scene of its review,
@@ -199,6 +259,8 @@ const SCENES: [Scene; 17] = [
             w.fs.mkdir_all(&["full", "a.txt"]);
             w.fs.write(&["full", "a.txt", "in.txt"], b"in the person's folder");
         },
+        before: None,
+        ends_held: false,
     },
     // A folder that steps aside on the disk, and an empty one: after a
     // cut between its rename and its record, a volume without birth
@@ -214,6 +276,37 @@ const SCENES: [Scene; 17] = [
             w.fs.remove(&["kept", "held.txt"]);
             w.fs.mkdir_all(&["kept", "held.txt"]);
         },
+        before: None,
+        ends_held: false,
+    },
+    // A move into a share in the journal, not yet sent, when the person
+    // removes the share's folder and makes a folder of their own at its
+    // place (theirs, E70): the journalled move must not go out, whatever
+    // call fails and whether or not anything is told before the retry
+    // (E102). The file put into their folder is held there with it
+    // (E100); the file removed with the share's folder comes back.
+    Scene {
+        name: "a move into a share journalled, then the file put into the person's own folder at the share's place",
+        change: |w| {
+            w.fs.rename(&["team", "a.txt"], &["a.txt"]);
+            w.fs.remove(&["team", "sub"]);
+            w.fs.remove(&["team"]);
+            w.fs.mkdir_all(&["team"]);
+            w.fs.rename(&["a.txt"], &["team", "a.txt"]);
+        },
+        before: Some(a_move_into_the_share_journalled),
+        ends_held: true,
+    },
+    Scene {
+        name: "a move into a share journalled, then the share's folder removed with the file and the person's own made",
+        change: |w| {
+            w.fs.remove(&["team", "a.txt"]);
+            w.fs.remove(&["team", "sub"]);
+            w.fs.remove(&["team"]);
+            w.fs.mkdir_all(&["team"]);
+        },
+        before: Some(a_move_into_the_share_journalled),
+        ends_held: true,
     },
 ];
 
@@ -240,6 +333,16 @@ fn start(seed: u64, v: Volume) -> (World, Engine<MemStore>) {
     w.remote.client_write(&["full", "b.txt"], b"b");
     settle(&mut w, &mut e);
     assert_converged(&w, &e);
+    (w, e)
+}
+
+/// The start of a scene: `start`, and what the scene has come before its
+/// change.
+fn prepared(seed: u64, v: Volume, scene: &Scene) -> (World, Engine<MemStore>) {
+    let (mut w, mut e) = start(seed, v);
+    if let Some(before) = scene.before {
+        before(&mut w, &mut e);
+    }
     (w, e)
 }
 
@@ -412,18 +515,22 @@ struct Uncut {
 
 /// The scene uncut.
 fn uncut(seed: u64, v: Volume, scene: &Scene) -> Uncut {
-    let (mut w, mut e) = start(seed, v);
-    let first = w.fs.calls.len();
+    let (mut w, mut e) = prepared(seed, v, scene);
     let from = w.remote.log.len();
     let written = e.store().writes_applied();
     (scene.change)(&mut w);
+    // After the change: a rename of the person's is a call of the disk
+    // too, and not one of the engine's to cut.
+    let first = w.fs.calls.len();
     e.notify(Event::WatcherOverflow);
     e.notify(Event::RemoteHint);
     rest(&mut w, &mut e);
     let last = w.fs.calls.len();
     let writes = usize::try_from(e.store().writes_applied() - written).expect("few writes");
     come_to_rest(&mut w, &mut e);
-    assert_converged(&w, &e);
+    if !scene.ends_held {
+        assert_converged(&w, &e);
+    }
     Uncut {
         first,
         last,
@@ -466,7 +573,7 @@ fn stopped_keeping(
     keep: Option<usize>,
 ) -> Option<(End, usize)> {
     use crate::store::Store;
-    let (mut w, mut e) = start(seed, v);
+    let (mut w, mut e) = prepared(seed, v, scene);
     let from = w.remote.log.len();
     (scene.change)(&mut w);
     e.notify(Event::WatcherOverflow);
@@ -484,7 +591,9 @@ fn stopped_keeping(
     }
     let mut e = Engine::new(store, World::config(v.rules)).expect("valid settings");
     come_to_rest(&mut w, &mut e);
-    assert_converged(&w, &e);
+    if !scene.ends_held {
+        assert_converged(&w, &e);
+    }
     Some((end_of(&w, &e, from), pending))
 }
 
@@ -504,7 +613,7 @@ enum AfterCut {
 /// The scene with the disk's call `at` failing, then going on as `after`
 /// says.
 fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, after: AfterCut) -> End {
-    let (mut w, mut e) = start(seed, v);
+    let (mut w, mut e) = prepared(seed, v, scene);
     let from = w.remote.log.len();
     (scene.change)(&mut w);
     e.notify(Event::WatcherOverflow);
@@ -532,8 +641,21 @@ fn cut(seed: u64, v: Volume, scene: &Scene, at: usize, after: AfterCut) -> End {
         }
     };
     come_to_rest(&mut w, &mut e);
-    assert_converged(&w, &e);
+    if !scene.ends_held {
+        assert_converged(&w, &e);
+    }
     end_of(&w, &e, from)
+}
+
+/// Whether a scene is not run on a volume. The scenes that end with the
+/// person's own folder held at a share's place need the volume to tell
+/// that folder from the share's: without birth times a folder made
+/// again at the place under the same number is taken for the share's
+/// (the limit docs/core-design.md states for such volumes), the scene
+/// then ends another way, and the order of two requests in it differs
+/// from run to run.
+fn skipped(scene: &Scene, v: Volume) -> bool {
+    scene.ends_held && !v.birth_times
 }
 
 /// The seed of a scene on a volume: every pair has its own.
@@ -560,6 +682,9 @@ fn every_disk_act_cut_at_every_call_ends_as_uncut() {
     let mut runs = 0_usize;
     for (s, scene) in SCENES.iter().enumerate() {
         for (i, v) in VOLUMES.iter().enumerate() {
+            if skipped(scene, *v) {
+                continue;
+            }
             let seed = seed_of(s, i);
             let wanted = uncut(seed, *v, scene);
             assert!(
@@ -599,6 +724,9 @@ fn every_step_stopped_at_every_write_ends_as_uncut() {
     let mut runs = 0_usize;
     for (s, scene) in SCENES.iter().enumerate() {
         for (i, v) in VOLUMES.iter().enumerate() {
+            if skipped(scene, *v) {
+                continue;
+            }
             let seed = seed_of(s, i);
             let wanted = uncut(seed, *v, scene);
             assert!(wanted.writes > 0, "{}: the scene writes rows", scene.name);

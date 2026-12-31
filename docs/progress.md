@@ -2,6 +2,17 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2026-12-31: E102 brought to main (branch write-target-check)
+
+The look at the mount's folder before a write (built 2026-12-16, below),
+merged onto main with E144. New against that branch: an answer in hand is
+taken in, a write with its answer lost is settled before it is dropped, an
+upload in pieces is looked at before each piece and its finish, and the
+step out of a removed folder (E124, later than that branch) is not held.
+Scenes: `tests/e102_*` and the second half of
+`tests/grouped_unread_answers.rs`, where the share's folder is replaced
+before every single call of the disk in the step that sends.
+
 ## 2026-12-24: the device's own writes, given up too early (E117 to E123)
 
 The soak of b5b8bde0 failed in its third round of two hours: a folder the
@@ -584,6 +595,78 @@ type of the core changed.
   (186,649 engine steps, 88,493 requests): no seed of the range meets
   the change, in either direction. The model was expected to differ
   where it still holds the withdrawn rule; in these sets it did not.
+
+## 2026-12-18: E102 failed lookup verified (engine-folder-not-the-mounts)
+
+The failed-lookup test from d776b285 failed against e8ab2844 on the
+Dell: a move was sent when disk call 2 failed. On d776b285 all four
+E102 tests passed. Applied the four formatting changes; workspace fmt
+and core clippy (all targets, warnings denied) passed. This does not
+resolve the model-only finding at seed 163371.
+
+## 2026-12-16: E102, a journalled write is not sent from the person's own folder at a share's place (branch engine-folder-not-the-mounts, on engine-folder-gone and engine-held-after-removal)
+
+From the review of E100, note 5, at the lead's word. Built against the
+contract at the `CONTRACT` pin (unchanged). No public type of the core
+changed.
+
+- The fault (on main too): a move into a share, or an upload in it,
+  in the journal; the person removes the share's folder, makes their
+  own at its place and puts the file in it; the step runs again before
+  any read (no word from the watcher, or a call of the disk failed and
+  nothing was told before the retry). The move, or the upload, went
+  out: the file in the person's own folder was in the share.
+- The fix (docs/decisions.md): the step looks at the mount's folder
+  above the item before an upload, a creation or a move is sent
+  (`mounts_folder_above_not_its_own`, `sends_what_stands_in_a_mounts_folder`,
+  crates/core/src/engine/exec.rs), drops the operation when that folder
+  is no longer the mount's own, and has the folder above read.
+- Tests: crates/core/src/tests/e102_folder_no_longer_the_mounts.rs (a
+  move and an upload, the rules of ext4, APFS and NTFS; without the
+  guard `move` and `create_file` are sent). The cut matrix has the
+  reader's two scenes for good (a scene may now have a step that comes
+  before its change with the engine going, and may end held), on the
+  three volumes with birth times: before the fix, with call 5 failing
+  and nothing told, the move went out on all three.
+- The second reading of E100, note 8: a journalled move also went out
+  with no cut at all, after the person carried the file on into a
+  folder of their own and removed the share's folder, and the read saw
+  it. The guard above does not see that (the file no longer stands in
+  the share's folder); the move's step now also asks that the item
+  still stands at the place the move was planned to
+  (`op_move_remote`), and plans again when a read has found it
+  elsewhere. Test
+  `e102_a_journalled_move_is_not_sent_after_the_file_was_carried_on_and_the_shares_folder_removed`
+  (with the guard alone `move` is sent).
+- The two listing differences of those scenes are ended by E99, which
+  is why this branch stands on engine-folder-gone; it stands on
+  engine-held-after-removal for the scenes' uncut end (E100).
+- The matrix's uncut run now counts the disk's calls from after the
+  change: a rename by the person in a scene's change is a call too,
+  and was taken for one of the engine's to cut (never met).
+- The set, on the test machine, with main 5b2be38 merged in: fmt and
+  clippy clean, core 1,104 passed (6 ignored) with the cut matrices,
+  the simulator's tests with the model all passed, quick 0 to 199: 0
+  failed, no difference from its list. A fresh range, 163000 to
+  163399: 7 of 400 fail; six are main's with the same lines (163001,
+  163041, 163097, 163203, 163253, 163305), and one is not main's:
+  163371, the model alone ("no second upload of a content whose first
+  upload was answered"; the world and the engine's own judge pass).
+  Read: the guard never fires in that seed. With the guard made to
+  look at the disk and never drop anything, the seed fails the same
+  way, step for step. The guard's looks are calls of the disk, the
+  scenario's faults are numbered by such calls, and the scenario's
+  crash now falls between an upload's answer and its record; the
+  engine then sends the upload again, as main does whenever a crash
+  falls there. So it is main's behaviour reached by another timing,
+  and the model's finding to class, not an operation this branch
+  drops. The simulator's tests, quick and the fresh range ran before
+  one format hunk and the move of one check into a function of its
+  own (for a function's length); fmt, clippy and the core ran again
+  after them. The totals differ from main's (186,635 engine steps and
+  88,496 requests here, 186,649 and 88,493 there), not traced seed by
+  seed.
+
 ## 2026-12-16: E100 after its review (branch engine-held-after-removal)
 
 Approved by its second reader at the third reading, on the head with
