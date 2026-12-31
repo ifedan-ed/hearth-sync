@@ -78,10 +78,21 @@ fn edited_and_sent_once(w: &mut World, e: &mut Engine<MemStore>, new: bool, id: 
     w.fs.write(&["Team", file(new)], LATER);
     e.notify(Event::WatcherOverflow);
     go_on(w, e);
-    assert_converged(w, e);
     conflict_copies(w).is_empty()
+        && w.remote.files() == w.fs.user_files()
         && w.remote.id_at(&["Team", file(new)]).as_ref() == Some(id)
         && w.remote.read_path(&["Team", file(new)]).as_deref() == Some(LATER)
+}
+
+fn how_it_ended(w: &World, e: &Engine<MemStore>, what: &str) -> String {
+    let listed = e.observe().expect("observable").problems;
+    let listed: Vec<_> = listed.iter().map(|p| (p.kind, &p.path)).collect();
+    let (here, there) = (w.fs.user_files(), w.remote.files());
+    format!(
+        "{what}: here {:?}, on Hearth {:?}, {listed:?}",
+        here.keys(),
+        there.keys()
+    )
 }
 
 /// Point 1: the scan has noted the share's folder gone when the write's
@@ -104,7 +115,7 @@ fn e146_a_lost_answer_is_settled_also_once_a_scan_noted_the_shares_folder_gone()
                 w.fs.remove(&["Team"]);
                 w.fs.rename(&["Team.tmp"], &["Team"]);
                 if !edited_and_sent_once(&mut w, &mut e, new, &id) {
-                    wrong.push(format!("{what}: {:?}", conflict_copies(&w).keys()));
+                    wrong.push(how_it_ended(&w, &e, &what));
                 }
             }
         }
@@ -128,7 +139,7 @@ fn e146_a_lost_answer_is_settled_also_when_the_look_at_the_shares_folder_is_refu
                 }
                 w.fs.denied.clear();
                 if !edited_and_sent_once(&mut w, &mut e, new, &id) {
-                    wrong.push(format!("{what}: {:?}", conflict_copies(&w).keys()));
+                    wrong.push(how_it_ended(&w, &e, &what));
                 }
             }
         }
@@ -176,9 +187,9 @@ fn until(
 fn e146_an_edit_partly_sent_is_not_finished_into_a_share_whose_folder_was_removed() {
     let before = b"the share's big file";
     let edit: Vec<u8> = (0..2_000u32).map(|i| (i % 251) as u8).collect();
+    let mut wrong = Vec::new();
     for own in [false, true] {
         let mut met = 0;
-        let mut wrong = Vec::new();
         for steps in 0..12 {
             let what = format!("own {own}, {steps} steps on");
             let (mut w, mut e) = sending_in_pieces(146_002);
@@ -222,8 +233,8 @@ fn e146_an_edit_partly_sent_is_not_finished_into_a_share_whose_folder_was_remove
             assert_nothing_lost(&w, &[&edit]);
         }
         assert!(met > 0, "own {own}: always whole before the share stopped");
-        assert!(wrong.is_empty(), "{wrong:#?}");
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Point 3: a new folder in the share is carried home before it was made
@@ -268,7 +279,8 @@ fn e146_a_new_folder_carried_home_is_not_made_in_the_share() {
 fn crossed(seed: u64) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = scene(seed, VolumeRules::LINUX);
     w.remote.client_write(&["x.txt"], b"home's own");
-    w.remote.client_write(&["Team", "x.txt"], b"the share's own");
+    w.remote
+        .client_write(&["Team", "x.txt"], b"the share's own");
     e.notify(Event::RemoteHint);
     settle(&mut w, &mut e);
     w.fs.rename(&["x.txt"], &["x.tmp"]);

@@ -444,6 +444,10 @@ pub struct Engine<S: Store> {
     /// the second (`exec::IN_USE_BEFORE_LISTING`). In memory, as the hash
     /// mismatches are: a restart costs one more try.
     in_use: BTreeMap<NodeId, u32>,
+    /// How many times in a row a write of an item was turned back because
+    /// the folder at its mount's place is not the mount's own
+    /// (`Engine::not_the_mounts_folder`). In memory, as `in_use` is.
+    not_own_in_a_row: BTreeMap<NodeId, u32>,
     hash_tries: BTreeMap<NodeId, u32>,
     /// How many times in a row a read of its folder found a file
     /// changed again before it was in sync (a step turned back by the
@@ -785,6 +789,7 @@ impl<S: Store> Engine<S> {
             unread: BTreeMap::new(),
             refused_reads: BTreeSet::new(),
             in_use: BTreeMap::new(),
+            not_own_in_a_row: BTreeMap::new(),
             hash_tries: BTreeMap::new(),
             changed_again: BTreeMap::new(),
             held_up_outside: BTreeSet::new(),

@@ -169,6 +169,19 @@ impl<S: Store> Engine<S> {
         if m.verify {
             return self.swap_verify(env, &op, m);
         }
+        // The circle is the person's only while every item of it stands in
+        // a folder that is still its mount's (E98, E102; E146). Not begun,
+        // it is planned again; begun, it goes back, so that no item stays
+        // under the transient name.
+        if let Some(f) = self.swap_folders_not_their_own(env, &op, &members)? {
+            if members[0].at == SwapAt::From || matches!(f.failure, Failure::Retry { .. }) {
+                return fail(f);
+            }
+            for n in f.rescan {
+                self.scan_queue.entry(n).or_insert(false);
+            }
+            return self.swap_turn_back(op, None);
+        }
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
@@ -205,6 +218,25 @@ impl<S: Store> Engine<S> {
                 self.swap_turn_back(op, Some(refusal))
             }
         }
+    }
+
+    /// Why the circle may not go on, when an item of it is of a mount whose
+    /// folder the person removed, or stands in one that is not its mount's.
+    fn swap_folders_not_their_own(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        members: &[SwapMemberRow],
+    ) -> EngineResult<Option<Fail>> {
+        for m in members {
+            if self.in_a_removed_mount(m.node)? {
+                return Ok(Some(Fail::replan()));
+            }
+            if let Some(f) = self.not_the_mounts_folder(env, op, m.node)? {
+                return Ok(Some(f));
+            }
+        }
+        Ok(None)
     }
 
     /// Turns the operation back (R53 point 4), keeping its first refusal

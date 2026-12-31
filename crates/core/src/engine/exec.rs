@@ -378,11 +378,16 @@ impl<S: Store> Engine<S> {
         env: &mut Env<'_>,
         n: NodeId,
     ) -> EngineResult<MountsFolder> {
-        let mut cur = self
-            .store
-            .node(n)?
-            .and_then(|r| r.local)
-            .and_then(|l| l.parent);
+        // An item with no picture here stands where Hearth has it.
+        let rec = self.store.node(n)?;
+        let mut cur = match rec.map(|r| (r.local, r.remote)) {
+            Some((Some(l), _)) => l.parent,
+            Some((None, Some(r))) => match &r.parent {
+                Some(p) => self.store.node_by_remote(p)?,
+                None => None,
+            },
+            _ => None,
+        };
         // No tree is deeper than its nodes; the bound only ends a walk
         // through pictures that are not a tree.
         for _ in 0..10_000 {
@@ -417,6 +422,54 @@ impl<S: Store> Engine<S> {
             });
         }
         Ok(MountsFolder::Own)
+    }
+
+    /// The failure of a step of `op` that is not to send what stands on the
+    /// device at the place of `n`, when the folder of the mount there is
+    /// not known to be the mount's own (`mounts_folder_above_not_its_own`).
+    /// The folder above it is read.
+    ///
+    /// Where that read cannot be made, nothing tells of the person's
+    /// folder and the item is planned the same again: from the second time
+    /// in a row on, the write waits, longer each time (E146).
+    fn not_the_mounts_folder(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        n: NodeId,
+    ) -> EngineResult<Option<Fail>> {
+        Ok(match self.mounts_folder_above_not_its_own(env, n)? {
+            MountsFolder::Own => {
+                self.not_own_in_a_row.remove(&n);
+                None
+            }
+            MountsFolder::NotOwn(folder) => {
+                let above = self.folder_above(folder)?;
+                let times = self.not_own_in_a_row.entry(n).or_insert(0);
+                *times = times.saturating_add(1);
+                let mut f = Fail::replan();
+                if *times > 1 && op.attempt == 0 && op.state == OpState::Planned {
+                    let s = 1u64 << (*times - 1).min(30);
+                    let after_s = Some(s.min(self.cfg.backoff_cap_ms / 1000));
+                    f = Fail::new(Failure::Retry { after_s });
+                }
+                Some(f.rescan(above).rescan(self.root))
+            }
+            // The look failed: the step fails as any step the disk refused
+            // does (tried again after its wait, listed if it goes on), and
+            // the folder above is read meanwhile. A write that may have
+            // reached Hearth is settled before it is listed (E146).
+            MountsFolder::NotKnown(folder, e) => {
+                let above = self.folder_above(folder)?;
+                let listed = matches!(classify_fs(&e), Failure::WaitForChange(..));
+                let f = if listed && (possibly_made(op) || has_session(op)) {
+                    Fail::replan()
+                } else {
+                    Fail::fs(&e)
+                };
+                Some(f.rescan(above))
+            }
+        })
     }
 
     /// The folder the folder `n` stands in on the device.
@@ -962,12 +1015,21 @@ impl<S: Store> Engine<S> {
         // they removed the share's folder, and took the file from a
         // share that keeps neither trash nor versions (E98, the
         // simulator's seed 144215; I3 by the world).
-        if op.state == OpState::Planned
-            && writes_to_hearth(op.kind)
+        //
+        // It fails as a step whose item is not as planned (E146): a write
+        // that may have reached Hearth unheard is settled first, and an
+        // upload partly sent when the folder went is given up. A circle
+        // looks at each of its items itself (`swap_forward_step`): dropped
+        // here half way, it left one under its transient name.
+        if matches!(
+            op.state,
+            OpState::Planned | OpState::Transferring | OpState::Finishing
+        ) && writes_to_hearth(op.kind)
+            && op.kind != OpKind::SwapRemote
+            && !self.group.has_answer(op.id)
             && self.in_a_removed_mount(op.node)?
         {
-            self.runtime.remove(&op.id);
-            return self.commit(vec![Write::DelOp(op.id), Write::MarkDirty(op.node)]);
+            return self.after_outcome(env, &op, Outcome::Fail(Box::new(Fail::replan())));
         }
         // E102: nor is a write sent from what stands in a mount's folder
         // when the folder at that place is no longer the mount's own, nor
@@ -987,20 +1049,7 @@ impl<S: Store> Engine<S> {
         ) && sends_what_stands_in_a_mounts_folder(op.kind)
             && !self.group.has_answer(op.id)
         {
-            let failed = match self.mounts_folder_above_not_its_own(env, op.node)? {
-                MountsFolder::Own => None,
-                MountsFolder::NotOwn(folder) => {
-                    let above = self.folder_above(folder)?;
-                    Some(Fail::replan().rescan(above).rescan(self.root))
-                }
-                // The look failed: the step fails as any step the disk
-                // refused does (tried again after its wait, listed if it
-                // goes on), and the folder above is read meanwhile.
-                MountsFolder::NotKnown(folder, e) => {
-                    let above = self.folder_above(folder)?;
-                    Some(Fail::fs(&e).rescan(above))
-                }
-            };
+            let failed = self.not_the_mounts_folder(env, &op, op.node)?;
             if let Some(f) = failed {
                 return self.after_outcome(env, &op, Outcome::Fail(Box::new(f)));
             }
@@ -4035,7 +4084,11 @@ impl<S: Store> Engine<S> {
             // the device's own (8.5). Still joining or open: the session
             // is aborted before the node is planned again (R26, through
             // `fail_op`).
+            // Not for a new file let go of (`let_go_of`): what Hearth made
+            // of it is nobody's here, and its entry counted as an answer
+            // that cannot be true (E146).
             if op.state == OpState::Finishing
+                && (op.kind == OpKind::Upload || op.target_name.is_some())
                 && let Some(expect) = op.expect_hash
             {
                 let session = self.session_id(&op)?;
@@ -5048,6 +5101,15 @@ impl<S: Store> Engine<S> {
         // folder Hearth holds at the planned name with it.
         let at_target = l.parent == op.target_parent
             && l.name.as_str().map(to_nfc).as_deref() == Some(&*to_nfc(&name));
+        // Carried into another mount since the plan, it is not made in the
+        // one it left (E146). Moved within its mount it is made as planned,
+        // and its move follows.
+        if !at_target
+            && let (Some(here), Some(planned)) = (l.parent, op.target_parent)
+            && self.rec(here)?.map(|r| r.mount) != self.rec(planned)?.map(|r| r.mount)
+        {
+            return fail(Fail::replan());
+        }
         // A folder the device has seen renamed since the plan to a name
         // Hearth refuses is never made under the old one: it is planned
         // again, and listed for its name (the simulator's seed 23595:
@@ -6818,6 +6880,11 @@ impl<S: Store> Engine<S> {
         else {
             return fail(Fail::replan());
         };
+        // The folder that takes its name must be the share's still, not one
+        // in a folder of the person's own at the share's place (E146).
+        if let Some(f) = self.not_the_mounts_folder(env, op, op.node)? {
+            return fail(f);
+        }
         let taken: std::collections::BTreeSet<String> = self
             .store
             .remote_children(&parent)?
