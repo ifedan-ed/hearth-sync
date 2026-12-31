@@ -161,6 +161,7 @@ impl<S: Store> Engine<S> {
             unread,
             refused_reads,
             in_use,
+            not_own_in_a_row,
             hash_tries,
             changed_again,
             held_up_outside,
@@ -207,7 +208,7 @@ impl<S: Store> Engine<S> {
         if let Void::Item(n) = what {
             blocked_on.retain(|_, holder| *holder != *n);
         }
-        let of_the_disk: [&mut dyn Keyed<NodeId>; 15] = [
+        let of_the_disk: [&mut dyn Keyed<NodeId>; 16] = [
             scan_queue,
             missing,
             parked,
@@ -215,6 +216,7 @@ impl<S: Store> Engine<S> {
             unread,
             refused_reads,
             in_use,
+            not_own_in_a_row,
             hash_tries,
             changed_again,
             held_up_outside,
@@ -326,6 +328,7 @@ mod tests {
             e.parked.insert(n);
             e.refused_reads.insert(n);
             e.in_use.insert(n, 1);
+            e.not_own_in_a_row.insert(n, 1);
             e.hash_tries.insert(n, 1);
             e.changed_again.insert(n, 1);
             e.held_up_outside.insert(n);
@@ -375,6 +378,7 @@ mod tests {
         note(e.parked.contains(&n), "parked");
         note(e.refused_reads.contains(&n), "refused_reads");
         note(e.in_use.contains_key(&n), "in_use");
+        note(e.not_own_in_a_row.contains_key(&n), "not_own_in_a_row");
         note(e.hash_tries.contains_key(&n), "hash_tries");
         note(e.changed_again.contains_key(&n), "changed_again");
         note(e.held_up_outside.contains(&n), "held_up_outside");
@@ -454,6 +458,7 @@ mod tests {
                 "ignored",
                 "ignored_names",
                 "in_use",
+                "not_own_in_a_row",
                 "parked",
                 "plan_listed",
                 "refused_reads",
