@@ -488,8 +488,7 @@ fn e146_a_circle_whose_looks_are_in_use_waits() {
                 until_its_place_is_free(&mut w, &mut e);
             }
         }
-        w.fs.refuse_calls
-            .push(("stat", crate::fs::FsError::InUse));
+        w.fs.refuse_calls.push(("stat", crate::fs::FsError::InUse));
         let from = w.fs.calls.len();
         for _ in 0..60 {
             let _ = step_or_wake(&mut w, &mut e);

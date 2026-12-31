@@ -241,7 +241,10 @@ impl<S: Store> Engine<S> {
             if self.in_a_removed_mount(m.node)? {
                 return Ok(Some(Fail::replan()));
             }
-            if let Some(f) = self.not_the_mounts_folder(env, op, m.node)? {
+            if let Some(mut f) = self.not_the_mounts_folder(env, op, m.node)? {
+                // Not counted as an item in use: the second in a row
+                // dropped the circle where it stood (E146).
+                f.in_use = false;
                 return Ok(Some(f));
             }
         }
@@ -830,6 +833,7 @@ impl<S: Store> Engine<S> {
         // E146): it waits on, listed.
         if let Some(mut f) = self.not_the_mounts_folder(env, op, op.node)? {
             f.failure = Failure::Retry { after_s: None };
+            f.in_use = false;
             return fail(f);
         }
         let Some(condition) = move_condition(m.condition.as_ref()) else {
