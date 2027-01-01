@@ -1596,7 +1596,8 @@ fn a_copy_made_here_names_its_original() {
 #[test]
 fn a_copy_made_here_leaves_the_list_once_settled() {
     let (mut rig, copy) = edited_on_both_sides("notes.txt");
-    rig.fs().rename(&["Docs", "notes.txt"], &["Docs", "plan.txt"]);
+    rig.fs()
+        .rename(&["Docs", "notes.txt"], &["Docs", "plan.txt"]);
     rig.hint(&["Docs"]);
     rig.settle();
     assert_eq!(rig.report().originals[0].original, "Docs/plan.txt");
@@ -1611,7 +1612,8 @@ fn a_copy_made_here_leaves_the_list_once_settled() {
     assert_eq!(rig.report().originals, Vec::new());
     assert_eq!(rig.report().conflicts, vec![copy.clone()]);
     let name = copy.trim_start_matches("Docs/").to_owned();
-    rig.fs().rename(&["Docs", name.as_str()], &["Docs", "notes.txt"]);
+    rig.fs()
+        .rename(&["Docs", name.as_str()], &["Docs", "notes.txt"]);
     rig.hint(&["Docs"]);
     rig.settle();
     assert_eq!(rig.report().conflicts, Vec::<String>::new());
