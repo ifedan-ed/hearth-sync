@@ -242,8 +242,18 @@ fn changes_on_hearth_leave_the_link_alone() {
     );
     assert!(held(&e, "docs").is_some(), "{:?}", listed(&e));
 
-    w.remote.client_delete(&["a.txt"]);
-    w.remote.client_delete(&["docs"]);
+    w.remote.client_move(&["a.txt"], &["z.txt"]);
+    w.remote.client_move(&["docs"], &["papers"]);
+    a_day_later(&mut w, &mut e);
+    assert!(w.fs.exists(&["a.txt"]) && w.fs.exists(&["docs"]));
+    assert!(!w.fs.exists(&["z.txt"]) && !w.fs.exists(&["papers"]));
+    assert_eq!(
+        hearth(&w),
+        ["other/d.txt", "papers/b.txt", "papers/new.txt", "z.txt"]
+    );
+
+    w.remote.client_delete(&["z.txt"]);
+    w.remote.client_delete(&["papers"]);
     a_day_later(&mut w, &mut e);
     assert!(w.fs.exists(&["a.txt"]) && w.fs.exists(&["docs"]));
     let kinds: Vec<_> = listed(&e).into_iter().map(|(p, k, _)| (p, k)).collect();
@@ -387,4 +397,90 @@ fn a_file_hearth_renames_to_the_name_of_a_link_waits_for_it() {
     assert!(listed(&e).is_empty(), "{:?}", listed(&e));
     assert_converged(&w, &e);
     assert_eq!(w.fs.read_file(&["link"]).as_deref(), Some(&b"a"[..]));
+}
+
+/// What Hearth deletes while a disk is mounted over it, or while it is a
+/// placeholder, is deleted here once it is there again: the old files were
+/// under the disk all the time and went up again as new ones. What the
+/// person changed or made in it meanwhile survives, as any edit does.
+#[test]
+fn what_hearth_deletes_under_a_mounted_disk_is_deleted_once_it_is_off() {
+    let covers: [fn(&mut World, bool); 2] = [
+        |w, on| w.fs.set_covered(&["docs"], on),
+        |w, on| w.fs.set_placeholder(&["docs"], on),
+    ];
+    for cover in covers {
+        for (changed, start) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (mut w, mut e) = world(12);
+            cover(&mut w, true);
+            a_day_later(&mut w, &mut e);
+            w.remote.client_delete(&["docs"]);
+            a_day_later(&mut w, &mut e);
+            let all = listed(&e);
+            assert!(
+                all.iter()
+                    .any(|(p, _, why)| p == "docs" && why.starts_with("deleted on Hearth")),
+                "{all:?}"
+            );
+            if start {
+                let cfg = e.config().clone();
+                e = Engine::new(e.into_store(), cfg).expect("valid settings");
+                a_day_later(&mut w, &mut e);
+            }
+            cover(&mut w, false);
+            if changed {
+                w.fs.write(&["docs", "in", "c.txt"], b"edited out of sight");
+                w.fs.write(&["docs", "new.txt"], b"made out of sight");
+            }
+            a_day_later(&mut w, &mut e);
+            assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+            assert_converged(&w, &e);
+            if changed {
+                let want = ["a.txt", "docs/in/c.txt", "docs/new.txt", "other/d.txt"];
+                assert_eq!(hearth(&w), want, "start: {start}");
+                assert_eq!(
+                    w.remote.read_path(&["docs", "in", "c.txt"]).as_deref(),
+                    Some(&b"edited out of sight"[..])
+                );
+            } else {
+                assert!(!w.fs.exists(&["docs"]), "start: {start}");
+                assert_eq!(hearth(&w), ["a.txt", "other/d.txt"], "start: {start}");
+            }
+        }
+    }
+}
+
+/// Where a name in another case is the same name, a link holds it too:
+/// against Hearth's new file, and in a synced folder's place.
+#[test]
+fn a_link_in_another_case_holds_the_name() {
+    for volume in [VolumeRules::WINDOWS, VolumeRules::MACOS] {
+        let (mut w, mut e) = setup(13, volume);
+        for (path, bytes) in FILES {
+            w.remote.client_write(path, bytes);
+        }
+        settle(&mut w, &mut e);
+        w.fs.symlink(&["Link"], "/mnt/big");
+        w.fs.remove(&["docs"]);
+        w.fs.symlink(&["DOCS"], "/mnt/docs");
+        a_day_later(&mut w, &mut e);
+        assert_eq!(hearth(&w), ALL);
+        w.remote.client_write(&["link"], b"from Hearth");
+        a_day_later(&mut w, &mut e);
+        let want = ["a.txt", "docs/b.txt", "docs/in/c.txt", "link", "other/d.txt"];
+        assert_eq!(hearth(&w), want);
+        let all = listed(&e);
+        assert!(
+            all.iter().any(|(_, k, _)| *k == ProblemKind::NameClash),
+            "{all:?}"
+        );
+        assert!(held(&e, "docs").is_some(), "{all:?}");
+        w.fs.remove(&["Link"]);
+        a_day_later(&mut w, &mut e);
+        assert_eq!(
+            w.fs.read_file(&["link"]).as_deref(),
+            Some(&b"from Hearth"[..])
+        );
+        assert_eq!(hearth(&w), want);
+    }
 }

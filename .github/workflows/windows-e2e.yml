@@ -6,7 +6,8 @@
 # killed and resumed), kill (killed again and again while both write),
 # inuse (files and a folder held open by a program while Hearth changes
 # them), placeholder (a file and a folder that another program turns into
-# placeholders where they stand), network (the line cut and held), signout.
+# placeholders where they stand), link (a folder moved away with a junction
+# left in its place), network (the line cut and held), signout.
 #
 # Hearth is built from the public mirror of its main branch on a Linux
 # runner (its server program; the web app is not needed by these runs, so
@@ -124,7 +125,7 @@ jobs:
             --bin "$(winpath "$GITHUB_WORKSPACE/target/release/hearth-sync.exe")" \
             --work "$(winpath "$RUNNER_TEMP/e2e/work")" \
             --relay --files 300 --large-mib 64 --kills 6 --cuts 6 --settle-timeout 600 \
-            --stage basic --stage conflict --stage large --stage inuse --stage placeholder --stage kill --stage network --stage signout \
+            --stage basic --stage conflict --stage large --stage inuse --stage placeholder --stage link --stage kill --stage network --stage signout \
             || status=$?
           if [ "$status" != 0 ]; then
             echo "--- the server's log (last lines) ---"

@@ -2172,16 +2172,21 @@ class Run:
         log("placeholder: passed")
 
     def stage_link(self, a, b):
-        """A synced folder moved out of a's folder, a link to it left in its
-        place. Nothing leaves Hearth or b, and it syncs on once it is back."""
+        """A synced folder moved out of a's folder, a link to it (on Windows
+        a junction) left in its place. Nothing leaves Hearth or b, and it syncs on once it is back."""
         log("link: a folder on a moved away, with a link left in its place")
         names = [os.path.join("linked", *n) for n in (("a.txt",), ("in", "b.txt"))]
         held = {n: self.write(a, n, size=5000) for n in names}
         self.settle([a, b])
         here = os.path.join(a.root, "linked")
         away = os.path.join(self.work, "moved-away")
-        os.rename(here, away)
-        os.symlink(away, here)
+        person_moves(os.rename, here, away)
+        if os.name == "nt":
+            # A junction: any account may make one.
+            import _winapi
+            _winapi.CreateJunction(away, here)
+        else:
+            os.symlink(away, here)
         for turn in range(2):
             self.wait_listed(a, "linked", kind="Denied")
             # The rest syncs, a delete too; meanwhile more time passes than
@@ -2196,7 +2201,7 @@ class Run:
             for n, digest in held.items():
                 if not os.path.exists(os.path.join(b.root, n)) or file_sha(os.path.join(b.root, n)) != digest:
                     raise Failure("b lost or changed %s, whose folder is a link on a" % n)
-            if not os.path.islink(here):
+            if not os.path.samefile(here, away):
                 raise Failure("the link on a is gone")
             if turn == 0:
                 log("link: the same after a start of a")
@@ -2204,7 +2209,7 @@ class Run:
                 a.start()
         log("link: the folder is put back")
         os.unlink(here)
-        os.rename(away, here)
+        person_moves(os.rename, away, here)
         self.settle([a, b])
         self.write(a, names[0], size=7000)
         self.settle([a, b])
