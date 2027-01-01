@@ -68,6 +68,26 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/full"
           dd if=/dev/zero of="$RUNNER_TEMP/full/filler" bs=4k 2>/dev/null || true
           echo "HEARTH_FS_FULL_DIR=$RUNNER_TEMP/full" >> "$GITHUB_ENV"
+      # Volumes sync must refuse (crates/fs/tests/real_disk_probe.rs).
+      - name: A FAT volume, an exFAT volume and a network share
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          # One virtual disk a file system, and a share of this machine.
+          $dirs = @()
+          foreach ($v in @(@{fs="fat32"; at="R"; mb=600}, @{fs="exfat"; at="S"; mb=600})) {
+            $file = "$env:RUNNER_TEMP\$($v.fs).vhdx"
+            @("create vdisk file=`"$file`" maximum=$($v.mb) type=expandable", "select vdisk file=`"$file`"",
+              "attach vdisk", "create partition primary", "format fs=$($v.fs) quick", "assign letter=$($v.at)") |
+              Set-Content -Encoding ascii "$env:RUNNER_TEMP\vol.txt"
+            diskpart /s "$env:RUNNER_TEMP\vol.txt"
+            if ($LASTEXITCODE) { exit 1 }
+            $dirs += "$($v.at):\"
+          }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\shared" | Out-Null
+          New-SmbShare -Name hearthtest -Path "$env:RUNNER_TEMP\shared" -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Null
+          $dirs += "\\localhost\hearthtest"
+          "HEARTH_FS_NO_SWAP_DIRS=$($dirs -join ';')" >> $env:GITHUB_ENV
       - name: Tests
         env:
           PROPTEST_CASES: "2048"
@@ -85,3 +105,7 @@ jobs:
         run: |
           ulimit -c 0 || true
           cargo test -p hearth-sync-fs --tests --locked --no-fail-fast -- --ignored
+      - name: Sync does not start on a volume that cannot swap
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: cargo test -p hearth-sync-fs --test real_disk_probe --locked -- --ignored

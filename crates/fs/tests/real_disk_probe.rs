@@ -15,7 +15,9 @@
 //!   volume without birth times that `HEARTH_FS_NOBIRTH_DIR` names (an
 //!   ext2 image with 128-byte inodes, which the workflow prepares), and on
 //!   a full volume that `HEARTH_FS_FULL_DIR` names.
-//! - On Windows again, on the system drive.
+//! - On Windows again, on the system drive; and, ignored unless asked for,
+//!   in the folders `HEARTH_FS_NO_SWAP_DIRS` names (FAT, exFAT, a network
+//!   share, which the workflow prepares), where sync must not start.
 //!
 //! Every probe is followed by a check that its scratch folder is gone:
 //! after a probe that ended well, one that failed, one that panicked
@@ -191,6 +193,38 @@ mod on_the_system_drive {
             super::Where::SystemDrive,
             "on the system drive",
         );
+    }
+}
+
+#[cfg(windows)]
+mod on_volumes_that_cannot_swap {
+    use super::{folder_in, probe, say, scratch_left, volume_type};
+
+    /// Each volume is refused, whether the probe cannot finish there or
+    /// the engine finds no rules in what it measured; the words are
+    /// printed.
+    #[test]
+    #[ignore = "needs HEARTH_FS_NO_SWAP_DIRS, folders on FAT, exFAT or a share, `;` between them; run with -- --ignored"]
+    fn sync_does_not_start_there() {
+        let dirs = std::env::var_os("HEARTH_FS_NO_SWAP_DIRS")
+            .expect("HEARTH_FS_NO_SWAP_DIRS is not set (.github/workflows/ci.yml prepares it)");
+        for dir in std::env::split_paths(&dirs) {
+            let folder = folder_in(&dir);
+            let label = volume_type(folder.path());
+            match probe(folder.path()) {
+                Err(e) => say(&format!("{label}: the probe stopped: {e}")),
+                Ok(facts) => {
+                    for line in facts.record().lines() {
+                        say(&format!("{label}: probe: {}", line.replace('\t', " = ")));
+                    }
+                    match hearth_sync_core::names::VolumeRules::from_facts(&facts) {
+                        Ok(rules) => panic!("{label}: sync would start: {rules:?}"),
+                        Err(e) => say(&format!("{label}: refused for `{}`: {}", e.fact, e.why)),
+                    }
+                }
+            }
+            assert!(!scratch_left(folder.path()), "{label}: the scratch folder");
+        }
     }
 }
 
