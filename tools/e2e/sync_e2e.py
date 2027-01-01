@@ -1937,7 +1937,7 @@ class Run:
         for i in range(6):
             self.write(a, os.path.join(CONFLICTS, "doc-%d.txt" % i), size=2000 + i, in_place=False)
         self.settle([a, b])
-        before = sum(self.conflicts_seen.get(d.name, 0) for d in (a, b))
+        before = {p for d in (a, b) for p in (d.status() or {}).get("conflicts", [])}
         # From here the stage checks this folder itself: where the two
         # versions of a file end up is the client's choice of name.
         self.self_checked.add(CONFLICTS)
@@ -1979,9 +1979,12 @@ class Run:
                 raise Failure("%s is gone" % what)
         if any(p.startswith(os.path.join(CONFLICTS, "doc-5")) for p in here):
             raise Failure("a file deleted on both sides came back")
-        total = sum(len((d.status() or {}).get("conflicts", [])) for d in (a, b)) - before
-        if total != 2:
-            raise Failure("expected 2 conflict copies made in all, the devices report %d" % total)
+        # Each device lists the copies it made and those that arrived.
+        for d in (a, b):
+            made = set((d.status() or {}).get("conflicts", [])) - before
+            want = {p.replace(os.sep, "/") for p in here if "(conflict " in p}
+            if len(want) != 2 or made != want:
+                raise Failure("expected %s to list the 2 conflict copies %s, it lists %s" % (d.name, sorted(want), sorted(made)))
         # Checked: from now on this folder is held to what it is, like
         # every other (nothing in it may be lost in a later stage).
         old_files, old_folders = self.expected.under(CONFLICTS)
