@@ -59,8 +59,8 @@ use hearth_sync_core::fs::Fs;
 use hearth_sync_core::ids::{Kind, MountId, NodeId};
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
-use hearth_sync_core::store::{MetaKey, Store, StoreError};
-use hearth_sync_core::tree::OpKind;
+use hearth_sync_core::store::{MetaKey, Store, StoreError, StoreResult};
+use hearth_sync_core::tree::{ConflictRow, OpKind};
 use hearth_sync_core::view::local_node_at;
 use hearth_sync_core::volume::{Volume, VolumeFacts, changed_message};
 use hearth_sync_fs::linux::watch::Timing;
@@ -75,8 +75,8 @@ use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
 use crate::received::Received;
 use crate::status::{
-    Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
-    TRANSFERS_SHOWN, TransferLine,
+    Direction, FolderLine, MassChangeLine, MountLine, OriginalLine, ProblemLine, State,
+    StatusReport, StopKind, TRANSFERS_SHOWN, TransferLine,
 };
 
 /// The shortest an idle turn of the loop lasts when no news arrived.
@@ -365,6 +365,21 @@ fn stop_kind(reason: &PauseReason) -> StopKind {
         PauseReason::TempFolderUnreadable(_) => StopKind::TempFolderUnreadable,
         PauseReason::VolumeChanged(_) => StopKind::VolumeChanged,
     }
+}
+
+/// Where the original of a conflict copy this client made is on this
+/// device; none when that is not certain. An item set aside under a
+/// copy's name itself has only its own node in the record, and a folder is
+/// not the other version of a file.
+fn original_path(store: &dyn Store, c: &ConflictRow) -> StoreResult<Option<String>> {
+    let is_file = |node| -> StoreResult<bool> {
+        let local = store.node(node)?.and_then(|r| r.local);
+        Ok(local.is_some_and(|l| l.kind == Kind::File))
+    };
+    if c.node == c.copy || !is_file(c.node)? || !is_file(c.copy)? {
+        return Ok(None);
+    }
+    Ok(hearth_sync_core::view::local_path(store, c.node)?.map(|p| p.display()))
 }
 
 /// A path from the root as the person types it, as names.
@@ -1444,10 +1459,24 @@ impl<S: Store> Host<S> {
         let (files, folders) = self.engine()?.synced_counts()?;
         let engine = self.engine()?;
         let mut conflicts = Vec::new();
+        let mut originals = Vec::new();
         for c in engine.conflict_copies()? {
-            let path =
-                hearth_sync_core::view::local_path(engine.store(), c.copy).map_err(Fault::Store)?;
-            conflicts.push(path.map_or(c.name, |p| p.display()));
+            let store = engine.store();
+            // The record stays after the person has settled it.
+            let Some(copy) = crate::received::copy_path(store, c.copy).map_err(Fault::Store)?
+            else {
+                continue;
+            };
+            if conflicts.contains(&copy) {
+                continue;
+            }
+            if let Some(original) = original_path(store, &c).map_err(Fault::Store)? {
+                originals.push(OriginalLine {
+                    copy: copy.clone(),
+                    original,
+                });
+            }
+            conflicts.push(copy);
         }
         // Beside the copies made here, those other devices made.
         for path in self.received.listed(engine.store()).map_err(Fault::Store)? {
@@ -1488,6 +1517,7 @@ impl<S: Store> Host<S> {
                 })
                 .collect(),
             conflicts,
+            originals,
             recovered: o.recovered.len() as u64,
             ignored: o.ignored,
             mass_change: o
@@ -1614,6 +1644,7 @@ impl<S: Store> Host<S> {
             mounts: Vec::new(),
             problems: Vec::new(),
             conflicts: Vec::new(),
+            originals: Vec::new(),
             recovered: 0,
             ignored: 0,
             mass_change: Vec::new(),

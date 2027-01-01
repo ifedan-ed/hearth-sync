@@ -162,7 +162,7 @@ impl Received {
 /// marker); none otherwise. Read anew at every use, so a copy renamed to
 /// resolve it, or a number that names another item (a database deleted
 /// by hand, I12), is never listed.
-fn copy_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<String>> {
+pub(crate) fn copy_path(store: &dyn Store, node: NodeId) -> StoreResult<Option<String>> {
     let named = store
         .node(node)?
         .and_then(|r| r.local)

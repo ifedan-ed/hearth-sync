@@ -2,6 +2,16 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2027-01-01: status names a conflict copy's original (branch conflict-originals)
+
+Hearth Desktop's "Keep This Copy" read the original's name from the copy's,
+where a long name is cut, and could take an unrelated file for it. `status`
+now carries the original of each copy this client made (`originals`), by
+node, where both are files on the device; none for a copy that arrived from
+another device. A copy made here that the person has renamed or removed
+leaves the list, as a received one did. `received.rs` has the same rule for
+both.
+
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 
 The look at the mount's folder before a write (built 2026-12-16, below),
