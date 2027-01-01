@@ -5,7 +5,7 @@
 # a throwaway Hearth from a built server program, on a PostgreSQL 18 and a
 # Valkey from Homebrew that run in WORK on ports of their own, with one
 # account made for the run; then sync_e2e.py with two devices on this Mac.
-# The three are stopped at the end, the small volume taken out; WORK stays
+# The three are stopped at the end, the volumes made taken out; WORK stays
 # (a run's own folder inside it goes when it passed).
 #
 # SERVER_FOLDER holds hearth-arm64 and hearth-amd64 (built for macOS) and
@@ -34,7 +34,9 @@ cleanup() {
   trap '' TERM INT HUP
   [ "${#pids[@]}" = 0 ] || kill "${pids[@]}" 2>/dev/null || true
   "$pgbin/pg_ctl" -D "$work/pg" -m immediate stop >/dev/null 2>&1 || true
-  [ ! -d "$work/small" ] || hdiutil detach -force "$work/small" >/dev/null 2>&1 || true
+  for disk in small files; do
+    [ ! -d "$work/$disk" ] || hdiutil detach -force "$work/$disk" >/dev/null 2>&1 || true
+  done
 }
 trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
@@ -48,6 +50,17 @@ export PGPASSWORD; PGPASSWORD=$(cat "$work/pg.password")
 "$(brew --prefix valkey)/bin/valkey-server" --port "$kvport" --bind 127.0.0.1 --save '' --appendonly no \
   --dir "$work" > "$work/valkey.log" 2>&1 &
 pids+=($!)
+
+# disk NAME SIZE FILE-SYSTEM: a volume of its own at WORK/NAME.
+disk() {
+  hdiutil create -quiet -size "$2" -type SPARSE -fs "$3" -volname "$1" "$work/$1.sparseimage"
+  mkdir "$work/$1"
+  hdiutil attach -quiet -nobrowse -mountpoint "$work/$1" "$work/$1.sparseimage"
+}
+# Hearth runs on Linux, where two names that differ in case are two: on the
+# Mac's own volume it would take a file renamed in its case for its own
+# obstacle. Its files are kept on a volume that tells them apart.
+disk files 20g "Case-sensitive APFS"
 
 head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$work/master.key"
 export PUBLIC_URL="http://localhost:$port" LISTEN="127.0.0.1:$port"
@@ -67,9 +80,7 @@ secret > "$work/password"
 
 if [ "$#" = 0 ]; then
   # The engine keeps 1 GiB of a volume free: 2 GiB leave room for some.
-  hdiutil create -quiet -size 2g -type SPARSE -fs APFS -volname small "$work/small.sparseimage"
-  mkdir "$work/small"
-  hdiutil attach -quiet -nobrowse -mountpoint "$work/small" "$work/small.sparseimage"
+  disk small 2g APFS
   set -- --relay --files 300 --large-mib 64 --kills 6 --cuts 6 --settle-timeout 600 \
     --small-volume "$work/small" --stage basic --stage conflict --stage large --stage kill \
     --stage network --stage diskfull --stage spelling --stage signout

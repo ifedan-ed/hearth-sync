@@ -969,6 +969,8 @@ fn note_20_the_watcher_never_watches_through_a_link() {
         }),
     )
     .unwrap();
+    // macOS may tell what was made just before the start: not meant here.
+    told_within(&rx, Duration::from_millis(600));
     // A link made while it runs, too.
     std::os::unix::fs::symlink(&outside, root.join("later-link")).unwrap();
     assert!(hints(&rx, &WatchEvent::Folder(LocalPath::root())));
