@@ -214,7 +214,10 @@ mod on_volumes_that_cannot_swap {
             match probe(folder.path()) {
                 Err(e) => {
                     say(&format!("{label}: the probe stopped: {e}"));
-                    assert!(e.0.contains("NTFS"), "{label}: the person is told what to do");
+                    assert!(
+                        e.0.contains("NTFS"),
+                        "{label}: the person is told what to do"
+                    );
                 }
                 Ok(facts) => {
                     for line in facts.record().lines() {
