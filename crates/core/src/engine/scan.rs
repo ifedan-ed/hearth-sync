@@ -2665,9 +2665,7 @@ impl<S: Store> Engine<S> {
                 "another program, such as data deduplication, holds what is in it now".to_owned()
             } else {
                 let at = view::local_path(&self.store, top)?.map_or_default(|p| p.display());
-                format!(
-                    "another program, such as data deduplication, holds what is in {at:?} now"
-                )
+                format!("another program, such as data deduplication, holds what is in {at:?} now")
             };
             words.push((n, why));
         }
