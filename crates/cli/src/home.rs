@@ -88,7 +88,7 @@ fn io(what: &str, path: &Path, e: &std::io::Error) -> CliError {
 
 impl Home {
     /// The home at `dir`, or the default one: `.local/share/hearth-sync`
-    /// in the person's home folder (Linux), `hearth-sync` in the person's
+    /// in the person's home folder (Linux, macOS), `hearth-sync` in the person's
     /// local application data (Windows, `%LOCALAPPDATA%`).
     pub(crate) fn locate(dir: Option<&Path>) -> CliResult<Home> {
         let dir = match dir {

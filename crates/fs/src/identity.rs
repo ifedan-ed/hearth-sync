@@ -59,6 +59,11 @@ fn link_target(path: &Path) -> String {
 #[cfg(target_os = "linux")]
 pub(crate) use imp::{STATX_FIELDS, from_statx};
 
+/// The one conversion of a macOS stat answer into `Meta`, for `MacFs`
+/// (`macos`), which looks relative to its held folders.
+#[cfg(target_os = "macos")]
+pub(crate) use imp::from_stat;
+
 /// The one conversion of what Windows says of an item into `Meta`, for
 /// `WindowsFs`, which looks relative to its held folders.
 #[cfg(windows)]
@@ -137,56 +142,65 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     use std::io;
-    use std::os::macos::fs::MetadataExt as _;
-    use std::os::unix::fs::MetadataExt as _;
     use std::path::Path;
 
     use hearth_sync_core::fs::{EntryKind, Meta};
     use hearth_sync_core::ids::FileId;
+    use rustix::fs::{FileType, Stat};
+    use rustix::io::Errno;
 
     use super::{link_target, ns};
 
-    /// One `lstat`. macOS has a birth time field for every item; a volume
-    /// that keeps none answers zero there, which is reported as none (no
-    /// file was made in the first nanosecond of 1970). Not proven on a
-    /// real volume without birth times: the test runners have none.
+    /// One `lstat`.
     pub(super) fn read(path: &Path) -> io::Result<Option<Meta>> {
-        let md = match std::fs::symlink_metadata(path) {
-            Ok(md) => md,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(None);
-            }
-            Err(e) => return Err(e),
+        let st = match rustix::fs::lstat(path) {
+            Ok(st) => st,
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+            Err(e) => return Err(e.into()),
         };
-        let ft = md.file_type();
-        let kind = if ft.is_file() {
-            EntryKind::File
-        } else if ft.is_dir() {
-            EntryKind::Folder
-        } else if ft.is_symlink() {
-            EntryKind::Symlink(link_target(path))
-        } else {
-            EntryKind::Special
+        let kind = match FileType::from_raw_mode(st.st_mode) {
+            FileType::RegularFile => EntryKind::File,
+            FileType::Directory => EntryKind::Folder,
+            FileType::Symlink => EntryKind::Symlink(link_target(path)),
+            _ => EntryKind::Special,
         };
-        let birth = (md.st_birthtime(), md.st_birthtime_nsec());
-        Ok(Some(Meta {
-            size: if kind == EntryKind::File { md.len() } else { 0 },
+        Ok(Some(from_stat(&st, kind, device(&st))))
+    }
+
+    /// The device an item is on, as the number `read` tells volumes apart
+    /// by.
+    fn device(st: &Stat) -> u64 {
+        u64::from(st.st_dev.cast_unsigned())
+    }
+
+    /// The engine's `Meta` of one stat answer, with the kind and the
+    /// volume the caller decided: `MacFs` makes an item on another device
+    /// `Special`, and names its volume by the volume's own id, since the
+    /// device number changes from one start of the machine to the next.
+    ///
+    /// macOS has a birth time field for every item; a volume that keeps
+    /// none answers zero there, which is reported as none (no file was
+    /// made in the first nanosecond of 1970). Not proven on a real volume
+    /// without birth times: the test runners have none.
+    pub(crate) fn from_stat(st: &Stat, kind: EntryKind, volume: u64) -> Meta {
+        let birth = (st.st_birthtime, st.st_birthtime_nsec);
+        Meta {
+            size: if kind == EntryKind::File {
+                u64::try_from(st.st_size).unwrap_or(0)
+            } else {
+                0
+            },
             kind,
             file_id: FileId {
-                volume: md.dev(),
-                id: u128::from(md.ino()),
+                volume,
+                id: u128::from(st.st_ino),
             },
-            mtime_ns: ns(md.mtime(), md.mtime_nsec()),
-            ctime_ns: ns(md.ctime(), md.ctime_nsec()),
+            mtime_ns: ns(st.st_mtime, st.st_mtime_nsec),
+            ctime_ns: ns(st.st_ctime, st.st_ctime_nsec),
             // The owner's execute bit is the one Hearth keeps (3.9).
-            exec: md.mode() & 0o100 != 0,
+            exec: st.st_mode & 0o100 != 0,
             birth_ns: (birth != (0, 0)).then(|| ns(birth.0, birth.1)),
-        }))
+        }
     }
 }
 

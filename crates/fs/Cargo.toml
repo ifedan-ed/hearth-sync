@@ -39,11 +39,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
-# macOS: `renameatx_np` with `RENAME_EXCL` and `RENAME_SWAP`, the calls
-# the probe asks whether the volume offers (std has neither); and, for the
-# tests, `statfs`, the name of the file system a test ran on.
+# macOS: the same of what this system has (openat with O_NOFOLLOW_ANY,
+# renameatx_np with RENAME_EXCL and RENAME_SWAP, F_FULLFSYNC), through the
+# same safe wrappers; and libc for the one call they lack, the volume's
+# UUID (getattrlist). FSEvents is bound by hand (src/macos/events.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "1.1", features = ["fs", "std"] }
+libc = "0.2"
 
 [dev-dependencies]
 # Scratch folders for the tests, made under the build directory.

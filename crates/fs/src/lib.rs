@@ -7,21 +7,22 @@
 //! watcher that hints which folders changed.
 //!
 //! One sub-module per operating system: Linux (`linux::LinuxFs`,
-//! `linux::Watcher`) and Windows (`windows::WindowsFs`,
-//! `windows::Watcher`, with the swap Windows lacks built in
-//! `windows::swap`). macOS comes later, and until then this crate offers
-//! it no file system, so no client there can be built against a stand-in
-//! by mistake. The hints a watcher gives are the same everywhere
+//! `linux::Watcher`), macOS (`macos::MacFs`, `macos::Watcher`) and
+//! Windows (`windows::WindowsFs`, `windows::Watcher`, with the swap
+//! Windows lacks built in `windows::swap`). Linux and macOS share one
+//! implementation (`unix`) over each one's own calls (`linux::sys`,
+//! `macos::sys`). The hints a watcher gives are the same everywhere
 //! (`watch`).
 //!
-//! Invariants the Linux implementation keeps (`linux`):
+//! Invariants the Linux and macOS implementation keeps (`unix`):
 //!
 //! - No path leads outside the sync root through a link or a mount that
 //!   appears inside it while the engine runs: every folder is resolved
 //!   below the root's own descriptor without following a symbolic link
 //!   and without crossing into another mounted file system, by the file
 //!   system calls and by the watcher alike. (What the kernel cannot close
-//!   is said where it applies: `linux`, "What no kernel flag closes".)
+//!   is said where it applies: `unix`, "What no kernel flag closes", and
+//!   `macos::sys`.)
 //! - A synced file is never unlinked by this crate on its own account:
 //!   the only removals are the ones the engine asks for through `Fs`,
 //!   and of the engine's own temporary files, and each call refuses a
@@ -46,8 +47,10 @@
 //! against an unproven reading by mistake.
 //!
 //! `unsafe` only in `identity` and `probe` for Windows and macOS calls
-//! with no safe wrapper, and in the Windows module's `nt` (the system's
-//! file calls) and `watch`, each block saying why it is sound; the Linux module forbids it (its calls go
+//! with no safe wrapper, in the Windows module's `nt` (the system's file
+//! calls) and `watch`, and in the macOS module's `sys` (the volume's
+//! UUID) and `events` (the binding of `FSEvents`), each block saying why
+//! it is sound; `unix` and the Linux module forbid it (their calls go
 //! through rustix's safe wrappers).
 #![warn(clippy::pedantic)]
 
@@ -55,9 +58,15 @@
 pub mod identity;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod pending;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod probe;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod watch;
 #[cfg(windows)]
 pub mod windows;

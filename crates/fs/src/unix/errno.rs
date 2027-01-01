@@ -1,4 +1,4 @@
-//! The one place where Linux's error numbers become the engine's
+//! The one place where the system's error numbers become the engine's
 //! `FsError` kinds. The engine decides from the kind; the text is for
 //! logs.
 //!
@@ -23,20 +23,21 @@ pub(super) fn map_errno(e: Errno) -> FsError {
         // root): the system would have to copy, which the engine never
         // asks for (`Fs::rename_noreplace`).
         Errno::XDEV => FsError::CrossVolume,
-        // Too long for this volume, or bytes a strict case-folding volume
-        // refuses as a name.
+        // Too long for this volume, or bytes a volume refuses as a name
+        // (a strict case-folding one; APFS takes only UTF-8).
         Errno::NAMETOOLONG | Errno::ILSEQ => FsError::NameNotHoldable,
         e => FsError::Io(e.to_string()),
     }
 }
 
 /// An error from resolving a folder below the root. A link or a mount on
-/// the way is refused by the kernel (`ELOOP`, `EXDEV`): for the engine the
+/// the way is refused (`ELOOP`, `EXDEV`: `sys::open_beneath`): for the engine the
 /// path does not lead through folders, which is what it then finds when it
 /// lists the folder above.
 pub(super) fn map_resolve_errno(e: Errno) -> FsError {
     match e {
         Errno::LOOP | Errno::XDEV => FsError::NotAFolder,
+        #[cfg(target_os = "linux")]
         Errno::NOSYS => {
             FsError::Io("this kernel has no openat2 (Linux 5.6 or later is required)".into())
         }

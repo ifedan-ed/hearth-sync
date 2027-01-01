@@ -99,7 +99,8 @@ use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, StatxFlags};
 use rustix::io::Errno;
 
-use super::resolve;
+use crate::pending::Pending;
+use crate::unix::resolve;
 
 /// How many folders that cannot be watched are named one by one. Beyond
 /// that nothing more is told of them: the host knows by then that the
@@ -231,8 +232,8 @@ struct State {
     ino: OwnedFd,
     nodes: BTreeMap<i32, Node>,
     by_name: BTreeMap<(i32, Vec<u8>), i32>,
-    /// Folders to tell, by watch: (first untold event, last event).
-    pending: BTreeMap<i32, (Instant, Instant)>,
+    /// Folders to tell, by watch.
+    pending: Pending<i32>,
     /// The places to look at when the queue is empty (`look_at_places`).
     places: BTreeMap<PlaceKey, Place>,
     limit_told: bool,
@@ -311,7 +312,7 @@ impl State {
             ino: inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)?,
             nodes: BTreeMap::new(),
             by_name: BTreeMap::new(),
-            pending: BTreeMap::new(),
+            pending: Pending::default(),
             places: BTreeMap::new(),
             limit_told: false,
             unwatched_told: BTreeSet::new(),
@@ -334,7 +335,7 @@ impl State {
         let mut next_check = Instant::now() + self.timing.root_check;
         let mut next_recheck = Instant::now() + self.timing.recheck;
         loop {
-            let wake = [self.next_due(), self.next_look(), Some(next_recheck)]
+            let wake = [self.pending.next_due(&self.timing), self.next_look(), Some(next_recheck)]
                 .into_iter()
                 .flatten()
                 .fold(next_check, Instant::min);
@@ -382,14 +383,6 @@ impl State {
         }
     }
 
-    /// When the earliest pending folder is due.
-    fn next_due(&self) -> Option<Instant> {
-        self.pending
-            .values()
-            .map(|(first, last)| (*last + self.timing.quiet).min(*first + self.timing.max_delay))
-            .min()
-    }
-
     /// When the next place is to be looked at.
     fn next_look(&self) -> Option<Instant> {
         self.places
@@ -400,17 +393,7 @@ impl State {
 
     /// Hands over every folder that is due.
     fn tell_due(&mut self) {
-        let now = Instant::now();
-        let due: Vec<i32> = self
-            .pending
-            .iter()
-            .filter(|(_, (first, last))| {
-                *last + self.timing.quiet <= now || *first + self.timing.max_delay <= now
-            })
-            .map(|(wd, _)| *wd)
-            .collect();
-        for wd in due {
-            self.pending.remove(&wd);
+        for wd in self.pending.take_due(&self.timing) {
             // The path as the tree is now, not as it was at the event. A
             // watch without a line to the root has no folder to name any
             // more (`forget_one` passed its hint upwards when it went).
@@ -422,11 +405,7 @@ impl State {
 
     /// Notes a watched folder as changed now.
     fn hint(&mut self, wd: i32) {
-        let now = Instant::now();
-        self.pending
-            .entry(wd)
-            .and_modify(|(_, last)| *last = now)
-            .or_insert((now, now));
+        self.pending.note(wd);
     }
 
     /// The path of a watched folder, relative to the root, or none if its
@@ -480,7 +459,7 @@ impl State {
     /// and the folder that held it is the one to read.
     fn forget_one(&mut self, wd: i32) {
         let parent = self.unlink_row(wd);
-        if self.pending.remove(&wd).is_some()
+        if self.pending.remove(&wd)
             && let Some(p) = parent
         {
             self.hint(p);

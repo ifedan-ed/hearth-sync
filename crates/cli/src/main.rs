@@ -13,31 +13,30 @@
 //! `control` (how commands reach a running client), `status` (what is
 //! shown). Each states the invariants it keeps.
 //!
-//! Linux and Windows (`system` holds what differs between them); macOS
-//! has no file system crate yet, and there the program says so and does
-//! nothing.
+//! Linux, macOS and Windows (`system` holds what differs between them);
+//! on any other system the program says so and does nothing.
 #![forbid(unsafe_code)]
 #![warn(clippy::pedantic)]
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod activity;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod connect;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod control;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod error;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod home;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod host;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod received;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod status;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod system;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod trace;
 
 use std::path::PathBuf;
@@ -169,7 +168,7 @@ enum FolderChoice {
     },
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() -> ExitCode {
     match commands::run(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
@@ -180,14 +179,14 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() -> ExitCode {
     let _ = Cli::parse();
-    eprintln!("hearth-sync: this version runs on Linux and Windows only");
+    eprintln!("hearth-sync: this version runs on Linux, macOS and Windows only");
     ExitCode::FAILURE
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod commands {
     //! The commands, on the systems that have a file system crate.
 

@@ -166,7 +166,7 @@ impl Inbox for ChannelInbox {
 /// interface; nothing else uses it.)
 pub(crate) trait HostDisk: Fs + Any {
     /// Has the next call take whatever folder stands at the root's path
-    /// (`LinuxFs::look_again`, `WindowsFs::look_again`). Called only together with
+    /// (`look_again` of each system's `Fs`). Called only together with
     /// `Engine::resume()` after a `RootUnavailable` stop.
     fn look_again(&mut self);
     /// Probes the root's volume (docs/sync.md 3.8). This writes a scratch

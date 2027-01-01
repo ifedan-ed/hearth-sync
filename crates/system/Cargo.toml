@@ -1,14 +1,19 @@
 [package]
 name = "hearth-sync-system"
-description = "The host's calls of Windows that std does not offer: the control pipe, private folders, the console's stop, the boot clock"
+description = "The host's calls of Windows and macOS that std does not offer: the control pipe, private folders, the console's stop, the boot clock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Windows only; on other systems the crate is empty (the Unix host needs
-# none of it: std and rustix have what it asks).
+# On Linux the crate is empty: std and rustix have what the host asks.
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The clock that counts time asleep and the boot's id, which rustix does
+# not offer on macOS.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # The named pipe with its security descriptor, a folder's and a file's
 # access list read and set, the console's stop events, the process's

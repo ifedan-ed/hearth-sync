@@ -1,7 +1,7 @@
 //! What a watcher tells the host, the same on every system: the hints
 //! (`WatchEvent`) and their timing (`Timing`). The watchers themselves are
-//! the systems' own (`linux::watch` with inotify, `windows::watch` with
-//! `ReadDirectoryChangesW`).
+//! the systems' own (`linux::watch` with inotify, `macos::watch` with
+//! `FSEvents`, `windows::watch` with `ReadDirectoryChangesW`).
 
 use std::time::Duration;
 
@@ -16,13 +16,13 @@ pub enum WatchEvent {
     Overflow,
     /// The system's limit of watches (`fs.inotify.max_user_watches`) is
     /// reached; folders beyond it are seen only by the periodic scan.
-    /// Told once per start. Linux only: Windows watches the whole tree
-    /// with one watch.
+    /// Told once per start. Linux only: macOS and Windows watch the
+    /// whole tree with one watch.
     Limit,
     /// This folder, and what is below it, cannot be watched for another
     /// reason (no right to read it, no memory); it is seen only by the
     /// periodic scan. Told once for each folder, for the first
-    /// 1,000 of them.
+    /// 1,000 of them. Linux only, as `Limit`.
     Unwatched(LocalPath),
     /// The watcher has ended: the root was removed, moved or unmounted,
     /// or the system failed it. Nothing more is told. The host starts a
@@ -42,8 +42,8 @@ pub struct Timing {
     pub root_check: Duration,
     /// How often every folder's watch is checked against the disk and put
     /// right, where each folder has a watch of its own
-    /// (`linux::watch`, `State::recheck`). Windows has one watch for the
-    /// whole tree, and nothing to check.
+    /// (`linux::watch`, `State::recheck`). macOS and Windows have one
+    /// watch for the whole tree, and nothing to check.
     pub recheck: Duration,
 }
 

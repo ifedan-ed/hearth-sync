@@ -1,18 +1,19 @@
 //! Reaching a folder below the sync root: the one place where names are
-//! handed to the kernel as a path. `LinuxFs` and the watcher both go
-//! through it.
+//! handed to the kernel as a path. `UnixFs` and the watchers go through
+//! it.
 //!
 //! Invariants:
 //!
-//! - Every `openat2` here carries `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-//!   RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`: the kernel itself refuses a
-//!   path that would leave the folder it starts from, pass through a
-//!   symbolic link, or enter another mounted file system.
+//! - Every open here is the system's `open_beneath` (`linux::sys`,
+//!   `macos::sys`), which refuses a path that would pass through a
+//!   symbolic link or enter another mounted file system; and no name
+//!   given to it is `..` or holds a `/` (`component`), so none leads out
+//!   of the folder it starts from.
 //! - A path is walked in pieces shorter than the system's limit for one
-//!   path (4,096 bytes), each piece from the descriptor the piece before
-//!   it gave. Every piece starts beneath a folder that is itself beneath
-//!   the root, so the whole walk is; and an item is reachable however
-//!   deep it lies, as long as each single name fits the volume.
+//!   path (`sys::PATH_LIMIT`), each piece from the descriptor the piece
+//!   before it gave. Every piece starts beneath a folder that is itself
+//!   beneath the root, so the whole walk is; and an item is reachable
+//!   however deep it lies, as long as each single name fits the volume.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -20,21 +21,15 @@ use std::os::unix::ffi::OsStrExt;
 
 use hearth_sync_core::fs::{FsError, FsResult};
 use hearth_sync_core::names::LocalName;
-use rustix::fs::{Mode, OFlags, ResolveFlags};
+use rustix::fs::OFlags;
 use rustix::io::Errno;
 
-/// The most bytes of path given to the kernel in one call. The system's
-/// limit is 4,096 with the closing NUL; a piece ends before a name that
-/// would take it past this.
-const WALK_BYTES: usize = 4000;
+use super::sys;
 
-/// The flags every path below the root is resolved with.
-pub(super) fn beneath() -> ResolveFlags {
-    ResolveFlags::BENEATH
-        | ResolveFlags::NO_SYMLINKS
-        | ResolveFlags::NO_MAGICLINKS
-        | ResolveFlags::NO_XDEV
-}
+/// The most bytes of path given to the kernel in one call: the system's
+/// limit, less the closing NUL and some room. A piece ends before a name
+/// that would take it past this.
+const WALK_BYTES: usize = sys::PATH_LIMIT - 96;
 
 /// One path component as the bytes the kernel takes, refusing what is not
 /// a single name (empty, `.`, `..`, or holding `/` or NUL). Such a
@@ -77,9 +72,9 @@ fn pieces(names: &[&[u8]]) -> Vec<Vec<u8>> {
 }
 
 /// Opens the folder at `names` below `from` with `flags` (the folders on
-/// the way are opened as paths only). `names` must be checked names
+/// the way are opened as `sys::WAY`). `names` must be checked names
 /// (`components`); none means `from` itself, opened anew.
-pub(super) fn open_dir<Fd: AsFd>(
+pub(crate) fn open_dir<Fd: AsFd>(
     from: Fd,
     names: &[&[u8]],
     flags: OFlags,
@@ -88,12 +83,12 @@ pub(super) fn open_dir<Fd: AsFd>(
     let last = pieces.len() - 1;
     let mut at: Option<OwnedFd> = None;
     for (i, piece) in pieces.iter().enumerate() {
-        let how = if i == last { flags } else { OFlags::PATH };
+        let how = if i == last { flags } else { sys::WAY };
         let how = how | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let path = OsStr::from_bytes(piece);
         let next = match &at {
-            Some(dir) => rustix::fs::openat2(dir, path, how, Mode::empty(), beneath())?,
-            None => rustix::fs::openat2(from.as_fd(), path, how, Mode::empty(), beneath())?,
+            Some(dir) => sys::open_beneath(dir.as_fd(), path, how)?,
+            None => sys::open_beneath(from.as_fd(), path, how)?,
         };
         at = Some(next);
     }

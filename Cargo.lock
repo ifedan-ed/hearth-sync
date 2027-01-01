@@ -433,6 +433,7 @@ name = "hearth-sync-fs"
 version = "0.0.0"
 dependencies = [
  "hearth-sync-core",
+ "libc",
  "rustix",
  "tempfile",
  "windows-sys 0.61.2",
@@ -483,6 +484,7 @@ dependencies = [
 name = "hearth-sync-system"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "tempfile",
  "windows-sys 0.61.2",
 ]

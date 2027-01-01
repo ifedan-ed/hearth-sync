@@ -3,13 +3,13 @@
 //! boot clock, the stop events, the machine's name, a browser, the home's
 //! privacy and the control channel's endpoint. Everything else in the
 //! client is the same on every system. What every Unix shares is under
-//! `unix`; only what Linux alone has is under `linux`.
+//! `unix`; only what one of them alone has is under its own name.
 //!
 //! Invariants:
 //!
 //! - No function here decides anything about syncing; each only reaches
 //!   the system.
-//! - The home is private (`check_private`) on both systems by the same
+//! - The home is private (`check_private`) on every system by the same
 //!   meaning: nobody but the user (and the system's own accounts, root or
 //!   `SYSTEM` and `Administrators`) may enter it.
 
@@ -18,6 +18,8 @@ use std::path::Path;
 
 #[cfg(target_os = "linux")]
 pub(crate) use hearth_sync_fs::linux::{LinuxFs as SystemFs, Watcher};
+#[cfg(target_os = "macos")]
+pub(crate) use hearth_sync_fs::macos::{MacFs as SystemFs, Watcher};
 pub(crate) use hearth_sync_fs::watch::{Timing, WatchEvent};
 #[cfg(windows)]
 pub(crate) use hearth_sync_fs::windows::{Watcher, WindowsFs as SystemFs};
@@ -34,9 +36,9 @@ pub(crate) fn since_boot_ns() -> u64 {
         .saturating_add(u64::try_from(t.tv_nsec).unwrap_or(0))
 }
 
-/// Nanoseconds since the machine started, time asleep included (the
-/// interrupt time).
-#[cfg(windows)]
+/// Nanoseconds since the machine started, time asleep included (Windows'
+/// interrupt time, macOS' continuous time).
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn since_boot_ns() -> u64 {
     hearth_sync_system::clock::since_boot_ns()
 }
@@ -49,15 +51,15 @@ pub(crate) fn boot_id() -> String {
         .map_or_else(|_| String::new(), |s| s.trim().to_owned())
 }
 
-/// This boot's number as Windows counts them.
-#[cfg(windows)]
+/// This boot's number as Windows counts them, or its id on macOS.
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn boot_id() -> String {
     hearth_sync_system::clock::boot_id()
 }
 
 /// Hands every stop event to `stop` on a thread of its own, as a number
 /// (a shell's signal number: 2 for Ctrl-C, 15 for every other stop):
-/// SIGTERM and SIGINT on Linux; Ctrl-C, Ctrl-Break, the console closed,
+/// SIGTERM and SIGINT on Linux and macOS; Ctrl-C, Ctrl-Break, the console closed,
 /// the user signing out and the computer shutting down on Windows.
 #[cfg(unix)]
 pub(crate) fn on_stop(stop: impl Fn(i32) + Send + 'static) -> io::Result<()> {
@@ -93,6 +95,18 @@ pub(crate) fn host_name() -> io::Result<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_owned())
 }
 
+/// This machine's name, without the `.local` it has on its network.
+#[cfg(target_os = "macos")]
+// The signature is the other systems', whose calls can fail.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn host_name() -> io::Result<String> {
+    let name = rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned();
+    Ok(name.strip_suffix(".local").unwrap_or(&name).to_owned())
+}
+
 /// This machine's name (`COMPUTERNAME`, which Windows sets for every
 /// process from the computer's own name).
 #[cfg(windows)]
@@ -105,6 +119,8 @@ pub(crate) fn host_name() -> io::Result<String> {
 pub(crate) fn open_browser(page: &str) -> bool {
     #[cfg(target_os = "linux")]
     let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
     // Explorer hands an address to the default browser and returns.
     #[cfg(windows)]
     let mut cmd = std::process::Command::new("explorer.exe");
@@ -186,7 +202,7 @@ pub(crate) fn check_private(dir: &Path, _meta: &std::fs::Metadata) -> Option<Str
 }
 
 /// `OpenOptions` for a file of the home that only its owner may read:
-/// mode 0600 on Linux; on Windows the home's access list, which it
+/// mode 0600 on Linux and macOS; on Windows the home's access list, which it
 /// inherits.
 pub(crate) fn private_file() -> std::fs::OpenOptions {
     #[cfg(unix)]
@@ -200,7 +216,7 @@ pub(crate) fn private_file() -> std::fs::OpenOptions {
     std::fs::OpenOptions::new()
 }
 
-/// Gives a file that exists the owner-only mode (Linux); on Windows the
+/// Gives a file that exists the owner-only mode (Linux, macOS); on Windows the
 /// file has the home's access list already.
 pub(crate) fn make_file_private(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -235,7 +251,7 @@ pub(crate) fn flush_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Where the running client listens for commands: a Unix socket in the
-/// home (Linux), or a named pipe whose name is the home's (Windows:
+/// home (Linux, macOS), or a named pipe whose name is the home's (Windows:
 /// `\\.\pipe\hearth-sync-<the home's folder name>-<FNV-1a of its path>`,
 /// as hearth-native's desktop app computes it, `link::pipe_name`).
 #[derive(Clone, Debug, PartialEq, Eq)]

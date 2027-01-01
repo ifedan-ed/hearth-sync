@@ -203,7 +203,7 @@ fn connect_device(home: &Home, args: &ConnectArgs<'_>) -> Result<(), Ended> {
         Approval::Code
     };
     let grant = sign_in
-        .start(&name, "linux", &format!("hearth-sync/{VERSION}"), approval)
+        .start(&name, std::env::consts::OS, &format!("hearth-sync/{VERSION}"), approval)
         .map_err(|e| {
             CliError::new(match approval {
                 Approval::Browser => format!(
