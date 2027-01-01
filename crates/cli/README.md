@@ -4,7 +4,8 @@ Linux and Windows. The folder to sync must exist; the client keeps its
 own files (settings, the device's token, its state) in
 `~/.local/share/hearth-sync` (Linux) or `%LOCALAPPDATA%\hearth-sync`
 (Windows), or in the folder `--home` names. On Windows the folder must be
-on an NTFS drive.
+on an NTFS drive. Do not put it inside OneDrive or another sync program's
+folder.
 
     hearth-sync connect https://hearth.example ~/Hearth --token-store file
     hearth-sync run

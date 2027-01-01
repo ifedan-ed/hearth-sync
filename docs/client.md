@@ -193,12 +193,8 @@ hints. What it keeps, beside what the Linux layer keeps:
   or folder that becomes one where it stands is held and listed, with
   everything below it: nothing is deleted on Hearth, and it syncs again by
   itself once it is an ordinary item.
-- OneDrive's own placeholders are hidden from the program by Windows: they
-  look like the ordinary files they stand for, with their size and time, and
-  are synced as such. Reading one whose content is only in the cloud has
-  OneDrive fetch it, or fails while OneDrive is not running; it never reads
-  as empty. All of it is fetched at the first sync, so a sync folder is
-  better kept outside a OneDrive folder.
+- Do not put the Hearth folder inside OneDrive or another sync program's
+  folder.
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree, read into 64 KiB: no per-folder watches, so `Limit` and
   `Unwatched` are never told; a batch the system lost is `Overflow` at

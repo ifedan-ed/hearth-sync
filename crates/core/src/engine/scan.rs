@@ -655,7 +655,8 @@ impl<S: Store> Engine<S> {
             let why = if placeholder {
                 format!(
                     "{held}: {in_the_way}. It syncs again once it is an ordinary item on this \
-                     computer"
+                     computer. Do not put the Hearth folder inside OneDrive or another sync \
+                     program's folder"
                 )
             } else {
                 format!("{held}: {what}; {in_the_way}")
