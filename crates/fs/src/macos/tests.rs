@@ -123,7 +123,11 @@ impl<'a> Disk<'a> {
 
     fn mount(image: &'a Path, at: &'a Path) -> Disk<'a> {
         let to = at.to_str().unwrap();
-        run("hdiutil", &["attach", "-nobrowse", "-mountpoint", to], image);
+        run(
+            "hdiutil",
+            &["attach", "-nobrowse", "-mountpoint", to],
+            image,
+        );
         Disk { image, at }
     }
 }

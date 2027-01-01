@@ -9,8 +9,8 @@
 # signout.
 #
 # Hearth is built from the public mirror of its main branch on a Linux
-# runner, for macOS (its server program; the web app is not needed by these
-# runs, so the page's unbuilt source stands in for it). GitHub's Macs have
+# runner, for macOS (tools/e2e/mac-hearth.sh: the server program, without
+# the few parts only Linux can build and without the web app). GitHub's Macs have
 # no containers, so its PostgreSQL and its Valkey come from Homebrew and
 # run in a folder of the run.
 #
@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           repository: ifedan-ed/hearth
           ref: main
@@ -38,17 +39,7 @@ jobs:
           go-version-file: hearth/go.mod
           cache-dependency-path: hearth/go.sum
       - name: The server program
-        working-directory: hearth
-        run: |
-          # The server will not start without its web app's page; these
-          # runs never open it, so the page's unbuilt source (which has the
-          # markers the server fills in) stands in for the built app.
-          mkdir -p internal/web/dist ../out
-          cp web/index.html internal/web/dist/index.html
-          for arch in arm64 amd64; do
-            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath -o ../out/hearth-$arch ./cmd/hearth
-          done
-          git rev-parse HEAD > ../out/hearth.commit
+        run: tools/e2e/mac-hearth.sh hearth out
       - uses: actions/upload-artifact@v4
         with:
           name: hearth-server-macos

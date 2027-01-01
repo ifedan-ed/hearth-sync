@@ -335,10 +335,14 @@ impl State {
         let mut next_check = Instant::now() + self.timing.root_check;
         let mut next_recheck = Instant::now() + self.timing.recheck;
         loop {
-            let wake = [self.pending.next_due(&self.timing), self.next_look(), Some(next_recheck)]
-                .into_iter()
-                .flatten()
-                .fold(next_check, Instant::min);
+            let wake = [
+                self.pending.next_due(&self.timing),
+                self.next_look(),
+                Some(next_recheck),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(next_check, Instant::min);
             let left = wake.saturating_duration_since(Instant::now());
             let timeout = rustix::fs::Timespec {
                 tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),

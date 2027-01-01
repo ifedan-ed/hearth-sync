@@ -10,7 +10,7 @@ use hearth_sync_core::fs::FsError;
 use rustix::io::Errno;
 
 /// An error from a call on an entry (its folder already open).
-pub(super) fn map_errno(e: Errno) -> FsError {
+pub(crate) fn map_errno(e: Errno) -> FsError {
     match e {
         Errno::NOENT => FsError::NotFound,
         Errno::EXIST => FsError::Exists,

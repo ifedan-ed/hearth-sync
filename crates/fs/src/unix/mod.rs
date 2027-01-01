@@ -231,11 +231,11 @@ impl UnixFs {
         }
         // Never blocking, should a FIFO have taken the name since the look.
         let fd = sys::open_entry(&parent, name, flags | OFlags::NONBLOCK | OFlags::CLOEXEC)
-        .map_err(|e| match e {
-            Errno::LOOP => FsError::Io("a symbolic link stands at this name".into()),
-            Errno::XDEV => FsError::Io("another file system is mounted at this name".into()),
-            e => map_errno(e),
-        })?;
+            .map_err(|e| match e {
+                Errno::LOOP => FsError::Io("a symbolic link stands at this name".into()),
+                Errno::XDEV => FsError::Io("another file system is mounted at this name".into()),
+                e => map_errno(e),
+            })?;
         let st = rustix::fs::fstat(&fd).map_err(map_errno)?;
         if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
             return Err(FsError::Io("not a regular file".into()));
@@ -372,9 +372,7 @@ impl Fs for UnixFs {
             // on macOS. Where the folder can still be looked at, it is the
             // folder itself that is closed, and the answer is no.
             Err(FsError::PermissionDenied) => {
-                let closed = self
-                    .stat(dir)?
-                    .is_some_and(|m| m.kind == EntryKind::Folder);
+                let closed = self.stat(dir)?.is_some_and(|m| m.kind == EntryKind::Folder);
                 return if closed {
                     Ok(false)
                 } else {

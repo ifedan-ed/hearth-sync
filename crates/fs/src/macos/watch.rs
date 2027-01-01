@@ -199,7 +199,11 @@ impl State {
                 lost = true;
                 continue;
             };
-            if folder.0.first().is_some_and(|n| n.0 == ENGINE_DIR.as_bytes()) {
+            if folder
+                .0
+                .first()
+                .is_some_and(|n| n.0 == ENGINE_DIR.as_bytes())
+            {
                 continue;
             }
             // A volume mounted or unmounted changes what the folder above
@@ -299,7 +303,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         for flags in [0x1, 0x1 | 0x2, 0x1 | 0x4] {
             let (mut s, told) = state(d.path());
-            let batch = [change(&s, "a", 0), change(&s, "b", flags), change(&s, "c", 0)];
+            let batch = [
+                change(&s, "a", 0),
+                change(&s, "b", flags),
+                change(&s, "c", 0),
+            ];
             assert_eq!(s.take(&batch), Flow::Go);
             assert_eq!(*told.lock().unwrap(), vec![WatchEvent::Overflow]);
             assert!(s.pending.take_due(&s.timing).is_empty());
