@@ -1,0 +1,6 @@
+# Quick seeds 232000 to 232399, the fresh range of 2027-01-01 (docs/sim-findings.md),
+# run with `quick --model --first 232000 --count 400 --shrink 0 --expect crates/sim/quick-expected-232000.txt`.
+seed-232103 M52 I10 unsyncable items listed and untouched[Model] @"d5/f4.txt"
+seed-232149 M53 I8[World] @"d1/f4.txt/d17"
+seed-232163 E147 I8[Engine]
+seed-232167 E148 I8[World]+I8 equal after convergence[Model] @"f13.txt/\u{212b}ngstr\u{f6}m"

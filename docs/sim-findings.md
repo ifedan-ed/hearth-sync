@@ -25,6 +25,39 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The range 232000 to 232399 (2027-01-01)
+
+Four of 400 seeds fail (`crates/sim/quick-expected-232000.txt`), on main
+0f8aab32 as well, with the same traces. Nothing is lost or overwritten in
+any of them. All are open:
+
+- E147, 232163 (an engine fault; no loss). A synced, empty folder `d2` is
+  removed on a device and a file put at its name. Hearth's scanner refuses
+  the file. The web deletes the folder and makes a new one of that name. The
+  device lists the file as infected and is right to keep it, but Hearth's
+  new folder waits for the name and is listed nowhere. The person sees
+  "d2: infected" and is not told that Hearth has a folder there, which the
+  other devices have.
+- E148, 232167 (an engine fault; no loss). A large new file goes up. Hearth
+  answers that it is still putting it together (202) and is done a moment
+  later. The web deletes the file before the device asks again. The device
+  reads of both in the feed, then asks again and gets the first answer once
+  more, "made", as the contract says (10.5), and takes the file for synced.
+  The file stays on that device, is on no other and not on Hearth, and
+  nothing says so: the status is up to date. Hearth's trash has it too. That
+  lasts past the settled point; what ends it was not played.
+- M52, 232103 (the model): a synced file is moved into a new folder that
+  Hearth refuses for encryption, while its content is changed on Hearth's
+  storage. The folder is listed and the file waits in it, and it takes
+  Hearth's new content there; the person had not edited it. The model asks
+  that a waiting item stays as it is. For the lead: whether it may still
+  take Hearth's edits.
+- M53, 232149 (the world's judge): the person puts a folder in the place of
+  a synced file, and Hearth has the file locked, so its delete is refused.
+  The file's name is listed as locked and the folder waits with what is in
+  it. The judge lets that listing stand for the folder and not for what is
+  below it.
+
 ## The range 231000 to 231399 (2027-01-01)
 
 Five of 400 seeds fail (`crates/sim/quick-expected-231000.txt`), on main

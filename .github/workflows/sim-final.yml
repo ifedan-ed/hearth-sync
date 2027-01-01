@@ -91,6 +91,7 @@ jobs:
             then quick --model --first 217000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
             then quick --model --first 218000 --count 400 --shrink 0 --expect crates/sim/quick-expected-215000.txt \
             then quick --model --first 231000 --count 400 --shrink 0 --expect crates/sim/quick-expected-231000.txt \
+            then quick --model --first 232000 --count 400 --shrink 0 --expect crates/sim/quick-expected-232000.txt \
             then quick --model --first "$FRESH_FIRST" --count "$FRESH_COUNT" --shrink 300 --print-shrunk --archive out/fresh-seeds --commit "${{ github.sha }}" --write-expected out/fresh-expected.txt \
             then determinism --count 50 --model \
             then archive --model \

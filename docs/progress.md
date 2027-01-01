@@ -2,7 +2,14 @@
 
 Newest first. What was done, what is half done, what is next.
 
-## 2027-01-01: a link or a mounted disk in a synced item's place (branch links-and-mounts-held, not merged)
+## 2027-01-01: the README says what is true today (branch docs-state-2027)
+
+README.md names the three systems, how it is tested and that nothing is
+released; RESUME.md, of 2026-12-10, is gone. The four seeds of the range
+232000 are listed and written up. Two are faults of the engine without loss,
+open: E147 and E148 in docs/sim-findings.md.
+
+## 2027-01-01: a link or a mounted disk in a synced item's place (branch links-and-mounts-held, merged)
 
 A synced file or folder replaced by a symbolic link or a special file, or
 with a disk mounted on it, was deleted on Hearth after the quiet time, a
@@ -17,13 +24,13 @@ and was planned again. Such names are now told to it with the ignored items'
 (`Engine::ignored_names`): Hearth's item is listed `name_clash` and comes down
 when the name is free.
 
-## 2027-01-01: macOS (branch mac-disk)
+## 2027-01-01: macOS (branch mac-disk, merged)
 
 The disk layer (`crates/fs/src/macos`, sharing `unix` with Linux), the
 watcher over FSEvents, and the client on macOS. What is weaker than on
 Linux stands in docs/client.md, "crates/fs on macOS".
 
-## 2027-01-01: the Windows layer on main (branch windows-on-main, not merged)
+## 2027-01-01: the Windows layer on main (branch windows-on-main, merged)
 
 - Branch windows (2026-12-15, below) merged onto main 4c07e52. The shared
   parts are split by unix and windows, by linux only where Linux alone has
