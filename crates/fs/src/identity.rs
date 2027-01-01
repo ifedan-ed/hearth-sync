@@ -268,11 +268,10 @@ mod imp {
     /// for `identity::read` and `WindowsFs` alike. `link` is the target's
     /// text of a symbolic link, when the caller can read it.
     ///
-    /// - A reparse point that is a name surrogate is a link: a symbolic
-    ///   link is `Symlink`, a junction or a mount point `Special`. Any
-    ///   other reparse point (a cloud file's placeholder, a deduplicated
-    ///   or compressed file another program keeps its own way) is
-    ///   `Special` too: its bytes are another program's to hand out.
+    /// - A symbolic link is `Symlink`. Any other reparse point (a cloud
+    ///   file's placeholder, a deduplicated file, a junction) is a
+    ///   `Placeholder`: its bytes are another program's, or another
+    ///   folder's, to hand out, and an item can become one where it stands.
     /// - The change time Windows keeps is not read: `ctime_ns` is 0
     ///   (`fs::Meta`: "0 where the OS has none"); a hard link or a rename
     ///   moves it, and the engine's own swap makes both.
@@ -283,7 +282,7 @@ mod imp {
             if w.reparse_tag == TAG_SYMLINK {
                 EntryKind::Symlink(link())
             } else {
-                EntryKind::Special
+                EntryKind::Placeholder
             }
         } else if w.attributes & ATTR_DIRECTORY != 0 {
             EntryKind::Folder

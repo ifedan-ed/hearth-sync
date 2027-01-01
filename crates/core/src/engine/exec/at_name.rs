@@ -169,7 +169,7 @@ impl<S: Store> Engine<S> {
         let is_folder = match meta.kind {
             EntryKind::File => false,
             EntryKind::Folder => true,
-            EntryKind::Symlink(_) | EntryKind::Special => return false,
+            EntryKind::Symlink(_) | EntryKind::Special | EntryKind::Placeholder => return false,
         };
         let Some(text) = name.as_str() else {
             return false;

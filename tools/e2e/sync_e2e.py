@@ -135,6 +135,32 @@ def person_moves(act, src, dst):
             time.sleep(0.2)
 
 
+def set_placeholder(path, on):
+    """Windows: turns the file or folder at `path` into a reparse point where
+    it stands, as a cloud drive or data deduplication does, or back. The tag
+    is no known program's; a folder that holds something may have it."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                              wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                  wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    # Read and write, sharing all; the item itself, a folder too.
+    h = k.CreateFileW(path, 0xC0000000, 7, None, 3, 0x02200000, None)
+    if h == wintypes.HANDLE(-1).value:
+        raise Failure("cannot open %s: error %d" % (path, ctypes.get_last_error()))
+    data = (0x10000F0F).to_bytes(4, "little") + bytes(4) + b"hearth-sync-test"
+    done = wintypes.DWORD()
+    ok = k.DeviceIoControl(h, 0x900A4 if on else 0x900AC, data, len(data), None, 0, ctypes.byref(done), None)
+    error = ctypes.get_last_error()
+    k.CloseHandle(h)
+    if not ok:
+        raise Failure("cannot change the tag of %s: error %d" % (path, error))
+
+
 def file_sha(path):
     h = hashlib.sha256()
     with open_to_read(path) as f:
@@ -2087,16 +2113,62 @@ class Run:
             raise Failure("a ended during the network faults")
         log("network: %d faults, both folders hold exactly what was written; passed" % cuts)
 
-    def wait_listed_in_use(self, device, rel):
-        """Waits until `device` lists the item at `rel` as held open by
-        another program."""
+    def wait_listed(self, device, rel, kind="InUse"):
+        """Waits until `device` lists the item at `rel`: as held open by
+        another program, or as another `kind`."""
         deadline = time.time() + 300
         while time.time() < deadline:
             s = device.status()
-            if s and any(p["path"] == rel.replace(os.sep, "/") and p["kind"] == "InUse" for p in s["problems"]):
+            if s and any(p["path"] == rel.replace(os.sep, "/") and p["kind"] == kind for p in s["problems"]):
                 return
             time.sleep(1)
-        raise Failure("%s does not list %s as in use: %s" % (device.name, rel, (s or {}).get("problems")))
+        raise Failure("%s does not list %s as %s: %s" % (device.name, rel, kind, (s or {}).get("problems")))
+
+    def stage_placeholder(self, a, b):
+        """Windows: another program turns a synced file and a synced folder
+        on a into placeholders. Nothing leaves Hearth or b."""
+        log("placeholder: a file and a folder on a become placeholders where they stand")
+        names = [os.path.join("taken", *n) for n in (("a.txt",), ("dir", "b.txt"), ("dir", "in", "c.txt"))]
+        held = {n: self.write(a, n, size=5000) for n in names}
+        self.settle([a, b])
+        tops = [os.path.join("taken", "a.txt"), os.path.join("taken", "dir")]
+        for top in tops:
+            set_placeholder(os.path.join(a.root, top), True)
+        for turn in range(2):
+            for top in tops:
+                self.wait_listed(a, top, kind="Denied")
+            # The rest syncs, both ways, and a delete too; meanwhile more
+            # time passes than a delete takes to be believed.
+            self.write(a, "beside-%d.txt" % turn, size=100)
+            gone = "gone-%d.txt" % turn
+            self.write(a, gone, size=100)
+            self.wait_for(b, gone, True)
+            self.remove(a, gone)
+            self.wait_for(b, gone, False)
+            held[names[1]] = self.write(b, names[1], size=6000)
+            time.sleep(60)
+            for n, digest in held.items():
+                if not os.path.exists(os.path.join(b.root, n)) or file_sha(os.path.join(b.root, n)) != digest:
+                    raise Failure("b lost or changed %s, which is a placeholder on a" % n)
+            if turn == 0:
+                log("placeholder: the same after a start of a")
+                a.stop()
+                a.start()
+        log("placeholder: they are an ordinary file and folder again")
+        for top in tops:
+            set_placeholder(os.path.join(a.root, top), False)
+        self.settle([a, b])
+        self.write(a, names[0], size=7000)
+        self.settle([a, b])
+        log("placeholder: passed")
+
+    def wait_for(self, device, rel, there):
+        """Waits until the item at `rel` is on `device`, or is not."""
+        deadline = time.time() + 300
+        while os.path.exists(os.path.join(device.root, rel)) != there:
+            if time.time() > deadline:
+                raise Failure("%s on %s: still %s" % (rel, device.name, "missing" if there else "there"))
+            time.sleep(1)
 
     def stage_inuse(self, a, b):
         """Windows: what Hearth sends for a file a program on b has open."""
@@ -2114,7 +2186,7 @@ class Run:
         log("inuse: the same, held as Word holds a document: b keeps the file it has")
         with open_to_read(at_b, movable=False) as f:
             self.write(a, rel, size=size, in_place=False)
-            self.wait_listed_in_use(b, rel)
+            self.wait_listed(b, rel)
             if file_sha(at_b) != second or sha(f.read()) != second:
                 raise Failure("b's file changed while a program held it")
         # Closing a file tells nobody: the next change beside it, or the
@@ -2124,7 +2196,7 @@ class Run:
         log("inuse: the folder moved on a while a program holds the file in it on b")
         with open_to_read(at_b):
             self.rename(a, "inuse", "inuse-moved")
-            self.wait_listed_in_use(b, "inuse")
+            self.wait_listed(b, "inuse")
             if not os.path.exists(at_b):
                 raise Failure("b's file left its name while a program held it")
         self.write(a, "after-inuse.txt", size=100)
@@ -2313,6 +2385,8 @@ class Run:
                 self.stage_clock(a, os.path.abspath(args.clock_shim))
             if "inuse" in stages:
                 self.stage_inuse(a, b)
+            if "placeholder" in stages:
+                self.stage_placeholder(a, b)
             if "signout" in stages:
                 self.stage_signout(a, b)
             log("all stages passed: %s" % ", ".join(sorted(stages)))
@@ -2376,7 +2450,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock", "slowline", "inuse", "signout"])
+                            "clock", "slowline", "inuse", "placeholder", "signout"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")

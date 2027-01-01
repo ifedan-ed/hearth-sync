@@ -49,5 +49,13 @@ rustix = { version = "1.1", features = ["fs", "std"] }
 # Scratch folders for the tests, made under the build directory.
 tempfile = "3"
 
+# The Windows tests make real placeholders: a reparse point set by hand, and
+# a cloud drive's own (the Cloud Files calls).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Storage_CloudFilters",
+    "Win32_System_Ioctl",
+] }
+
 [lints]
 workspace = true
