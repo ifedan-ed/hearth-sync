@@ -22,7 +22,7 @@ use hearth_sync_core::volume::VolumeFacts;
 
 use super::*;
 use crate::received::Received;
-use crate::status::ActivityKind;
+use crate::status::{ActivityKind, OriginalLine};
 
 thread_local! {
     /// What the fake Hearth says of its latest request (`HostRemote`).
@@ -344,7 +344,12 @@ impl Rig {
     }
 
     fn hint_root(&mut self) {
-        self.push(News::Watch(WatchEvent::Folder(LocalPath::root())));
+        self.hint(&[]);
+    }
+
+    /// News that the folder at `path` changed.
+    fn hint(&mut self, path: &[&str]) {
+        self.push(News::Watch(WatchEvent::Folder(LocalPath::from_strs(path))));
     }
 }
 
@@ -1532,6 +1537,184 @@ fn the_report_carries_the_limits_in_force() {
     });
     let report = rig.report();
     assert_eq!((report.upload_kib, report.download_kib), (Some(512), None));
+}
+
+/// A device with `name` edited on both sides at once, settled: the copy's
+/// name and the rig.
+fn edited_on_both_sides(name: &str) -> (Rig, String) {
+    let mut remote = FakeRemote::new();
+    remote.client_write(&["Docs", name], b"first");
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    rig.fs().write(&["Docs", name], b"from the device");
+    rig.remote().client_write(&["Docs", name], b"from Hearth");
+    rig.hint(&["Docs"]);
+    for _ in 0..300 {
+        if !rig.report().conflicts.is_empty() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    let report = rig.report();
+    assert_eq!(report.conflicts.len(), 1, "{}", report.render());
+    (rig, report.conflicts[0].clone())
+}
+
+/// The copies this client made carry their original by node: also where
+/// the copy's name holds only part of it, beside a file whose name is that
+/// part.
+#[test]
+fn a_copy_made_here_names_its_original() {
+    let long = format!("{}.txt", "x".repeat(240));
+    for name in [
+        "notes.txt",
+        "N\u{f6}t\u{e9}s \u{65e5}\u{672c}.txt",
+        long.as_str(),
+    ] {
+        let (mut rig, copy) = edited_on_both_sides(name);
+        assert_eq!(
+            rig.report().originals,
+            vec![OriginalLine {
+                copy,
+                original: format!("Docs/{name}"),
+            }]
+        );
+    }
+    let (mut rig, copy) = edited_on_both_sides(&long);
+    let (cut, _) = copy
+        .trim_start_matches("Docs/")
+        .split_once(" (conflict ")
+        .unwrap();
+    assert!(cut.len() < 240, "the name was not cut: {copy}");
+    assert_eq!(rig.report().originals[0].original, format!("Docs/{long}"));
+}
+
+/// An original renamed since is found where it is; one that is gone is
+/// not named. A copy renamed or removed has been settled, and leaves the
+/// list though this client made it.
+#[test]
+fn a_copy_made_here_leaves_the_list_once_settled() {
+    let (mut rig, copy) = edited_on_both_sides("notes.txt");
+    rig.fs()
+        .rename(&["Docs", "notes.txt"], &["Docs", "plan.txt"]);
+    rig.hint(&["Docs"]);
+    rig.settle();
+    assert_eq!(rig.report().originals[0].original, "Docs/plan.txt");
+    rig.remote().client_delete(&["Docs", "plan.txt"]);
+    for _ in 0..300 {
+        if rig.fs().read_file(&["Docs", "plan.txt"]).is_none() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    assert_eq!(rig.report().originals, Vec::new());
+    assert_eq!(rig.report().conflicts, vec![copy.clone()]);
+    let name = copy.trim_start_matches("Docs/").to_owned();
+    rig.fs()
+        .rename(&["Docs", name.as_str()], &["Docs", "notes.txt"]);
+    rig.hint(&["Docs"]);
+    rig.settle();
+    assert_eq!(rig.report().conflicts, Vec::<String>::new());
+}
+
+/// A copy set aside a second time is no longer the first conflict's: the
+/// person gave it a plain name, another device took that name on Hearth
+/// before the rename was there, and the engine set it aside again (R51),
+/// where no original is known.
+#[test]
+fn a_copy_set_aside_again_does_not_name_the_first_original() {
+    let (mut rig, copy) = edited_on_both_sides("a.txt");
+    assert_eq!(rig.report().originals[0].original, "Docs/a.txt");
+    let name = copy.trim_start_matches("Docs/").to_owned();
+    rig.fs()
+        .rename(&["Docs", name.as_str()], &["Docs", "b.txt"]);
+    rig.remote()
+        .client_write(&["Docs", "b.txt"], b"another device's");
+    rig.hint(&["Docs"]);
+    for _ in 0..300 {
+        if !rig.report().conflicts.is_empty() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    let report = rig.report();
+    assert_eq!(report.conflicts.len(), 1, "{}", report.render());
+    assert!(
+        report.conflicts[0].starts_with("Docs/b (conflict "),
+        "{}",
+        report.render()
+    );
+    let records = rig.engine().conflict_copies().unwrap();
+    assert_eq!(records.len(), 2, "{records:?}");
+    assert_eq!(records[0].copy, records[1].copy);
+    assert_eq!(report.originals, Vec::new());
+}
+
+/// An answer to a large removal is for the one that was shown: another
+/// that waits by then is not let go, nor is one the answer does not name.
+#[test]
+fn an_answer_to_a_large_removal_is_for_the_one_shown() {
+    let name = |i: usize| format!("f{i:03}.txt");
+    let mut remote = FakeRemote::new();
+    for i in 0..240 {
+        remote.client_write(&["Docs", &name(i)], name(i).as_bytes());
+    }
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().mass_change_token, None);
+    let until = |rig: &mut Rig, done: &dyn Fn(&mut Rig) -> bool| {
+        for _ in 0..3000 {
+            if done(rig) {
+                return;
+            }
+            assert!(!rig.turn(), "the loop stopped");
+        }
+        panic!("never: {}", rig.report().render());
+    };
+    let ask = |rig: &mut Rig, files: std::ops::Range<usize>| {
+        for i in files {
+            rig.fs().remove(&["Docs", &name(i)]);
+        }
+        rig.hint(&["Docs"]);
+        until(rig, &|rig| rig.report().mass_change_token.is_some());
+        assert_eq!(rig.state(), State::Stopped);
+        rig.report().mass_change_token.unwrap()
+    };
+    let first = ask(&mut rig, 0..110);
+    let kept = rig.ask(&Request::KeepMassChange { token: Some(first) });
+    assert!(matches!(kept, Reply::Done { .. }), "{kept:?}");
+    until(&mut rig, &|rig| rig.fs().user_files().len() == 240);
+    rig.settle();
+
+    let second = ask(&mut rig, 110..230);
+    assert_ne!(first, second);
+    for token in [Some(first), None] {
+        for answer in [
+            Request::ApproveMassChange { token },
+            Request::KeepMassChange { token },
+        ] {
+            let reply = rig.ask(&answer);
+            assert!(matches!(reply, Reply::Refused { .. }), "{reply:?}");
+            assert_eq!(rig.report().mass_change_token, Some(second));
+        }
+    }
+    assert_eq!(rig.remote().files().len(), 240);
+    let let_go = rig.ask(&Request::ApproveMassChange {
+        token: Some(second),
+    });
+    assert!(matches!(let_go, Reply::Done { .. }), "{let_go:?}");
+    until(&mut rig, &|rig| rig.remote().files().len() == 120);
+    rig.settle();
+    // Nothing waits any more: said, and nothing done.
+    assert_eq!(
+        text(rig.ask(&Request::ApproveMassChange {
+            token: Some(second)
+        })),
+        "nothing is waiting for approval"
+    );
 }
 
 /// A conflict copy another device made arrives as a new file; it is

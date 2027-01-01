@@ -48,7 +48,7 @@
 //!   engine, and the host looks again every minute.
 
 use std::any::Any;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -56,11 +56,11 @@ use hearth_sync_core::Config;
 use hearth_sync_core::engine::{Engine, EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
 use hearth_sync_core::fs::Fs;
-use hearth_sync_core::ids::{Kind, MountId, NodeId};
+use hearth_sync_core::ids::{ConflictId, Kind, MountId, NodeId};
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
-use hearth_sync_core::store::{MetaKey, Store, StoreError};
-use hearth_sync_core::tree::OpKind;
+use hearth_sync_core::store::{MetaKey, Store, StoreError, StoreResult};
+use hearth_sync_core::tree::{ConflictRow, OpKind};
 use hearth_sync_core::view::local_node_at;
 use hearth_sync_core::volume::{Volume, VolumeFacts, changed_message};
 use hearth_sync_fs::probe::probe;
@@ -75,8 +75,8 @@ use crate::error::{CliError, CliResult, context};
 use crate::home::{Home, Settings, check_apart};
 use crate::received::Received;
 use crate::status::{
-    Direction, FolderLine, MassChangeLine, MountLine, ProblemLine, State, StatusReport, StopKind,
-    TRANSFERS_SHOWN, TransferLine,
+    Direction, FolderLine, MassChangeLine, MountLine, OriginalLine, ProblemLine, State,
+    StatusReport, StopKind, TRANSFERS_SHOWN, TransferLine,
 };
 
 /// The shortest an idle turn of the loop lasts when no news arrived.
@@ -360,6 +360,21 @@ fn stop_kind(reason: &PauseReason) -> StopKind {
         PauseReason::TempFolderUnreadable(_) => StopKind::TempFolderUnreadable,
         PauseReason::VolumeChanged(_) => StopKind::VolumeChanged,
     }
+}
+
+/// Where the original of a conflict copy this client made is on this
+/// device; none when that is not certain. An item set aside under a
+/// copy's name itself has only its own node in the record, and a folder is
+/// not the other version of a file.
+fn original_path(store: &dyn Store, c: &ConflictRow) -> StoreResult<Option<String>> {
+    let is_file = |node| -> StoreResult<bool> {
+        let local = store.node(node)?.and_then(|r| r.local);
+        Ok(local.is_some_and(|l| l.kind == Kind::File))
+    };
+    if c.node == c.copy || !is_file(c.node)? || !is_file(c.copy)? {
+        return Ok(None);
+    }
+    Ok(hearth_sync_core::view::local_path(store, c.node)?.map(|p| p.display()))
 }
 
 /// A path from the root as the person types it, as names.
@@ -1283,30 +1298,24 @@ impl<S: Store> Host<S> {
             }
             Request::Exclude { path } => self.exclude(path),
             Request::Include { path } => self.include(path),
-            Request::ApproveMassChange => {
-                let observed = self.summary()?;
-                match observed.mass_change {
-                    Some(m) => {
-                        self.engine_mut()?.approve_mass_change(m.token);
-                        self.news_since_step = true;
-                        log("the waiting changes were approved");
-                        done("going on")
-                    }
-                    None => done("nothing is waiting for approval"),
+            Request::ApproveMassChange { token } => match self.question_answered(*token)? {
+                Some(asked) => {
+                    self.engine_mut()?.approve_mass_change(asked);
+                    self.news_since_step = true;
+                    log("the waiting changes were approved");
+                    done("going on")
                 }
-            }
-            Request::KeepMassChange => {
-                let observed = self.summary()?;
-                match observed.mass_change {
-                    Some(m) => {
-                        self.engine_mut()?.keep_mass_change(m.token)?;
-                        self.news_since_step = true;
-                        log("the files of the waiting removal are kept");
-                        done("the files are kept: they are put back where they were removed")
-                    }
-                    None => done("nothing is waiting for approval"),
+                None => done("nothing is waiting for approval"),
+            },
+            Request::KeepMassChange { token } => match self.question_answered(*token)? {
+                Some(asked) => {
+                    self.engine_mut()?.keep_mass_change(asked)?;
+                    self.news_since_step = true;
+                    log("the files of the waiting removal are kept");
+                    done("the files are kept: they are put back where they were removed")
                 }
-            }
+                None => done("nothing is waiting for approval"),
+            },
             Request::ConfirmInstance => {
                 self.engine_mut()?.confirm_new_instance()?;
                 self.news_since_step = true;
@@ -1316,6 +1325,22 @@ impl<S: Store> Host<S> {
             Request::ConfirmRoot => self.confirm_root(),
             Request::Stop => done("stopping"),
         }
+    }
+
+    /// The question about a large removal that an answer with `token` is
+    /// for: none when nothing waits. An answer to another question than the
+    /// one that waits, or that does not say which, is refused: the person
+    /// has not seen what it would let go.
+    fn question_answered(&self, token: Option<u64>) -> Result<Option<u64>, Fault> {
+        let waits = self.summary()?.mass_change.map(|m| m.token);
+        if waits.is_some() && waits != token {
+            return Err(Fault::Refused(CliError::new(if token.is_some() {
+                "another removal waits now: look at it, then answer again"
+            } else {
+                "the answer does not say which removal it is for"
+            })));
+        }
+        Ok(waits)
     }
 
     /// The person's word that the folder now at the root's path is the
@@ -1447,10 +1472,29 @@ impl<S: Store> Host<S> {
         let (files, folders) = self.engine()?.synced_counts()?;
         let engine = self.engine()?;
         let mut conflicts = Vec::new();
-        for c in engine.conflict_copies()? {
-            let path =
-                hearth_sync_core::view::local_path(engine.store(), c.copy).map_err(Fault::Store)?;
-            conflicts.push(path.map_or(c.name, |p| p.display()));
+        let mut originals = Vec::new();
+        let records = engine.conflict_copies()?;
+        // A copy settled by a new name can be set aside again, and has a
+        // record of each time, oldest first: the newest alone says what it
+        // is a copy of now.
+        let newest: BTreeMap<NodeId, ConflictId> = records.iter().map(|c| (c.copy, c.id)).collect();
+        for c in records.iter().filter(|c| newest[&c.copy] == c.id) {
+            let store = engine.store();
+            // The record stays after the person has settled it.
+            let Some(copy) = crate::received::copy_path(store, c.copy).map_err(Fault::Store)?
+            else {
+                continue;
+            };
+            if conflicts.contains(&copy) {
+                continue;
+            }
+            if let Some(original) = original_path(store, c).map_err(Fault::Store)? {
+                originals.push(OriginalLine {
+                    copy: copy.clone(),
+                    original,
+                });
+            }
+            conflicts.push(copy);
         }
         // Beside the copies made here, those other devices made.
         for path in self.received.listed(engine.store()).map_err(Fault::Store)? {
@@ -1491,6 +1535,7 @@ impl<S: Store> Host<S> {
                 })
                 .collect(),
             conflicts,
+            originals,
             recovered: o.recovered.len() as u64,
             ignored: o.ignored,
             mass_change: o
@@ -1507,6 +1552,7 @@ impl<S: Store> Host<S> {
                     examples: i.examples.clone(),
                 })
                 .collect(),
+            mass_change_token: o.mass_change.as_ref().map(|m| m.token),
             mass_removed_before: o.mass_change.as_ref().map_or(0, |m| m.removed_before),
             exclude_pending: self.settings.exclude_pending.clone(),
             activity: self.activity.lines(),
@@ -1617,9 +1663,11 @@ impl<S: Store> Host<S> {
             mounts: Vec::new(),
             problems: Vec::new(),
             conflicts: Vec::new(),
+            originals: Vec::new(),
             recovered: 0,
             ignored: 0,
             mass_change: Vec::new(),
+            mass_change_token: None,
             mass_removed_before: 0,
             exclude_pending: self.settings.exclude_pending.clone(),
             activity: self.activity.lines(),

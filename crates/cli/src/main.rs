@@ -267,8 +267,8 @@ mod commands {
                 said(ask(&home, &Request::Transfers { at_once })?)
             }
             Command::Resume => said(ask(&home, &Request::Resume)?),
-            Command::Approve => said(ask(&home, &Request::ApproveMassChange)?),
-            Command::Keep => said(ask(&home, &Request::KeepMassChange)?),
+            Command::Approve => answer_removal(&home, |token| Request::ApproveMassChange { token }),
+            Command::Keep => answer_removal(&home, |token| Request::KeepMassChange { token }),
             Command::ConfirmInstance => said(ask(&home, &Request::ConfirmInstance)?),
             Command::ConfirmRoot => said(ask(&home, &Request::ConfirmRoot)?),
             Command::Stop => said(ask(&home, &Request::Stop)?),
@@ -285,6 +285,14 @@ mod commands {
                     "a limit is a whole number of KiB a second, or off; not '{n}'"
                 ))),
             },
+        }
+    }
+
+    /// Answers the large removal that waits at this moment.
+    fn answer_removal(home: &Home, answer: impl FnOnce(Option<u64>) -> Request) -> CliResult<()> {
+        match ask(home, &Request::Status)? {
+            Reply::Status(report) => said(ask(home, &answer(report.mass_change_token))?),
+            other => said(other),
         }
     }
 
