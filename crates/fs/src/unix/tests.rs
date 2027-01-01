@@ -594,7 +594,17 @@ fn a_folder_made_just_before_a_folder_above_it_is_renamed_is_watched() {
     std::fs::create_dir_all(root.join("a/b/new/deeper")).unwrap();
     std::fs::rename(root.join("a"), root.join("c")).unwrap();
     release.send(()).unwrap();
+    // Where the folder was made, by its path now (Linux) or by the one it
+    // had then (macOS, where the folder above is told of the rename too).
+    #[cfg(target_os = "linux")]
     assert!(hints(&rx, &WatchEvent::Folder(p(&["c", "b"]))));
+    #[cfg(target_os = "macos")]
+    {
+        let told = told_within(&rx, Duration::from_millis(900));
+        for folder in [p(&["a", "b"]), LocalPath::root()] {
+            assert!(told.contains(&WatchEvent::Folder(folder)), "{told:?}");
+        }
+    }
     // Whatever the batch itself told is taken first: only a watch on the
     // new folders can tell what is made in them from now on.
     told_within(&rx, Duration::from_millis(600));

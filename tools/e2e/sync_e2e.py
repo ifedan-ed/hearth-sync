@@ -1924,6 +1924,15 @@ class Run:
         self.settle([a, b])
         self.rename(a, os.path.join("deep", "er", "a-side"), "a-side")
         snap = self.settle([a, b])
+        log("basic: folders made and filled, and the folder above them renamed in the same moment")
+        for i in range(10):
+            top = "turn-%d" % i
+            self.mkdir(a, os.path.join(top, "b"))
+            self.settle([a, b])
+            self.write(a, os.path.join(top, "b", "new", "deeper", "f.txt"), size=100)
+            self.rename(a, top, "turned-%d" % i)
+            self.write(a, os.path.join("turned-%d" % i, "b", "new", "later.txt"), size=100)
+        snap = self.settle([a, b])
         log("basic: restart of both devices changes nothing")
         for d in (a, b):
             d.stop()
