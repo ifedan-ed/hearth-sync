@@ -76,6 +76,18 @@ pub(crate) struct MassChangeLine {
     pub(crate) examples: Vec<String>,
 }
 
+/// A conflict copy this client made and the file whose name both versions
+/// wanted, while both are files on this device. The client keeps the two
+/// by node, so either may have been moved or renamed since; the copy's
+/// name alone does not give the original (a long name is cut in it).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OriginalLine {
+    /// The copy, as in `conflicts`.
+    pub(crate) copy: String,
+    /// The original, from the root.
+    pub(crate) original: String,
+}
+
 /// What kind of stop it is, by name, so an app can offer the one action
 /// each stop needs without reading the sentence (the engine's
 /// `PauseReason`, one name each).
@@ -172,7 +184,13 @@ pub(crate) struct StatusReport {
     pub(crate) problems: Vec<ProblemLine>,
     /// Conflict copies on this device: those this client made, then
     /// those other devices made that arrived here (`crate::received`).
+    /// One renamed or removed (settled) is no longer listed.
     pub(crate) conflicts: Vec<String>,
+    /// The originals of those this client made, where it knows them; none
+    /// for a copy that arrived from another device, and none in a reply
+    /// from before this field (as `activity`, below).
+    #[serde(default)]
+    pub(crate) originals: Vec<OriginalLine>,
     /// Files a crash left under the engine's temporary names whose
     /// record was lost, kept in `.hearthsync/recovered/` and listed (R17,
     /// R52): never removed by sync.
@@ -181,6 +199,11 @@ pub(crate) struct StatusReport {
     pub(crate) ignored: u64,
     /// The large removal that waits, by mount and side; empty when none.
     pub(crate) mass_change: Vec<MassChangeLine>,
+    /// The waiting large removal's own number, which an answer to it
+    /// carries (`control::Request`), so that it never lets another one go;
+    /// none when none waits.
+    #[serde(default)]
+    pub(crate) mass_change_token: Option<u64>,
     /// With a waiting large removal: the files removed already, or on
     /// their way, since sync last rested, counted with those above.
     pub(crate) mass_removed_before: u64,
@@ -350,9 +373,11 @@ mod tests {
             ],
             problems: Vec::new(),
             conflicts: Vec::new(),
+            originals: Vec::new(),
             recovered: 2,
             ignored: 5,
             mass_change: Vec::new(),
+            mass_change_token: None,
             mass_removed_before: 0,
             exclude_pending: Vec::new(),
             activity: Vec::new(),
@@ -371,6 +396,8 @@ mod tests {
         let fields = json.as_object_mut().unwrap();
         for key in [
             "stop_kind",
+            "originals",
+            "mass_change_token",
             "activity",
             "transfers",
             "upload_kib",

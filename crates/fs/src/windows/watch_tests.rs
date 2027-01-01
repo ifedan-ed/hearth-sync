@@ -186,10 +186,7 @@ fn words_temporary_files_are_told_by_their_folder() {
     std::fs::remove_file(docs.join("~WRL0002.tmp")).unwrap();
     std::fs::remove_file(docs.join("~$a.docx")).unwrap();
     let told = told_within(&rx, Duration::from_millis(1500));
-    assert!(
-        told.contains(&WatchEvent::Folder(p(&["docs"]))),
-        "{told:?}"
-    );
+    assert!(told.contains(&WatchEvent::Folder(p(&["docs"]))), "{told:?}");
     assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
 }
 

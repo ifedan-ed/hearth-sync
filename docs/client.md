@@ -378,7 +378,10 @@ it; the files in it are made 0600.
 - `status` says what the client is doing and lists everything that is
   not synced with the reason, the conflict copies made, and a large
   removal that waits for `approve` or `keep` (as Nextcloud's client asks:
-  `approve` lets it go, `keep` puts the files back). "Up to date" is said only when
+  `approve` lets it go, `keep` puts the files back). Each answers the
+  removal that waits when it is run; over the socket an answer carries
+  the `mass_change_token` of the status that showed the removal, and is
+  refused when another one waits by then. "Up to date" is said only when
   nothing is known to the contrary: no change was handed to the engine
   since its last step, that step found nothing to do, nothing is in
   flight, every chosen mount is settled, Hearth answered the last wait,

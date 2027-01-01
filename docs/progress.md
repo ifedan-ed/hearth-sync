@@ -21,7 +21,7 @@ Linux stands in docs/client.md, "crates/fs on macOS".
   well until it is measured (docs/client.md).
 - After the review: a synced item that another program turns into a
   placeholder where it stands (data deduplication) was deleted on
-  Hearth. It is held and listed now. The core has a new
+  Hearth. It is held and listed now, also moved over another item. The core has a new
   `fs::EntryKind::Placeholder` for it (only Windows tells it) and the scenes
   `tests/placeholders.rs`; the end-to-end run has a stage `placeholder`.
 - The client speaks only to a control pipe the user owns; the pipe goes on
@@ -29,6 +29,24 @@ Linux stands in docs/client.md, "crates/fs on macOS".
   everything.
 - The end-to-end run has a stage `inuse`. What is weaker than on Linux:
   docs/client.md, "crates/fs on Windows".
+
+## 2027-01-01: status names a conflict copy's original (branch conflict-originals)
+
+Hearth Desktop's "Keep This Copy" read the original's name from the copy's,
+where a long name is cut, and could take an unrelated file for it. `status`
+now carries the original of each copy this client made (`originals`), by
+node, where both are files on the device; none for a copy that arrived from
+another device. A copy made here that the person has renamed or removed
+leaves the list, as a received one did. `received.rs` has the same rule for
+both.
+
+After the review of the same day: a copy has a record of each time it was set
+aside, and only the newest is read (a copy renamed to a plain name and set
+aside again, R51, named the first conflict's file). And an answer to a large
+removal (`approve_mass_change`, `keep_mass_change`) carries the question's
+token, `mass_change_token` in the status: another question than the one shown
+is not answered, and an answer without a token is refused. `hearth-sync
+approve` and `keep` take the token from the status themselves.
 
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 

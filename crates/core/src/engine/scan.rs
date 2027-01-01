@@ -74,7 +74,8 @@
 //! Windows' data deduplication), nor what is below such a folder: the
 //! person deleted nothing. It is held and listed (`behind_a_placeholder`)
 //! until a read finds an ordinary item there, or nothing at all; one
-//! moved as well is found by its identity, as above.
+//! moved as well, also over another synced item, is found by its identity,
+//! as above.
 //!
 //! A folder that the engine has under one of its moving names (`parked`),
 //! on its way between two places, is not read by a scan either, and is
@@ -688,10 +689,13 @@ impl<S: Store> Engine<S> {
 
     /// Whether there is a place on the device that no scan reads and that is
     /// looked through instead: one listed by its path alone, for a name that
-    /// does not sync, or a folder under a moving name.
+    /// does not sync, a folder under a moving name, or a placeholder at a
+    /// synced item's name.
     fn something_is_not_scanned(&self) -> EngineResult<bool> {
         let listed = self.store.path_problems()?;
-        Ok(!self.parked.is_empty() || listed.iter().any(never_syncs))
+        Ok(!self.parked.is_empty()
+            || self.missing.values().any(|m| m.placeholder)
+            || listed.iter().any(never_syncs))
     }
 
     /// Whether a folder the engine is moving is to go on at the next steps:
@@ -756,11 +760,13 @@ impl<S: Store> Engine<S> {
         Ok(any)
     }
 
-    /// Looks for the missing items `wanted` where no read of a known
-    /// folder looks: at the names listed by their path alone (not valid
-    /// UTF-8, a second spelling of a name here) and everywhere below such
-    /// a folder, and below the folders under a moving name (`parked`). By
-    /// identity: the number, and the birth time where both
+    /// Looks for the missing items `wanted` where no read of a known folder
+    /// looks: at the names listed by their path alone (not valid UTF-8, a
+    /// second spelling of a name here) and everywhere below such a folder,
+    /// below the folders under a moving name (`parked`), and at the names
+    /// where a placeholder stands: it may be another item, moved over the
+    /// one of that name. What stood in a folder found as a placeholder is
+    /// in it still. By identity: the number, and the birth time where both
     /// readings have one. Without birth times a number given again holds
     /// the item for nothing until that other item goes; the opposite
     /// mistake would take a file from Hearth. A place with more than
@@ -787,12 +793,22 @@ impl<S: Store> Engine<S> {
         for &dir in &self.parked {
             tops.extend(view::local_path(&self.store, dir)?);
         }
+        for (&n, _) in self.missing.iter().filter(|(_, m)| m.placeholder) {
+            tops.extend(view::local_path(&self.store, n)?);
+        }
         if tops.is_empty() || wanted.is_empty() {
             return Ok(out);
         }
+        // The items, and the folders they stood in.
         let mut by_id: BTreeMap<crate::ids::FileId, Vec<LocalRow>> = BTreeMap::new();
+        let mut asked = BTreeSet::new();
         for n in wanted {
-            if let Some(l) = self.store.node(*n)?.and_then(|r| r.local) {
+            let mut cur = Some(*n);
+            while let Some(c) = cur.filter(|c| asked.insert(*c)) {
+                let Some(l) = self.store.node(c)?.and_then(|r| r.local) else {
+                    break;
+                };
+                cur = l.parent;
                 by_id.entry(l.file_id).or_default().push(l);
             }
         }
@@ -841,7 +857,36 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        self.add_what_stood_in(&mut out.found, wanted)?;
         Ok(out)
+    }
+
+    /// Adds to `found` the items of `wanted` that stood in a folder found as
+    /// a placeholder: they are in it, out of sight.
+    fn add_what_stood_in(
+        &self,
+        found: &mut BTreeMap<NodeId, (LocalPath, bool)>,
+        wanted: &[NodeId],
+    ) -> EngineResult<()> {
+        for n in wanted {
+            let mut names = Vec::new();
+            let mut cur = *n;
+            // No tree is deeper than its nodes; the bound only ends a walk
+            // through pictures that are not a tree.
+            while names.len() < 10_000
+                && !found.contains_key(n)
+                && let Some(l) = self.store.node(cur)?.and_then(|r| r.local)
+                && let Some(parent) = l.parent
+            {
+                names.push(l.name);
+                if let Some((top, true)) = found.get(&parent) {
+                    let at = names.iter().rev().fold(top.clone(), |at, x| at.join(x));
+                    found.insert(*n, (at, true));
+                }
+                cur = parent;
+            }
+        }
+        Ok(())
     }
 
     /// Ends the listing of an item held as missing (`hold_missing`), if
@@ -2665,9 +2710,7 @@ impl<S: Store> Engine<S> {
                 "another program, such as data deduplication, holds what is in it now".to_owned()
             } else {
                 let at = view::local_path(&self.store, top)?.map_or_default(|p| p.display());
-                format!(
-                    "another program, such as data deduplication, holds what is in {at:?} now"
-                )
+                format!("another program, such as data deduplication, holds what is in {at:?} now")
             };
             words.push((n, why));
         }

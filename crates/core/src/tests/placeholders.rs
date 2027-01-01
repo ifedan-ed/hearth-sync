@@ -239,3 +239,69 @@ fn a_placeholder_the_person_deletes_is_deleted_on_hearth() {
     assert_converged(&w, &e);
     assert_eq!(hearth(&w), ALL[1..]);
 }
+
+/// A held file is moved over another synced file ("replace"): the name is
+/// that file's, and the moved one is known there by its identity (the
+/// second review of the Windows engine, A: it was deleted on Hearth).
+#[test]
+fn a_placeholder_moved_over_another_file_is_still_held() {
+    for held_before in [true, false] {
+        let (mut w, mut e) = world(8);
+        if held_before {
+            w.fs.set_placeholder(&["a.txt"], true);
+            a_day_later(&mut w, &mut e);
+        }
+        w.fs.remove(&["other", "d.txt"]);
+        w.fs.rename(&["a.txt"], &["other", "d.txt"]);
+        w.fs.set_placeholder(&["other", "d.txt"], true);
+        a_day_later(&mut w, &mut e);
+        assert_eq!(hearth(&w), ALL, "held before: {held_before}");
+        assert!(told(&e).contains(&"a.txt".to_owned()), "{:?}", listed(&e));
+        the_rest_syncs(&mut w, &mut e, "n3.txt");
+        assert_eq!(hearth(&w), ALL, "held before: {held_before}");
+
+        w.fs.set_placeholder(&["other", "d.txt"], false);
+        a_day_later(&mut w, &mut e);
+        assert_empty(&listed(&e));
+        assert_converged(&w, &e);
+        assert_eq!(hearth(&w), ALL[1..]);
+        assert_eq!(
+            w.remote.read_path(&["other", "d.txt"]).as_deref(),
+            Some(&b"a"[..])
+        );
+    }
+}
+
+/// The same of a folder, renamed to a name just freed or to a new one,
+/// with everything below it, also what a read had found out of sight.
+#[test]
+fn a_placeholder_folder_renamed_keeps_everything_below_it() {
+    for to in ["other", "moved"] {
+        for told_of in [&[][..], &["docs"][..], &["docs", "in"][..]] {
+            let (mut w, mut e) = world(9);
+            let hint = || Event::FolderChanged(crate::names::LocalPath::from_strs(told_of));
+            w.fs.set_placeholder(&["docs"], true);
+            e.notify(hint());
+            a_day_later(&mut w, &mut e);
+            if to == "other" {
+                w.fs.remove(&["other"]);
+            }
+            w.fs.rename(&["docs"], &[to]);
+            e.notify(hint());
+            a_day_later(&mut w, &mut e);
+            assert_eq!(hearth(&w), ALL, "{to} {told_of:?}");
+            assert!(told(&e).contains(&"docs".to_owned()), "{:?}", listed(&e));
+
+            w.fs.set_placeholder(&[to], false);
+            a_day_later(&mut w, &mut e);
+            assert_empty(&listed(&e));
+            assert_converged(&w, &e);
+            assert_eq!(
+                w.remote.read_path(&[to, "in", "c.txt"]).as_deref(),
+                Some(&b"c"[..]),
+                "{to} {told_of:?}"
+            );
+            assert!(w.remote.read_path(&["docs", "b.txt"]).is_none());
+        }
+    }
+}
