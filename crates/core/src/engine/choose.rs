@@ -409,6 +409,7 @@ mod tests {
                     asked_again: false,
                     held: false,
                     must_scan: false,
+                    placeholder: false,
                 },
             );
         }

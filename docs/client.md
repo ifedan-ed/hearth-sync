@@ -151,9 +151,8 @@ hints. What it keeps, beside what the Linux layer keeps:
     of a folder above it is refused by Windows for that moment.
   - No power cut was ever made. The repair relies on the volume's log
     keeping the order of the renames, which is NTFS's documented behaviour.
-  - Inside a folder OneDrive keeps (or on a server with data
-    deduplication) the items that program has taken over do not sync: see
-    the placeholders below.
+  - A file that Windows Server's data deduplication has taken over does not
+    sync: see the placeholders below.
 - Names the engine makes are names every Windows program can open: `CON`,
   `CONIN$`, `name.`, `name `, `a:b` and the like are refused
   (`NameNotHoldable`, listed). Names compare as NTFS compares them (case
@@ -188,13 +187,18 @@ hints. What it keeps, beside what the Linux layer keeps:
 - `set_meta` sets the modification time (100 ns steps); there is no
   execute bit. Hidden and system files sync as any file; the attribute is
   not carried. `.hearthsync` is made hidden.
-- Reparse points that are not links (a cloud drive's placeholders, files
-  data deduplication took over, junctions) are `Placeholder`: never read,
+- Reparse points that are not links (files data deduplication took over,
+  junctions, other programs' placeholders) are `Placeholder`: never read,
   written or entered. One at a new name is listed and skipped. A synced file
   or folder that becomes one where it stands is held and listed, with
   everything below it: nothing is deleted on Hearth, and it syncs again by
-  itself once it is an ordinary item. So a sync folder does not belong inside
-  a OneDrive folder: what OneDrive has taken over stops syncing there.
+  itself once it is an ordinary item.
+- OneDrive's own placeholders are hidden from the program by Windows: they
+  look like the ordinary files they stand for, with their size and time, and
+  are synced as such. Reading one whose content is only in the cloud has
+  OneDrive fetch it, or fails while OneDrive is not running; it never reads
+  as empty. All of it is fetched at the first sync, so a sync folder is
+  better kept outside a OneDrive folder.
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree, read into 64 KiB: no per-folder watches, so `Limit` and
   `Unwatched` are never told; a batch the system lost is `Overflow` at

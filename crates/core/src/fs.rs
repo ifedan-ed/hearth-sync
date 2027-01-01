@@ -41,10 +41,11 @@ pub enum EntryKind {
     /// A socket, FIFO, device or mount point (skipped: 3.9).
     Special,
     /// An item of Windows that stands at its name while another program, or
-    /// another place, holds its content: a cloud drive's placeholder, a
-    /// file data deduplication took over, a junction. Not synced. A synced
-    /// item can become one where it stands, and back: it is then held, not
-    /// taken for deleted (`Engine::settle_missing`).
+    /// another place, holds its content: a file data deduplication took
+    /// over, a junction, a cloud drive's placeholder where Windows shows it
+    /// as one. Not synced. A synced item can become one where it stands,
+    /// and back: it is then held, not taken for deleted
+    /// (`Engine::settle_missing`).
     Placeholder,
 }
 

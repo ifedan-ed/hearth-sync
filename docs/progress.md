@@ -14,7 +14,7 @@ Newest first. What was done, what is half done, what is next.
   the words; tested on real volumes, a network share too. ReFS is refused as
   well until it is measured (docs/client.md).
 - After the review: a synced item that another program turns into a
-  placeholder where it stands (OneDrive, data deduplication) was deleted on
+  placeholder where it stands (data deduplication) was deleted on
   Hearth. It is held and listed now. The core has a new
   `fs::EntryKind::Placeholder` for it (only Windows tells it) and the scenes
   `tests/placeholders.rs`; the end-to-end run has a stage `placeholder`.

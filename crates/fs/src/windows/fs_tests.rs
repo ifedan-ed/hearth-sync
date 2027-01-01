@@ -339,21 +339,32 @@ fn an_item_turned_into_a_placeholder_where_it_stands_is_told_so() {
     assert_eq!(fs.read(&p(&["docs", "in.txt"]), 0, 10).unwrap(), b"inside");
 }
 
-/// A cloud drive's own placeholders, made by the calls OneDrive makes: how
-/// they show to this process as it is, and that one with no content on the
-/// disk never reads as an empty file.
+/// A cloud drive's own placeholders, made by the calls OneDrive makes.
+///
+/// Windows shows them to this program as ordinary files (its "disguise"
+/// mode, 1, the one a program gets that asks for none), of the same
+/// identity, size and time; to one that asks to see them (2) as reparse
+/// points, which are `Placeholder`. In neither does one with no content on
+/// the disk read as an empty file, and the swap moves nothing it cannot.
 #[test]
-fn a_cloud_drives_placeholder_is_told_so_and_never_reads_as_empty() {
+fn a_cloud_drives_placeholder_is_the_file_it_was_and_never_reads_as_empty() {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::io::AsRawHandle as _;
-    use windows_sys::Wdk::Storage::FileSystem::RtlQueryProcessPlaceholderCompatibilityMode;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        RtlQueryProcessPlaceholderCompatibilityMode, RtlSetThreadPlaceholderCompatibilityMode,
+    };
     use windows_sys::Win32::Storage::CloudFilters as cf;
     let (d, mut fs) = scratch();
     let root = d.path().join("root");
     let bytes = vec![7u8; 64 * 1024];
     write(&mut fs, &p(&["kept.txt"]), &bytes);
     write(&mut fs, &p(&["gone.txt"]), &bytes);
-    let was = fs.stat(&p(&["gone.txt"])).unwrap().unwrap();
+    fs.write_marker("m").unwrap();
+    fs.mkdir(&p(&[".hearthsync", "tmp"])).unwrap();
+    let temp = p(&[".hearthsync", "tmp", "1.hearthtmp"]);
+    write(&mut fs, &temp, b"newer");
+    let stat = |fs: &mut WindowsFs, name: &str| fs.stat(&p(&[name])).unwrap().unwrap();
+    let before = ["kept.txt", "gone.txt"].map(|n| (n, stat(&mut fs, n)));
     let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
     let name: Vec<u16> = "hearth-sync-test\0".encode_utf16().collect();
     let registration = cf::CF_SYNC_REGISTRATION {
@@ -404,22 +415,37 @@ fn a_cloud_drives_placeholder_is_told_so_and_never_reads_as_empty() {
         "gone.txt",
         cf::CF_CONVERT_FLAG_MARK_IN_SYNC | cf::CF_CONVERT_FLAG_DEHYDRATE,
     );
+    assert!(kept >= 0 && gone >= 0, "0x{kept:08X} 0x{gone:08X}");
     // SAFETY: no argument; the mode of this process is read.
-    let mode = unsafe { RtlQueryProcessPlaceholderCompatibilityMode() };
-    let (k, g) = (
-        fs.stat(&p(&["kept.txt"])).unwrap().unwrap(),
-        fs.stat(&p(&["gone.txt"])).unwrap().unwrap(),
-    );
-    println!("compatibility mode {mode}; whole: {k:?}; without content: {g:?}");
+    let own = unsafe { RtlQueryProcessPlaceholderCompatibilityMode() };
+    assert_eq!(own, 1, "the mode Windows gives this program");
+    for (name, was) in &before {
+        assert_eq!(&stat(&mut fs, name), was, "{name} looks as it did");
+    }
+    assert_eq!(fs.read(&p(&["kept.txt"]), 0, 1 << 20).unwrap(), bytes);
     let read = fs.read(&p(&["gone.txt"]), 0, 1 << 20);
-    println!("read without content: {:?}", read.as_ref().map(Vec::len));
+    println!("read with no content here: {:?}", read.as_ref().map(Vec::len));
+    assert!(read.is_err(), "nothing was there to read");
+    let swapped = fs.exchange(&temp, &p(&["kept.txt"]));
+    println!("a swap with a cloud drive's file: {swapped:?}");
+    let now = fs.read(&p(&["kept.txt"]), 0, 1 << 20).unwrap();
+    match swapped {
+        Ok(()) => assert_eq!(now, b"newer"),
+        Err(_) => {
+            assert_eq!(now, bytes, "nothing moved");
+            assert_eq!(fs.read(&temp, 0, 10).unwrap(), b"newer");
+        }
+    }
+    // SAFETY: a mode of this thread alone, put back below.
+    unsafe { RtlSetThreadPlaceholderCompatibilityMode(2) };
+    let exposed = stat(&mut fs, "gone.txt");
+    // SAFETY: as above.
+    unsafe { RtlSetThreadPlaceholderCompatibilityMode(own) };
     // SAFETY: the path is zero-ended and lives for the call.
     unsafe { cf::CfUnregisterSyncRoot(wide.as_ptr()) };
-    assert!(kept >= 0 && gone >= 0, "0x{kept:08X} 0x{gone:08X}");
-    assert_eq!(k.kind, EntryKind::Placeholder);
-    assert_eq!(g.kind, EntryKind::Placeholder);
-    assert_eq!((g.file_id, g.birth_ns), (was.file_id, was.birth_ns));
-    assert!(read.is_err(), "nothing was there to read");
+    let was = &before[1].1;
+    assert_eq!(exposed.kind, EntryKind::Placeholder);
+    assert_eq!((exposed.file_id, exposed.birth_ns), (was.file_id, was.birth_ns));
 }
 
 /// Windows' ordinary "Modify" right on a folder is enough to sync in it: it

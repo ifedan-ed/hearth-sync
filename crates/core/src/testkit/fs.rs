@@ -1264,6 +1264,10 @@ impl FakeFs {
     /// Another program turns the item into a placeholder where it stands
     /// (a cloud drive, data deduplication), or back: the same item, with
     /// its identity, times and content.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path.
     pub fn set_placeholder(&mut self, parts: &[&str], on: bool) {
         let i = self
             .resolve(&LocalPath::from_strs(parts))

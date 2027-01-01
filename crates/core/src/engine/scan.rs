@@ -2493,32 +2493,12 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         self.missing_rest = None;
-        let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
         // Where the engine's own move took an item read missing: read
         // there before anything is confirmed (`moved_to_by_the_journal`).
         let mut entered = Vec::new();
-        let mut due: Vec<(NodeId, bool)> = self
-            .missing
-            .iter()
-            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
-            .filter(|(_, scanned, m)| {
-                // One quiet period from the scan's end, where hints can be
-                // late, else from the moment it went missing or not at all.
-                let from = match m.scanned_ns {
-                    Some(ended) if self.only_scans_confirm => ended,
-                    _ if *scanned => return true,
-                    _ => m.since_ns,
-                };
-                now >= from.saturating_add(quiet)
-            })
-            .map(|(n, scanned, _)| (n, scanned))
-            .collect();
-        if due.is_empty() {
-            self.missing_rests(now)?;
-            return Ok(false);
-        }
+        let mut due = self.due_missing(now);
         let held = self.behind_a_placeholder(&mut due)?;
         if self.hold_behind_placeholders(held, now)? {
             return Ok(true);
@@ -2616,6 +2596,27 @@ impl<S: Store> Engine<S> {
         self.confirm_gone(gone)
     }
 
+    /// The missing items whose time has come, each with whether a full scan
+    /// that began after it went missing has ended.
+    fn due_missing(&self, now: i64) -> Vec<(NodeId, bool)> {
+        let quiet = secs(self.cfg.missing_confirm_s);
+        self.missing
+            .iter()
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
+            .filter(|(_, scanned, m)| {
+                // One quiet period from the scan's end, where hints can be
+                // late, else from the moment it went missing or not at all.
+                let from = match m.scanned_ns {
+                    Some(ended) if self.only_scans_confirm => ended,
+                    _ if *scanned => return true,
+                    _ => m.since_ns,
+                };
+                now >= from.saturating_add(quiet)
+            })
+            .map(|(n, scanned, _)| (n, scanned))
+            .collect()
+    }
+
     /// Takes from the missing items `due` those that are a placeholder now
     /// or stood in a folder that is one, each with that item or folder.
     /// Another program turned the item into one where it stands (a cloud
@@ -2660,10 +2661,12 @@ impl<S: Store> Engine<S> {
         for (n, top) in held {
             self.mark_held(&[n]);
             let why = if n == top {
-                "another program, such as a cloud drive, holds what is in it now".to_owned()
+                "another program, such as data deduplication, holds what is in it now".to_owned()
             } else {
                 let at = view::local_path(&self.store, top)?.map_or_default(|p| p.display());
-                format!("another program, such as a cloud drive, holds what is in {at:?} now")
+                format!(
+                    "another program, such as data deduplication, holds what is in {at:?} now"
+                )
             };
             words.push((n, why));
         }
@@ -2751,7 +2754,7 @@ impl<S: Store> Engine<S> {
                     return false;
                 }
                 let why = if *placeholder {
-                    "and another program, such as a cloud drive, holds what is in it now"
+                    "and another program, such as data deduplication, holds what is in it now"
                 } else {
                     "where nothing syncs because of the name; rename that"
                 };
