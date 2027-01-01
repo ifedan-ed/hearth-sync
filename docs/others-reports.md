@@ -1,5 +1,7 @@
 # Data-loss reports of other sync clients, as scenes of this engine
 
+For developers: what went wrong in other sync programs, tried on this one.
+
 Reports from the public trackers of nextcloud/desktop (NC),
 opencloud-eu/desktop (OC) and opencloud-eu/opencloud (OCS), open or closed
 from 2025-12-29 to 2026-12-29 (two older ones where named), in which files

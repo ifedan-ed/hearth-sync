@@ -1,10 +1,18 @@
 # Performance
 
-Figures against the budgets of docs/sync.md 7.9. The budgets were set
-before anything was measured; where a figure misses one, it says by how
-much and why, and what would bring it in. Nothing here is a release-build
-figure on a reference machine yet (that is step 3, on GitHub's runners and
-a laptop per OS).
+What was measured, newest first, for developers. Each section says on which
+machine and at which state of the code; none of it was measured on an ordinary
+laptop yet. The budgets it speaks of are in docs/sync.md (7.9) in the Hearth
+server's repository. They were set before anything was measured.
+
+The figures a reader asks for first:
+
+- 200,000 small files (up to 2 KiB each): sent by one computer and received by another in
+  24 minutes, 140 files a second, with 107 and 22 MiB of memory (2026-12-10).
+- The state database takes 473 MB for a million files; the budget is 300 MB
+  (2026-11-24).
+- On Windows and the Mac a folder is read again for every file changed in it,
+  so one folder of many thousands of files is slow (2026-12-15, `at_name`).
 
 ## 2026-12-16: the look at a mount's folder before a write from it (E102; branch engine-folder-not-the-mounts; counts, not times)
 
@@ -64,11 +72,9 @@ NTFS every step that sends, replaces, removes or moves a file, or makes
 a folder on Hearth, lists the folder the item is in: n files in one
 folder of n entries read n times n entries (a first sync of 10,000
 files in one folder: 10^8 entries read, beside 10,000 requests). That
-is correct and too slow, and it runs on no released system: the Mac
-and Windows disk layers are not shipped. Before either is, the listing
-inside `at_name` is to be replaced by the disk layer's own answer for
-the held name of one entry (both systems give it in one call), and
-measured on real disks (Hearth's docs/todo.md).
+is correct and slow for large folders, and both systems still do it
+(2027-01-01; not measured). The remedy is to have the disk layer answer
+for the held name of one entry, which both systems give in one call.
 
 ## 2026-12-15: the look before a delete on Hearth after E89 (branch sim-seeds-71k; counts, not times)
 

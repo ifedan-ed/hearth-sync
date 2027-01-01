@@ -1,5 +1,8 @@
 # Sync: from a proven engine to real folders
 
+> A plan of 2026-12-08, kept as history; code comments refer to it. Where things stand
+> today: [README.md](../../README.md) and [progress.md](../progress.md).
+
 > Moved here on 2026-12-13 from Hearth's docs/plans (branch sync-plan,
 > never merged there), as the code and docs of this repository cite it.
 > docs/sync.md and docs/sync-api.md below are Hearth's.

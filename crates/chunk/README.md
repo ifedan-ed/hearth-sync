@@ -1,11 +1,11 @@
-# hearth-sync-chunk: block transfer's chunker
+# hearth-sync-chunk: large files in pieces
 
-The chunker `cdc1` of the contract's section 21.3 (a
-gear hash with normalised chunking, 512 KiB to 8 MiB, about 2.4 MiB on
-average), streaming over any reader in one pass with the SHA-256 of
-every chunk and of the whole file, in bounded memory; and the manifest
-of 21.4, built from a file's chunks or checked from the wire against
-every rule and the server's limits. It reproduces every vector and all
-70 cross-check cases of the contract (copied into
-`tests/data`). The engine cuts uploads and checks
-downloads with it (`crates/core/src/engine/exec/blocks.rs`).
+Cuts a file into chunks of 512 KiB to 8 MiB, about 2.4 MiB on average, at
+places its content decides, so that an edit changes only the chunks near it.
+It reads the file once, in bounded memory, and takes the SHA-256 of every
+chunk and of the whole file. It also writes and checks the list of a file's
+chunks (the manifest) that is exchanged with Hearth.
+
+The method, `cdc1`, is the one the sync API names, and the API's test cases
+are in `tests/data`. The engine sends and fetches large files with it
+(`crates/core/src/engine/exec/blocks.rs`).

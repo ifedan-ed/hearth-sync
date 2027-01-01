@@ -2,10 +2,14 @@
 
 `crates/sim` runs the real engine (`crates/core`, unchanged) against a
 simulated disk, network, clock and Hearth, drives it with scenarios that
-include crashes and faults at numbered points, and judges every step. It
-is layer 3 of the plan (Hearth repository, docs/sync.md 7.3), where "no
-room for errors" is earned: one thread, no real time, so a seed is a
-complete description of a run and any failure replays exactly.
+include crashes and faults at numbered points, and judges every step. There
+is one thread and no real time, so one number, the seed, describes a whole run
+and any failure replays exactly.
+
+For developers of the engine. In what follows, I1 to I13 are the engine's
+guarantees and R with a number is a ruling, both written in the plan
+(docs/sync.md in the Hearth server's repository); "the contract" is
+docs/sync-api.md there. How to run it is under "Running".
 
 ## How a run goes
 
@@ -26,7 +30,7 @@ complete description of a run and any failure replays exactly.
 4. At `settle` (and at the end of every scenario) standing conditions are
    lifted: the network returns, the root comes back, space is freed,
    denied paths open, Hearth serves again. Numbered faults are not
-   cleared: one that has not happened yet happens while settling. The
+   cleared: one that has not happened yet happens while settling.
    A root that comes back (here or by `root-back`) is told to its
    engine as a host whose watcher was not watching tells it:
    `WatcherOverflow`, and the engine scans everything. The
@@ -123,23 +127,12 @@ one confirmation than once per mount and side is found (`pause[World]`).
   marker (both a power cut for the disk that was there), or answered by
   another volume with the same files.
 - The disk's own contract: the engine may take a file away only from its
-  temporary places, by `remove_temp` (unlinked) or
-  `move_to_system_trash` (into the computer's trash); a call on any
-  other path, or a trash call naming an engine path as the file's
-  original place, is recorded as a breach of I1. There is no holding
-  area (R52).
-- The computer's trash (R52), kept per device outside the sync root, as
-  the freedesktop.org trash does it on Linux: `move_to_system_trash`
-  renames the examined file from its temporary name into the trash,
-  which records the file's real original path; it is durable on return
-  (the file in the trash, its removal from the temporary name flushed
-  with what that stands on), and nothing ever leaves the trash in a run.
-  A death inside the call leaves the file at its temporary name or in
-  the trash, by the call's number. The switch "no trash", for the whole
-  volume (`fault "<d>" no-trash`, the model's word) or below a place
-  (`fault "<d>" no-trash "<path>"`), makes the call answer `NoTrash` and
-  move nothing; `settle` does not lift it. The trash's bytes are on the
-  root's volume and count as used.
+  temporary places, by `remove_temp` (unlinked); a call on any other
+  path is recorded as a breach of I1. There is no holding area (R52).
+- The computer's trash, outside the sync root. The engine never uses it
+  (docs/decisions.md, 2026-12-06); it is there so that a judge can find a
+  file put into it. The words `fault "<d>" no-trash` and `no-trash
+  "<path>"` stay for the saved seeds that hold them and change nothing.
 - Every item remembers whether the act that put it at its present name
   was a person's or the engine's, so a person's own file at an engine
   name (`n1.hearthtmp`, or anything below a folder a person so named) is
@@ -434,7 +427,7 @@ runs.
   the `apply_unsynced` batches at a power cut, as the real one's settings
   promise (WAL; `FULL` and `NORMAL`).
 - Parallel operations inside one engine (the engine runs one step at a
-  time; parallel transfers are step 3).
+  time).
 - The wire: header names, JSON fields, etag quoting, 411, 428 for a
   missing condition. The engine talks to this Hearth through the typed
   `Remote` trait; the wire is `crates/remote`'s and the shared request

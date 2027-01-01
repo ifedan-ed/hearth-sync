@@ -1,6 +1,15 @@
 # Progress
 
-Newest first. What was done, what is half done, what is next.
+The work log, for developers, newest first. An entry says what was true on its
+day: "not merged" or "not built" in an older one is no statement about today.
+
+## 2027-01-01: the documents for visitors rewritten (branch docs-clean)
+
+README.md, docs/client.md and the READMEs of the crates, of tools/e2e and of
+ci say in plain words what is there today; "Not built" is now a short list of
+limits at the top of docs/client.md. The two hand-off pages (2026-11-27 and
+2026-12-17) are removed, git keeps them; the old plans and reviews are marked
+as history. Documents only.
 
 ## 2027-01-01: the README says what is true today (branch docs-state-2027)
 

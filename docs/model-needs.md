@@ -1,5 +1,7 @@
 # What the model needs to observe
 
+For developers: what a test run must record so that the model can judge it.
+
 The reference model (crates/model) checks a run by reading a `Trace`
 (crates/model/src/trace.rs): the scenario, the state before the first
 step, and, after every step, a snapshot of everything observable. This
@@ -15,8 +17,9 @@ or a reason for a decision.
 
 Since R52 (2026-11-27) a device keeps no copies of what sync removes:
 there is no holding area, no `held/` and no "Removed by sync" in a
-trace. Where Hearth keeps nothing of what leaves, the engine puts the
-file in the computer's own trash, and a runner reports that trash.
+trace. Since 2026-12-06 (R55) the engine does not use the computer's trash
+either: what is said of it below, of `trash` on a device and of `no_trash`, is
+the earlier rule, and a runner reports an empty one.
 
 If the engine's own observation document (docs/observation.md, written
 by the core) offers these under other names, the simulator maps them;

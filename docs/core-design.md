@@ -1,6 +1,6 @@
 # How the core is built
 
-A note for whoever reads or changes `crates/core` and `crates/store`. The
+For developers: a note for whoever reads or changes `crates/core` and `crates/store`. The
 plan (Hearth repository, docs/sync.md) says what the engine must do; the
 contract (docs/sync-api.md) says what Hearth answers; this says how the
 code is arranged to do it, and why. What can be observed from outside is
@@ -1833,7 +1833,7 @@ ext2 with 128-byte inodes (the volume without birth times the tests use)
 answers as ext4 with births not kept and a grain of a second. The
 expected answers of each file system are `volume::expected`; the
 real-disk test `crates/fs/tests/real_disk_probe.rs` holds each system's
-disk to them. Measured so far: ext4 on the test machine. The rest of the
+disk to them. Part of the
 table is from the identity measurements of 2026-12-05 where they asked
 the same question (case, forms, births, numbers) and from the systems'
 documentation otherwise. Measured by the probe itself: ext4 and ext2
@@ -2046,7 +2046,6 @@ links, never through them).
 | `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. The engine calls it with its own temporary file as the first name only; on Windows that name alone is free for a moment inside the call ("The swap on Windows"). |
 | `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A new folder is committed with the folder it is in, and a removal with the folder it left: the engine flushes that folder (`sync_dir`) before it records the new folder (E33) or forgets the removed one's node, so `sync_dir` must make both durable. |
 | `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
-| `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |
 | `free_space` | Bytes this user may still write on the root's volume. |
 
 `Meta`: `file_id` is the volume's own identity of the item (volume and
@@ -2068,7 +2067,6 @@ Errors by class, which is what the engine acts on:
 | `Io(text)` | anything else, with the system's words | tries again with backoff |
 | `NoSpace` | disk or quota full | the item waits for space, listed `NoSpace`; the engine goes on |
 | `RootUnavailable` | the sync root itself is missing or on another volume | pauses the root (I6) |
-| `NoTrash(text)` | `move_to_system_trash` only, which the engine no longer calls (docs/decisions.md, 2026-12-06: outside storage is synced like any folder) | none: the call and the answer wait to leave the `Fs` trait with the store's rows of the old guard |
 | `CrossVolume` | a rename or exchange between two volumes (EXDEV) | lists the item `OtherVolume` and leaves it where it is (I10) |
 
 What the test kit's fake disk does silently and a real one must do
@@ -2076,8 +2074,7 @@ itself: flush for real (the fake's `sync_*` only check the path);
 answer `RootUnavailable`, not `NotFound`, whenever the root is gone;
 report links and special files as such; compare names as the volume
 does in `rename_noreplace`, `create` and `mkdir`; keep identities across
-`exchange`; refuse `remove_temp` and `move_to_system_trash` outside the
-temporary places. The fake's file ids are reused only when a test asks: for
+`exchange`; refuse `remove_temp` outside the temporary places. The fake's file ids are reused only when a test asks: for
 one item (`FakeFs::mkdir_reusing_id`, `write_reusing_id`), or for the
 whole volume (`FakeFs::reuse_freed_ids`: what the person removes frees its
 numbers and the next new item takes the lowest, as ext4), always with a

@@ -1,12 +1,11 @@
 # hearth-sync, the command-line client
 
-Linux, macOS and Windows. The folder to sync must exist; the client keeps its
-own files (settings, the device's token, its state) in
-`~/.local/share/hearth-sync` (Linux, macOS) or `%LOCALAPPDATA%\hearth-sync`
-(Windows), or in the folder `--home` names. On Windows the folder must be
-on an NTFS drive, on macOS (14 or newer) on an APFS
-one. Do not put it inside iCloud
-Drive, OneDrive, Dropbox or another sync program's folder.
+Keeps a folder and your files on Hearth the same, on Linux, macOS (14 or
+newer) and Windows.
+
+The folder to sync must exist. On Windows it must be on an NTFS drive, on
+macOS on an APFS one. Do not put it inside iCloud Drive, OneDrive, Dropbox or
+another sync program's folder.
 
     hearth-sync connect https://hearth.example ~/Hearth --token-store file
     hearth-sync run
@@ -16,15 +15,19 @@ you sign in and press Allow; on a machine without a browser, `connect
 --code` prints the page's address and a short code to type there
 instead. The client never sees your password. `run` syncs until stopped.
 
+The client keeps its settings, the device's token and its state in
+`~/.local/share/hearth-sync` (Linux, macOS) or `%LOCALAPPDATA%\hearth-sync`
+(Windows). For a second folder or account, give every command another place
+with `--home FOLDER`.
+
 Some files are never synced, because programs and systems make them for
 themselves: `.DS_Store`, `Thumbs.db`, `desktop.ini`, `*.tmp`, and Office's
-and LibreOffice's lock files (`~$...`, `.~lock...#`). One made in the
+and LibreOffice's lock files (`~$...`, `.~lock...#`), and a folder
+`lost+found` at the top. One made in the
 folder stays on this device only. One that is on Hearth stays on Hearth
 and is not kept here: a file somebody renames to such a name on Hearth
 leaves this device, and Hearth has it. To have it here again, give it
 another name on Hearth.
-
-So is `lost+found` at the top of the synced folder.
 
 A file or folder you delete is deleted on Hearth only once the client has
 looked everywhere for it, since it may only have been moved. While a
@@ -53,20 +56,17 @@ changed.
 | `transfers [N]` | Shows or sets how many transfers run at once (1 to 16; 4 unless set) |
 | `disconnect [--forget]` | Removes the device from Hearth and forgets it here; the folder stays |
 
-The token is kept in a file only you can read, in the client's own
-folder, which must be yours alone (mode 0700; on Windows an access list
-with you alone, which the client gives the folder it makes). On Windows
-the running client listens on a named pipe only you may open
-(`\\.\pipe\hearth-sync-<home's folder name>-<hash of its path>`), and
-Ctrl-C, Ctrl-Break, closing the console, signing out and shutting down
-stop it between two steps. Symbolic links and
-special files are not synced and are listed by `status`. If the synced
-folder goes away (a disk not plugged in), nothing is deleted anywhere:
-the client waits and looks for it again every minute. The folder's
-volume is measured at every start (how it treats case, Unicode forms and
-long names); if the folder turns up on another kind of volume, the
-client stops and says what changed. Stop the client
-before unmounting the disk the folder is on. See ../../docs/client.md.
+The token is kept in a file only you can read. The client's own folder must be
+yours alone, or `connect` and `run` refuse it.
+
+Symbolic links and special files are not synced and are listed by `status`. If
+the synced folder goes away (a disk not plugged in), nothing is deleted
+anywhere: the client waits and looks for it again every minute. If it turns up
+on another kind of disk, the client stops and says what changed. Stop the
+client before unmounting the disk the folder is on.
+
+What it cannot do yet, and how it works on each system, is in
+[docs/client.md](../../docs/client.md).
 
 `hearth-sync limits --upload 2048 --download off` sets the bandwidth
 limits in KiB a second (`off`: none; without arguments it shows them);
@@ -82,8 +82,8 @@ start. Each file is still checked by its SHA-256 and recorded on its
 own answer, and after a stop each file resumes on its own: none is sent
 twice because it shared a request with others.
 
-To run it as a service of your user, install
-`systemd/hearth-sync.service` as the file says: it starts at
+To run it as a service of your user on Linux, install
+[systemd/hearth-sync.service](systemd/hearth-sync.service) as the file says: it starts at
 login (or at boot with lingering), restarts after a failure, and its
 words go to the journal (`journalctl --user -u hearth-sync`).
 

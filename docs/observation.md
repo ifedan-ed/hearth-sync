@@ -1,6 +1,6 @@
 # What the engine lets you observe
 
-This is the agreement between the core (`crates/core`) and the crates that
+For developers. This is the agreement between the core (`crates/core`) and the crates that
 check it: the reference model and the invariant checkers (`crates/model`)
 and the simulator (`crates/sim`). It says what can be read from a running
 engine and what each field means. It does not say how the planner decides
@@ -174,10 +174,6 @@ Which listing means what, since the rulings of 2026-11-25:
   database), or in an older engine's holding area, moved to
   `.hearthsync/recovered/` and never removed by the engine (R17, R24 (e),
   R52). Listed by its path there.
-- kind `NoTrash`: never listed any more. The engine does not use the
-  computer's trash (docs/decisions.md, 2026-12-06: outside storage is
-  synced like any folder), and `Engine::remove_without_trash` is gone;
-  the kind stays in the store's vocabulary until its rows are removed.
 - kind `OtherVolume`: the item is on another volume than the engine's
   temporary folder (a volume mounted inside the root), and is left where
   it is (3.7).
@@ -244,8 +240,7 @@ and each is made again on the side that lost it.
 - `.hearthsync/recovered/` (`recovered`) is the one place of the
   engine's own that keeps a content (I1, R52); what sync removes or
   replaces is in Hearth's versions or trash where the mount keeps them
-  (the computer's trash is never used; `guarantees::WorldHashes::
-  computer_trash` is always empty).
+  (the computer's trash is never used).
 - `Observation::ops` shows intent written before effect (I11): an op
   appears before its first side effect and disappears in the transaction
   that changes the trees.
@@ -295,11 +290,9 @@ The invariants, as the plan's section 2 now states them:
   (I2 keeps every other content), and at that moment the same bytes
   exist in at least one of: Hearth's current files; what Hearth's own
   write put into that entry's versions or trash when it left the
-  current files (however long Hearth keeps it); the same device under
-  another name; or the computer's own trash, where the engine puts the
-  file whenever Hearth keeps nothing of what leaves (a replace on a
-  mount without `versions`, a delete on a mount without `trash`, every
-  removal reported `deleted`). Devices keep no copies of their own of
+  current files (however long Hearth keeps it); or the same device under
+  another name. A replace or a removal made on Hearth is taken as it is,
+  whatever the mount keeps (R55, 2026-12-06). Devices keep no copies of their own of
   what sync removes. A file waiting under a temporary name for its
   check is still on the device. Accepted (R52): a content changed on
   Hearth's backend behind its back, on a mount with versions, was never
@@ -320,12 +313,6 @@ emptying pass and `PurgeBasis`):
 
 - the contents under `.hearthsync/recovered/`, each with its
   `Recovered` problem;
-- what the engine put in the computer's trash, with the original path
-  the trash records (the platform layer's trash interface reports it;
-  the simulator's simulated trash holds it);
-- a `NoTrash` problem kind (code `no_trash`) for an item left where it
-  is because the computer has no trash for its place, and the host's
-  "Remove" for it;
 - a `SwapInterrupted` problem kind (code `swap_interrupted`) for an
   item Hearth still has under a swap's transient name (R53);
 - Hearth's entry id with every node's synced and remote picture (both

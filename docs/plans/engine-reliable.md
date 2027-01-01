@@ -1,5 +1,8 @@
 # Reliable sync on Linux, Mac and Windows: the plan (2026-12-15)
 
+> A plan of 2026-12-15, kept as history; code comments refer to it. Where things stand
+> today: [README.md](../../README.md) and [progress.md](../progress.md).
+
 For whoever owns the engine and the desktop sync. It says where the
 engine is fragile as a whole, what is rewritten for it, and in what
 order. docs/progress.md says how far each piece is.

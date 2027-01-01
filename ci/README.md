@@ -2,7 +2,7 @@
 
 Commands run from the repository's root.
 
-cargo build --workspace
+    cargo build --workspace
     cargo test --workspace
     cargo run -p hearth-sync-sim --features model --release -- quick --model --shrink 0 --expect crates/sim/quick-expected.txt
 
@@ -30,7 +30,8 @@ The random tests take their size from the environment:
 | `MODEL_DIGESTS` | unset | A file the property run writes per-seed digests of the scenario, the steps and the findings to; two runs in two processes must write the same bytes |
 | `HEARTH_CIRCLE_CASES` | 2,000 | Cases of each search of circles of folder moves (crates/core/src/tests/circles_deep.rs, rc18_circles.rs and rc19_circles.rs, on Linux and Windows volumes); 150,000 is the full search |
 
-The chunker's speed, against the plan's budget (../docs/performance.md):
+The speed of cutting files into chunks (figures in
+[docs/performance.md](../docs/performance.md)):
 
     ci/cargo.sh run -p hearth-sync-chunk --release --example throughput
 

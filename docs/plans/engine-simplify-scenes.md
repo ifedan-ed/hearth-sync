@@ -1,5 +1,8 @@
 # Engine simplification: the scenes that changed
 
+> A plan of 2026-12-06, kept as history. Where things stand today:
+> [README.md](../../README.md) and [progress.md](../progress.md).
+
 For docs/plans/engine-simplify.md. Per step, the scenes of
 crates/core/src/tests that left (`-`) and came (`+`), by file. A scene that
 left asserted a rule that was removed; where the rule has a successor the

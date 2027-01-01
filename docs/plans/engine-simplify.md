@@ -1,5 +1,8 @@
 # Engine simplification (branch engine-simplify, from main f8fc2a2)
 
+> A plan of 2026-12-06, kept as history. Where things stand today:
+> [README.md](../../README.md) and [progress.md](../progress.md).
+
 The owner's decision of 2026-12-06 on the design review of the same day:
 four structural changes, then the engine's known issues. No rewrite of the
 planner's table, the journal, the model or the simulator.

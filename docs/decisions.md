@@ -1,6 +1,7 @@
 # Decisions
 
-Choices with lasting effect, and why. Newest first.
+A working record for developers: choices with lasting effect, and why. Newest
+first. An entry says what was true on its day; a later one may replace it.
 
 ## 2027-01-01: something that never syncs in a synced item's place deletes nothing on Hearth
 

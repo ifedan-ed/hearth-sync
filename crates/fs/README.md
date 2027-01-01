@@ -1,22 +1,26 @@
 # hearth-sync-fs: the real file system
 
-On Linux (`linux`) and macOS (`macos`), sharing `unix`: every path is
-resolved beneath the sync root without following a link or crossing a
-mount; the root folder is held open, so a folder removed and made
-again is never taken for it; files are put in place by one atomic
-rename that never replaces unseen; inotify, or FSEvents, gives hints of
-what changed, and says when it cannot. On Windows (`windows`): the same over
-the system's own calls, one name at a time below the held root, names
-every Windows program can reach, the swap built from a hard link and a
-POSIX replace (repaired after a kill), and `ReadDirectoryChangesW` for
-hints. On Linux, macOS and Windows: the
-reading of one item's kind, file number, birth time, size and times
-(`identity`), and the set-up probe of the sync root's volume
-(`probe::probe(root)`), whose facts a host hands to the engine
-(`Config::volume`) and from which the engine's rules for names are
-built; with tests that hold a real disk on each system to what the
-engine assumes of it and to the facts the probe is expected to measure
-there (a second time, on Linux, on a volume without birth times and on
-a full volume: set `HEARTH_FS_NOBIRTH_DIR` and `HEARTH_FS_FULL_DIR` to
-folders on such volumes and run `cargo test -p hearth-sync-fs --tests
--- --ignored`).
+What the engine asks of a disk, on Linux (`linux`), macOS (`macos`, sharing
+`unix` with Linux) and Windows (`windows`):
+
+- No path leads out of the synced folder: links are not followed and other
+  mounted disks are not entered.
+- The synced folder is held open, so one that was removed and made again, or a
+  disk that is not plugged in, is never taken for an emptied folder.
+- A file is put in place in one step that never replaces something unseen. On
+  Windows, which has no call for that, it is done in three, and repaired after
+  a crash.
+- The system tells where something changed (inotify, FSEvents,
+  `ReadDirectoryChangesW`), and the engine then reads that folder.
+- `probe` tries out, in a scratch folder, how a disk treats upper and lower
+  case, accents, long names and times.
+
+What differs between the systems is in
+[docs/client.md](../../docs/client.md).
+
+The tests run on the real disk of the machine. On Linux some need two more, a
+volume that keeps no birth times and a full one: set `HEARTH_FS_NOBIRTH_DIR`
+and `HEARTH_FS_FULL_DIR` to folders on them and run
+`cargo test -p hearth-sync-fs --tests -- --ignored`.
+`.github/workflows/ci.yml` makes both, and on Windows the FAT, exFAT and ReFS
+volumes and the network share that must be refused.

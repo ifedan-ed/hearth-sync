@@ -1,6 +1,6 @@
 # What the simulator found
 
-Every problem the simulator found, with the scenario that shows it and
+A working record for developers, newest first. Every problem the simulator found, with the scenario that shows it and
 where it stands. Observable behaviour only: what a person, the disk or
 Hearth would see, never how the engine decided (the reference model's
 author reads this page).
@@ -18,12 +18,6 @@ crates/sim/scenarios/<name>.txt` (a generated one by its name, `hearth-sim
 replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
-
-What ran (the sections below the next one): branch sim-fix, the engine
-of core-fix through 67ef797 and the model of model-3 (c48af85). The generator changed on this branch (races,
-roots read while gone, restores never found, small pages), so a seed
-number of the quick set is not the scenario it was on 6a7efbc, and the
-quick set's classes below are this tree's own.
 
 ## The range 232000 to 232399 (2027-01-01)
 

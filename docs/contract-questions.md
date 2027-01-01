@@ -1,5 +1,7 @@
 # Questions about the contract
 
+A working record for developers: open and answered questions about the sync API.
+
 Where docs/sync-api.md (version 1, at the commit `CONTRACT` pins) is
 unclear or seems wrong for the engine. Each question says what the engine
 does meanwhile: always the conservative reading, the one that cannot lose

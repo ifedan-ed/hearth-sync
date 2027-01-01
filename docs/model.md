@@ -1,5 +1,8 @@
 # The reference model
 
+A working record for developers: what the model states, and every ruling it was
+changed for.
+
 crates/model is a second, much simpler statement of what correct sync
 means. The engine is run against it over many random scenarios; where
 they disagree, one of them is wrong, and the plan decides which.
@@ -23,9 +26,7 @@ YYYY-MM-DD HH.MM)<ext>`, and a second clash refused 409 `exists`). No
 checker and no part of the stand-in relies on the restored name: a
 restore from the trash is a door of the web API only, and the scenario
 format has no word for it (docs/model-needs.md says what a runner that
-adds one needs). `CONTRACT`
-still names the older pin until the engine and the simulated server
-build these. The lead's
+adds one needs). The commit `CONTRACT` names has all of these. The lead's
 rulings are in their own words below ("Rulings of the lead").
 Its author has not read the engine's core or store. The one document it
 shares with the core is docs/observation.md, which says what can be

@@ -1,8 +1,9 @@
-# The real clients: file system, HTTP, command line
+# How the client works, and what it cannot do yet
 
-How the engine reaches a real disk and a real Hearth, and the first
-client built on it. The engine itself is docs/core-design.md; what it
-shows of itself is docs/observation.md.
+For whoever works on `hearth-sync` or wants to know how it treats the disk
+and the server. How to use it is in
+[crates/cli/README.md](../crates/cli/README.md); the engine itself is in
+[core-design.md](core-design.md).
 
     hearth-sync (crates/cli)
         one loop, one thread: owns the engine and steps it
@@ -10,13 +11,50 @@ shows of itself is docs/observation.md.
       crates/fs    crates/remote   crates/store
       the disk     Hearth, HTTP    state (SQLite)
 
-## crates/fs: the disk (Linux)
+## Not built, and limits
 
-`LinuxFs` is the core's `Fs` on a real folder; `Watcher` hands out
-hints from inotify. Beside them, for every system: `identity`, the one
-reading of an item's metadata the engine's `Meta` is built from (LinuxFs
-uses the same conversion of one `statx`), and `probe`, the set-up probe
-of the root's volume (docs/core-design.md, "The volume probe").
+On every system:
+
+- The device's token is kept in a file only you can read, not in the
+  system's keychain or credential store.
+- A Hearth whose certificate comes from a private authority cannot be
+  reached: only the usual public authorities are trusted, and there is no
+  setting for another.
+- A proxy set in the environment is not used.
+- One client syncs one folder. A second folder or account needs a second
+  client folder (`--home`); the apps do this for you.
+- A folder shared with you read-only looks like any other on the disk. What
+  you change in it is not sent: a new file is listed, and an edited one comes
+  back from Hearth with yours beside it as a conflict copy.
+- A change of network is not noticed at once: a dead connection is found
+  when it times out.
+- Symbolic links, devices and the like are not synced; `status` lists them.
+- Only a file's content, name, time and, on Linux and the Mac, whether it can
+  be run are synced. The Mac's tags, comments and icons and Windows' hidden
+  mark are not.
+- How a disk treats upper and lower case is asked once, for the synced
+  folder. A folder inside it that was given a rule of its own is not seen.
+
+On Windows:
+
+- The folder must be on an NTFS drive. FAT, exFAT, ReFS (a Dev Drive) and
+  network shares are refused.
+- A file another program has open may have to wait until it is closed.
+
+On the Mac:
+
+- macOS 14 or later, and a disk formatted as APFS.
+
+On Windows and the Mac, one folder holding many thousands of files syncs
+slowly: the folder is read again for every file changed in it.
+
+## crates/fs on Linux
+
+`LinuxFs` carries out what the engine asks of the disk; `Watcher` tells it
+where something changed (inotify). Every system has two more parts:
+`identity`, which reads what kind of item stands at a name, and `probe`, which
+tries out how the folder's disk behaves ([core-design.md](core-design.md),
+"The volume probe"). The "root" below is the synced folder.
 
 What it keeps:
 
@@ -40,7 +78,7 @@ What it keeps:
   another folder at the path, a folder removed and made again, an empty
   mount point or nothing answer `RootUnavailable` to every call, and an
   unplugged disk or a replaced folder is never read as "everything was
-  deleted" (I6). Two things make what stands at the path the root:
+  deleted". Two things make what stands at the path the root:
   writing the marker (set-up, or the person's `confirm-root`), and
   `LinuxFs::look_again`, which the host calls only together with
   `Engine::resume()` after such a stop; the engine's start-up guard then
@@ -55,9 +93,9 @@ What it keeps:
 - A synced file is never unlinked by this crate's own choice.
   `remove_temp` removes only the engine's own temporary names (a folder
   among them only when empty) and refuses any other path without
-  touching it; `remove_empty_dir` removes only an empty folder. There is
-  no holding area and no computer's trash (R52; docs/decisions.md,
-  2026-12-06).
+  touching it; `remove_empty_dir` removes only an empty folder. What sync
+  removes here does not go to the computer's trash: Hearth keeps it in its
+  versions and its trash, where it has them.
 - Putting a file in place is one `renameat2`: `RENAME_NOREPLACE` for a
   new name (it fails if the name was taken meanwhile), `RENAME_EXCHANGE`
   to replace (the replaced file is then under the temporary name, to be
@@ -94,9 +132,7 @@ volume probe"): a scratch folder `.volume-probe.hearthtmp` at the root,
 the questions asked in it, removed after. The host probes before every
 engine it starts and hands the facts to the engine, which keeps them
 with its state and stops (`VolumeChanged`) when a later start measures
-others. The answers are those of the root folder; a folder deeper in the
-tree that was given a case rule of its own (ext4 and f2fs allow that) is
-not seen.
+others.
 
 The watcher keeps one inotify watch per folder and maps each watch to
 its folder through its parent, so a renamed folder goes on reporting
@@ -122,8 +158,8 @@ A hint is never a fact: the engine reads the folder. The watcher needs
 
 ## crates/fs on Windows
 
-`WindowsFs` is the core's `Fs` on an NTFS folder, `windows::Watcher` its
-hints. What it keeps, beside what the Linux layer keeps:
+`WindowsFs` does the same on an NTFS folder, `windows::Watcher` tells the
+changes. What differs from Linux:
 
 - Every item is reached by one name relative to an open folder, through
   the system's own calls (`NtCreateFile` with a root handle), never by a
@@ -153,8 +189,11 @@ hints. What it keeps, beside what the Linux layer keeps:
     `in_use`, and closing it tells nobody: the next change beside it, or the
     hourly try, goes on. And while the engine reads a file, a person's rename
     of a folder above it is refused by Windows for that moment.
-  - No power cut was ever made. The repair relies on the volume's log
-    keeping the order of the renames, which is NTFS's documented behaviour.
+  - A real power cut was never tried. The repair relies on NTFS keeping the
+    order of the renames, as it is documented to.
+  - Files are flushed one after another, on Linux and the Mac several at a
+    time.
+  - A symbolic link is listed without what it points to.
   - A file that Windows Server's data deduplication has taken over does not
     sync: see the placeholders below.
 - Names the engine makes are names every Windows program can open: `CON`,
@@ -184,7 +223,7 @@ hints. What it keeps, beside what the Linux layer keeps:
   its files narrowed.
 - A file another program holds without sharing what the engine needs
   (a read, a write, the swap's deletion), or a byte range it locked, is
-  `InUse`; the engine tries it again (3.10).
+  `InUse`; the engine tries it again.
 - `may_write_in` opens the folder asking to add a file and a folder: the
   folder's ACL and a read-only volume answer, and
   nothing is written.
@@ -197,8 +236,6 @@ hints. What it keeps, beside what the Linux layer keeps:
   or folder that becomes one where it stands is held and listed, with
   everything below it: nothing is deleted on Hearth, and it syncs again by
   itself once it is an ordinary item.
-- Do not put the Hearth folder inside OneDrive or another sync program's
-  folder.
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree, read into 64 KiB: no per-folder watches, so `Limit` and
   `Unwatched` are never told; a batch the system lost is `Overflow` at
@@ -207,8 +244,8 @@ hints. What it keeps, beside what the Linux layer keeps:
 
 ## crates/fs on macOS
 
-`MacFs` is the core's `Fs` on an APFS folder, `macos::Watcher` its
-hints. Linux and macOS share one implementation (`unix::UnixFs`) over
+`MacFs` does the same on an APFS folder, `macos::Watcher` tells the changes.
+Linux and macOS share one implementation (`unix::UnixFs`) over
 each system's own calls (`linux::sys`, `macos::sys`), so what is said of
 Linux above holds here but for this:
 
@@ -250,8 +287,6 @@ Linux above holds here but for this:
   would read as deleted.
 - The system refuses to eject the disk of a running client, as on
   Linux.
-- Do not put the Hearth folder inside iCloud Drive, OneDrive, Dropbox or
-  another sync program's folder.
 
 ## The host on Windows
 
@@ -294,9 +329,10 @@ that stops the client at its start.
 
 ## crates/remote: Hearth over HTTP
 
-`HttpRemote` is the core's `Remote`: one method, one request of the
-contract. `SignIn` is the device grant. `TokenStore` is where the
-device's token lives; `FileTokenStore` is the file form of it.
+`HttpRemote` sends the engine's requests, one method for each request of the
+sync API (docs/sync-api.md in the Hearth server's repository, "the contract"
+below). `SignIn` connects a device. `TokenStore` is where its token lives;
+`FileTokenStore`, a file, is the only one there is.
 
 - A request is sent once. Nothing is repeated here and no redirect is
   followed; what to do about a lost answer is the engine's decision.
@@ -336,108 +372,59 @@ device's token lives; `FileTokenStore` is the file form of it.
   while its answer can still be on its way (the seconds it asked for and
   15 more); after that it is given up, the wait answers "no answer", and
   the engine backs off and asks anew.
+- Before a body of 1 MiB or more is sent, Hearth is asked whether it will
+  take it (`Expect: 100-continue`), so a refusal costs no upload.
 - A device is connected by approval in the browser where the server
   offers it (the feature `grant-browser`), else by a typed code; a
   server without the feature gets exactly the request of the contract
   before it. The page of a browser approval is accepted only if it is
   an address of the server signed in to (the same scheme, host and
   port), since it is handed to a program on the person's machine.
-- `X-Hearth-Device` is not sent: the contract (1.3) asks for it with a
-  session or an app password, and this client signs in with a sync
-  token only.
 
-The transport is blocking HTTP/1.1 with keep-alive (docs/decisions.md).
+The transport is blocking HTTP/1.1 with keep-alive.
 
 ## crates/cli: `hearth-sync`
 
-    hearth-sync connect https://hearth.example ~/Hearth --token-store file
-    hearth-sync run
-    hearth-sync status [--json]
-    hearth-sync folders
-    hearth-sync folders exclude Photos/Raw
-    hearth-sync folders include Photos/Raw
-    hearth-sync pause | resume
-    hearth-sync approve | confirm-instance | confirm-root
-    hearth-sync stop
-    hearth-sync disconnect [--forget]
+The commands are in [crates/cli/README.md](../crates/cli/README.md). What
+stands behind them:
 
-`--home FOLDER` on any command names the client's own folder (default
-`~/.local/share/hearth-sync`): the settings, the device's token, the
-state database, a lock and the control socket. One home is one synced
-folder and one device; a second folder is a second home. The home must
-be yours alone (mode 0700, owned by you), or `connect` and `run` refuse
-it; the files in it are made 0600.
-
-- `connect` starts a device grant and waits for you. Where the server
-  offers it, Hearth's page is opened in this machine's browser and you
-  press Allow there; with `--code` (or on a server without that), the
-  page's address and a code to type there are printed, for a machine
-  without a browser. Hearth never gives the client a password. A page
-  that was not answered in time is not used again: run `connect` once
-  more. The token is kept in a file only its owner can read, and only
-  because `--token-store file` says so. `--exclude PATH` (repeatable)
-  names folders not to sync from the start.
-- `connect --events` is for a desktop app that draws the sign-in
-  itself: standard output carries only JSON lines, `grant` (Hearth's
-  page, the code for a code grant, the seconds it lives), then one of
-  `connected` (user, device), `denied`, `expired` or `failed` (with the
-  reason), always last. No browser is opened; the app opens the page on
-  the same machine (a browser grant's page is checked as before).
-- `run` syncs in the foreground until Ctrl-C, SIGTERM or `stop`. Run it
-  under the service manager to keep it running. It takes the home's
-  lock: two clients never work in one home. A first Ctrl-C or SIGTERM
-  stops it between two steps; a second ends the process at once, which
-  the engine's recovery covers like any kill.
-- `status` says what the client is doing and lists everything that is
-  not synced with the reason, the conflict copies made, and a large
-  removal that waits for `approve` or `keep` (as Nextcloud's client asks:
-  `approve` lets it go, `keep` puts the files back). Each answers the
-  removal that waits when it is run; over the socket an answer carries
-  the `mass_change_token` of the status that showed the removal, and is
-  refused when another one waits by then. "Up to date" is said only when
-  nothing is known to the contrary: no change was handed to the engine
-  since its last step, that step found nothing to do, nothing is in
-  flight, every chosen mount is settled, Hearth answered the last wait,
-  and the folder is being watched. It is "as of the last look": a
-  change younger than the watcher's quiet half second is not known yet.
-  When Hearth cannot be reached or answers "later", it says so.
-- `status --json` also carries what a desktop app draws: `stop_kind`
-  (the stop by name: `root_unavailable`, `instance_changed`,
-  `mass_change`, `signed_out`, `client_refused`, `api_version`,
-  `forbidden`, `temp_folder_unreadable`, `volume_changed`), `activity`
-  (the latest 50 finished operations since the client started, newest
-  first: path, `uploaded`, `downloaded`, `removed`, `moved` or
-  `conflict`, and when), `transfers` (up to 20 files under way, with the
-  bytes the engine recorded as done) and the limits in force. The
-  engine keeps no history: the host reads its journal of operations
-  after every step that worked, and an operation that left it is shown
-  only when its effect is in place and no problem is listed for its item
-  (crates/cli/src/activity.rs).
-- `status`'s conflict copies are those this client made, then those other
-  devices made that are here: an item a finished download or move put in
-  place whose name is a conflict copy's (the exact marker the engine
-  writes; the contract marks nothing else), kept by node beside the state
-  database (`received-conflicts.json`) and listed while its present name
-  is still a copy's. A home without that list reads the store whole once,
-  so copies that were here before are found too
-  (crates/cli/src/received.rs).
-- `folders` chooses what is synced. A path is looked for on Hearth's
-  listing and on this device. What was synced of a folder Hearth has
-  leaves this device and stays on Hearth; nothing is deleted on Hearth. A folder
-  that is only on this device stays where it is and is not sent. A path
-  that is on neither side yet is remembered, and the folder is left out
-  as soon as either side has it, before anything of it is fetched or
-  sent.
-- `pause` stops all syncing until `resume` and is kept across restarts.
-  `resume` also tries again after a stop whose cause was fixed.
-- `confirm-root` is for one case: the folder that was set up is gone
-  for good and the folder now at its place is to be synced instead, as
-  a new one, compared with Hearth by content. A folder that is only
-  away for a while (a disk not plugged in) needs nothing: it is looked
-  for again every minute.
-- `disconnect` asks Hearth to remove the device and forgets it here:
-  the state database first, the token, the settings last. The synced
-  folder is not touched.
+- The client's own folder (`--home`) holds the settings, the device's token,
+  the state database, a lock and the control socket. It must be yours alone
+  (mode 0700, owned by you), or `connect` and `run` refuse it; the files in
+  it are made 0600. The lock keeps two clients from working in one.
+- `connect --events` is for a desktop app that draws the sign-in itself:
+  standard output carries only JSON lines, `grant` (Hearth's page, the code
+  for a code grant, the seconds it lives), then one of `connected` (user,
+  device), `denied`, `expired` or `failed` (with the reason), always last. No
+  browser is opened; the app opens the page on the same machine.
+- A first Ctrl-C or SIGTERM stops `run` between two steps; a second ends the
+  process at once, which the engine recovers from as from any kill.
+- "Up to date" is said only when nothing is known to the contrary: no change
+  was handed to the engine since its last step, that step found nothing to
+  do, nothing is in flight, everything chosen is settled, Hearth answered the
+  last wait, and the folder is being watched. A change younger than the
+  watcher's quiet half second is not known yet.
+- `approve` and `keep` answer the removal that waits when they are run. Over
+  the socket an answer carries the `mass_change_token` of the status that
+  showed the removal, and is refused when another one waits by then.
+- `status --json` also carries what a desktop app draws: `stop_kind` (the
+  stop by name: `root_unavailable`, `instance_changed`, `mass_change`,
+  `signed_out`, `client_refused`, `api_version`, `forbidden`,
+  `temp_folder_unreadable`, `volume_changed`), `activity` (the latest 50
+  finished operations since the client started, newest first: path,
+  `uploaded`, `downloaded`, `removed`, `moved` or `conflict`, and when),
+  `transfers` (up to 20 files under way, with the bytes done) and the limits
+  in force. An operation is shown only when its effect is in place and no
+  problem is listed for its item (crates/cli/src/activity.rs).
+- The conflict copies `status` lists are those this client made and those
+  other devices made that are here, known by the marker in the name. They
+  are kept beside the state database (`received-conflicts.json`) and listed
+  while the name is still a copy's (crates/cli/src/received.rs).
+- A path given to `folders exclude` that is on neither side yet is
+  remembered, and the folder is left out as soon as either side has it,
+  before anything of it is fetched or sent.
+- `disconnect` forgets the state database first, then the token, and the
+  settings last, so that one cut short can be run again.
 
 How the loop works (crates/cli/src/host.rs): one thread owns the
 engine, the database, the disk and the HTTP client. The watcher, the
@@ -471,57 +458,20 @@ What the loop does about failures:
   decides, and a new watcher is started. A folder moved back to its
   disk goes on by itself.
 
-What a choice that waits costs. A path that is on neither side yet is
-looked up after every step that worked, until it resolves. The look on
-the device's side is one indexed read for each name of the path (8 µs
-measured). The look on Hearth's side reads one row for every entry
-Hearth lists directly in the folders along the path, since the store
-has no lookup of Hearth's entries by name: 11 µs an entry, measured in
-a release build on the build machine beside 5,000 entries (55 ms a
-look). For a folder of a few dozen entries that is well under a
-millisecond a step; a path mistyped beside many thousands of entries
-slows a long first sync noticeably, and `status` lists the paths that
-wait ("not synced once they appear") so that one can be taken back with
-`folders include`. The measurement is the test
+What a folder left out before it exists costs: its path is looked up after
+every step until it appears. The look on the device's side takes 8 µs for
+each name of the path, the look on Hearth's side 11 µs for every entry in the
+folders along it (55 ms beside 5,000 entries; release build). So a path
+mistyped beside many thousands of entries slows a long first sync; `status`
+lists the paths that wait, and `folders include` takes one back. The test is
 `note_34_what_a_pending_choice_costs_at_each_step`.
 
 The loop is driven in tests with the core's test kit (a fake disk, a
 fake Hearth, a clock that moves only when the loop sleeps) on the real
 state database: crates/cli/src/host/tests.rs.
 
-## Not built
-
-- macOS.
-- On Windows: a symbolic link's target in the problem list (shown empty);
-  flushing many files in parallel (one after another today); the token
-  in Credential Manager (the file is the one store).
-- Mirroring a read-only share as read-only modes on disk.
-- Noticing a network change (the client finds a dead connection by its
-  time-outs).
-- The system's secret store for the token (the plan's 4.6): the file is
-  the one place, chosen with `--token-store file`. An app password read
-  from a file is not offered either: this client signs in by the device
-  grant only.
-- A setting for an operator's own certificate authority: the trusted
-  roots are the ones built into the HTTP library's TLS, so a Hearth
-  behind a certificate of a private authority cannot be reached.
-- Of the plan's 6.1: checking the database, listing conflicts as a
-  command of its own (they are part of `status`), the diagnostic
-  bundle, and adding a folder to a home (one home is one folder).
-- A case rule set on a single folder below the root (the probe answers
-  for the root).
-- `Expect: 100-continue`: a large body that Hearth refuses early (a 412
-  before the body is read) reaches the client as a lost answer, not as
-  the refusal; the engine then asks again and gets the refusal (8.5).
-  Correct, one request more than needed.
-- Tests of: the watch limit, a real unmount, a mount put over a single
-  file's name, an xfs or btrfs volume, a case-folding volume, and
-  anything over TLS.
-
 ## Trying it end to end
 
-tools/e2e runs the built program against a real Hearth with two devices
-and generated files, with kills, cut connections, a full disk and wrong
-clocks (tools/e2e/README.md). The script keeps the tree its own actions
-must give and holds every device to it. docs/progress.md has the runs
-made.
+[tools/e2e](../tools/e2e/README.md) runs the built program against a real
+Hearth with two devices and generated files, with kills, cut connections, a
+full disk and wrong clocks.
