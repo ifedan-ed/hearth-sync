@@ -234,8 +234,10 @@ pub struct FakeFs {
     /// as the Windows layer does), where a rename leaves no trace in a
     /// file's readings.
     pub change_times: bool,
-    /// The items that are placeholders now (`set_placeholder`).
-    placeholders: BTreeSet<u128>,
+    /// The items that are placeholders now (`set_placeholder`), or that
+    /// something not synced stands over (`set_covered`), as their reader
+    /// tells them.
+    placeholders: BTreeMap<u128, EntryKind>,
     /// The numbers a volume that reuses them has free, lowest first; none
     /// for a volume that never gives a number twice (NTFS and APFS in
     /// practice), which is what `new` makes. `reuse_freed_ids` turns the
@@ -330,7 +332,7 @@ impl FakeFs {
             birth_times: true,
             freed: None,
             change_times: true,
-            placeholders: BTreeSet::new(),
+            placeholders: BTreeMap::new(),
             unflushed: Vec::new(),
             unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
@@ -860,7 +862,7 @@ impl FakeFs {
         let mut cur = self.root;
         for c in &path.0 {
             match &self.inodes.get(&cur).map(|i| &i.content) {
-                Some(Content::Dir(_)) if !self.placeholders.contains(&cur) => {}
+                Some(Content::Dir(_)) if !self.placeholders.contains_key(&cur) => {}
                 _ => return Err(FsError::NotAFolder),
             }
             match self.lookup(cur, &c.0) {
@@ -888,10 +890,9 @@ impl FakeFs {
             Content::Dir(_) => (EntryKind::Folder, 0),
             Content::Link(t) => (EntryKind::Symlink(t.clone()), 0),
         };
-        let (kind, size) = if self.placeholders.contains(&i) {
-            (EntryKind::Placeholder, 0)
-        } else {
-            (kind, size)
+        let (kind, size) = match self.placeholders.get(&i) {
+            Some(told) => (told.clone(), 0),
+            None => (kind, size),
         };
         Meta {
             kind,
@@ -1269,16 +1270,29 @@ impl FakeFs {
     ///
     /// When nothing is at the path.
     pub fn set_placeholder(&mut self, parts: &[&str], on: bool) {
+        self.set_told_as(parts, on.then_some(EntryKind::Placeholder));
+    }
+
+    /// Something that does not sync stands over the item (a disk mounted on
+    /// the folder), which is there again, unchanged, once it is taken away.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path: the test that asks is wrong.
+    pub fn set_covered(&mut self, parts: &[&str], on: bool) {
+        self.set_told_as(parts, on.then_some(EntryKind::Special));
+    }
+
+    fn set_told_as(&mut self, parts: &[&str], kind: Option<EntryKind>) {
         let i = self
             .resolve(&LocalPath::from_strs(parts))
             .ok()
             .flatten()
             .expect("the item exists");
-        if on {
-            self.placeholders.insert(i);
-        } else {
-            self.placeholders.remove(&i);
-        }
+        match kind {
+            Some(kind) => self.placeholders.insert(i, kind),
+            None => self.placeholders.remove(&i),
+        };
     }
 
     /// Makes a symbolic link.
@@ -1415,7 +1429,7 @@ impl Fs for FakeFs {
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);
         };
-        if self.placeholders.contains(&i) {
+        if self.placeholders.contains_key(&i) {
             return Err(FsError::NotAFolder);
         }
         Ok(m.iter()
@@ -1456,7 +1470,7 @@ impl Fs for FakeFs {
             return Err(FsError::InUse);
         }
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
-        if self.placeholders.contains(&i) {
+        if self.placeholders.contains_key(&i) {
             return Err(FsError::Io("not a plain file".into()));
         }
         match &self.inodes[&i].content {

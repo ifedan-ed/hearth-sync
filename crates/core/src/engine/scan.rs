@@ -75,7 +75,10 @@
 //! person deleted nothing. It is held and listed (`behind_a_placeholder`)
 //! until a read finds an ordinary item there, or nothing at all; one
 //! moved as well, also over another synced item, is found by its identity,
-//! as above.
+//! as above. The same where a symbolic link, a special file or a mounted
+//! disk stands in the item's place (the person moved a large folder to
+//! another disk and left a link), but for what Hearth has deleted
+//! meanwhile: there is nothing left to hold.
 //!
 //! A folder that the engine has under one of its moving names (`parked`),
 //! on its way between two places, is not read by a scan either, and is
@@ -255,6 +258,17 @@ const MOST_LOOKED_THROUGH: usize = 200_000;
 /// took where that is longer.
 const BETWEEN_LOOKS_S: u64 = 5;
 
+/// What stands at a missing item's name that never syncs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InItsPlace {
+    /// The item itself, as a placeholder (`EntryKind::Placeholder`).
+    Placeholder,
+    /// A symbolic link.
+    Link,
+    /// A special file, or a disk mounted there.
+    Special,
+}
+
 /// An item a read found gone from its folder, not yet confirmed gone.
 // Each bool is a fact of its own about the item.
 #[allow(clippy::struct_excessive_bools)]
@@ -289,9 +303,9 @@ pub(super) struct Missing {
     /// Whether only a full scan confirms it, whatever the host: a hold of
     /// it has ended.
     pub(super) must_scan: bool,
-    /// Whether a placeholder stood at its name at the last read of its
-    /// folder (`EntryKind::Placeholder`): it is not gone, and is held.
-    pub(super) placeholder: bool,
+    /// What stood at its name at the last read of its folder that never
+    /// syncs: it is not taken for gone, and is held.
+    pub(super) in_its_place: Option<InItsPlace>,
 }
 
 /// The settle of the missing items found nothing to do.
@@ -640,10 +654,10 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let taken = rec.local.is_some_and(|l| is_displaced_key(&l.key));
-            let placeholder = self.missing.get(&n).is_some_and(|m| m.placeholder);
+            let in_its_place = self.missing.get(&n).and_then(|m| m.in_its_place);
             let held = if rec.remote.is_some() {
                 HELD_MISSING
-            } else if placeholder && rec.synced.is_none() {
+            } else if in_its_place.is_some() && rec.synced.is_none() {
                 HELD_UNSENT
             } else {
                 HELD_FROM_REMOVAL
@@ -653,14 +667,17 @@ impl<S: Store> Engine<S> {
             } else {
                 "it is not in its folder"
             };
-            let why = if placeholder {
-                format!(
+            let why = match in_its_place {
+                Some(InItsPlace::Placeholder) => format!(
                     "{held}: {in_the_way}. It syncs again once it is an ordinary item on this \
                      computer. Do not put the Hearth folder inside OneDrive or another sync \
                      program's folder"
-                )
-            } else {
-                format!("{held}: {what}; {in_the_way}")
+                ),
+                Some(InItsPlace::Link | InItsPlace::Special) => format!(
+                    "{held}: {in_the_way}. It syncs again once the item is back at its name. With \
+                     nothing at that name it is deleted on Hearth"
+                ),
+                None => format!("{held}: {what}; {in_the_way}"),
             };
             let stands = self
                 .store
@@ -694,7 +711,10 @@ impl<S: Store> Engine<S> {
     fn something_is_not_scanned(&self) -> EngineResult<bool> {
         let listed = self.store.path_problems()?;
         Ok(!self.parked.is_empty()
-            || self.missing.values().any(|m| m.placeholder)
+            || self
+                .missing
+                .values()
+                .any(|m| m.in_its_place == Some(InItsPlace::Placeholder))
             || listed.iter().any(never_syncs))
     }
 
@@ -793,8 +813,10 @@ impl<S: Store> Engine<S> {
         for &dir in &self.parked {
             tops.extend(view::local_path(&self.store, dir)?);
         }
-        for (&n, _) in self.missing.iter().filter(|(_, m)| m.placeholder) {
-            tops.extend(view::local_path(&self.store, n)?);
+        for (&n, m) in &self.missing {
+            if m.in_its_place == Some(InItsPlace::Placeholder) {
+                tops.extend(view::local_path(&self.store, n)?);
+            }
         }
         if tops.is_empty() || wanted.is_empty() {
             return Ok(out);
@@ -946,7 +968,7 @@ impl<S: Store> Engine<S> {
             asked_again: false,
             held: false,
             must_scan: false,
-            placeholder: false,
+            in_its_place: None,
         });
     }
 
@@ -1540,10 +1562,14 @@ impl<S: Store> Engine<S> {
             }
         }
         let existing = self.store.local_children(dir)?;
-        let placeholders_before: Vec<NodeId> = existing
+        let held_before: Vec<NodeId> = existing
             .iter()
             .copied()
-            .filter(|c| self.missing.get(c).is_some_and(|m| m.placeholder))
+            .filter(|c| {
+                self.missing
+                    .get(c)
+                    .is_some_and(|m| m.in_its_place.is_some())
+            })
             .collect();
         let mut by_key = BTreeMap::new();
         let mut synced_names = BTreeSet::new();
@@ -1585,8 +1611,8 @@ impl<S: Store> Engine<S> {
         // here and take no part in matching.
         let mut cands: Vec<(crate::fs::DirEntry, crate::names::NameKey, Kind)> = Vec::new();
         let mut ignored_here = 0u64;
-        // The names at which a placeholder stands where an item was synced.
-        let mut placeholders = BTreeSet::new();
+        // The names at which something stands that never syncs.
+        let mut in_their_place = BTreeMap::new();
         // The ignored items' names here, by key: they hold their names on
         // the disk like any item (R42), so the planner must see them.
         let mut ignored_names_here = BTreeMap::new();
@@ -1641,6 +1667,7 @@ impl<S: Store> Engine<S> {
                 EntryKind::File => Kind::File,
                 EntryKind::Folder => Kind::Folder,
                 EntryKind::Symlink(t) => {
+                    in_their_place.insert(key, InItsPlace::Link);
                     batch.push(self.problem_write(
                         Subject::Path(child_path),
                         ProblemKind::Symlink,
@@ -1650,6 +1677,7 @@ impl<S: Store> Engine<S> {
                     continue;
                 }
                 EntryKind::Special => {
+                    in_their_place.insert(key, InItsPlace::Special);
                     batch.push(self.problem_write(
                         Subject::Path(child_path),
                         ProblemKind::Special,
@@ -1661,7 +1689,7 @@ impl<S: Store> Engine<S> {
                 // In the place of a synced item: that item is held and
                 // listed (`settle_missing`), and told once.
                 EntryKind::Placeholder if by_key.contains_key(&key) => {
-                    placeholders.insert(key);
+                    in_their_place.insert(key, InItsPlace::Placeholder);
                     continue;
                 }
                 EntryKind::Placeholder => {
@@ -2115,9 +2143,9 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
-        // A folder that was a placeholder and is itself again: what is in
-        // it was out of sight meanwhile.
-        for n in placeholders_before {
+        // A folder that was a placeholder, or had a disk mounted on it, and
+        // is itself again: what is in it was out of sight meanwhile.
+        for n in held_before {
             if seen.contains(&n)
                 && let Some(l) = self.store.node(n)?.and_then(|r| r.local)
                 && l.kind == Kind::Folder
@@ -2125,9 +2153,9 @@ impl<S: Store> Engine<S> {
                 self.scan_queue.insert(n, true);
             }
         }
-        let placeholders: BTreeSet<NodeId> = placeholders
-            .iter()
-            .filter_map(|k| by_key.get(k).copied())
+        let in_their_place: BTreeMap<NodeId, InItsPlace> = in_their_place
+            .into_iter()
+            .filter_map(|(k, what)| by_key.get(&k).map(|n| (*n, what)))
             .collect();
         for c in existing {
             if !seen.contains(&c) {
@@ -2136,7 +2164,7 @@ impl<S: Store> Engine<S> {
                 } else {
                     self.note_missing(c, now);
                     if let Some(m) = self.missing.get_mut(&c) {
-                        m.placeholder = placeholders.contains(&c);
+                        m.in_its_place = in_their_place.get(&c).copied();
                     }
                 }
             }
@@ -2668,29 +2696,37 @@ impl<S: Store> Engine<S> {
     /// Another program turned the item into one where it stands (a cloud
     /// drive that keeps the folder, data deduplication): the person deleted
     /// nothing, so nothing is deleted on Hearth, for as long as it stands
-    /// there.
+    /// there. The same where a link, a special file or a mounted disk stands
+    /// in the item's place; but what Hearth itself has deleted is not behind
+    /// that, as it is behind a placeholder, and goes.
     fn behind_a_placeholder(
         &self,
         due: &mut Vec<(NodeId, bool)>,
-    ) -> EngineResult<Vec<(NodeId, NodeId)>> {
+    ) -> EngineResult<Vec<(NodeId, NodeId, InItsPlace)>> {
         let mut held = Vec::new();
-        if !self.missing.values().any(|m| m.placeholder) {
+        if !self.missing.values().any(|m| m.in_its_place.is_some()) {
             return Ok(held);
         }
         for (n, scanned) in std::mem::take(due) {
             let mut cur = Some(n);
             let mut top = None;
             while let Some(c) = cur {
-                if self.missing.get(&c).is_some_and(|m| m.placeholder) {
-                    top = Some(c);
+                if let Some(what) = self.missing.get(&c).and_then(|m| m.in_its_place) {
+                    top = Some((c, what));
                     break;
                 }
                 let local = self.store.node(c)?.and_then(|r| r.local);
                 cur = local.and_then(|l| l.parent);
             }
+            let deleted_on_hearth = self
+                .store
+                .node(n)?
+                .is_some_and(|r| r.synced.is_some() && r.remote.is_none());
             match top {
-                Some(top) => held.push((n, top)),
-                None => due.push((n, scanned)),
+                Some((top, what)) if what == InItsPlace::Placeholder || !deleted_on_hearth => {
+                    held.push((n, top, what));
+                }
+                _ => due.push((n, scanned)),
             }
         }
         Ok(held)
@@ -2700,17 +2736,26 @@ impl<S: Store> Engine<S> {
     /// listing was written.
     fn hold_behind_placeholders(
         &mut self,
-        held: Vec<(NodeId, NodeId)>,
+        held: Vec<(NodeId, NodeId, InItsPlace)>,
         now: i64,
     ) -> EngineResult<bool> {
         let mut words = Vec::new();
-        for (n, top) in held {
+        for (n, top, what) in held {
             self.mark_held(&[n]);
-            let why = if n == top {
-                "another program, such as data deduplication, holds what is in it now".to_owned()
+            let (at, its) = if n == top {
+                ("it".to_owned(), "its place".to_owned())
             } else {
                 let at = view::local_path(&self.store, top)?.map_or_default(|p| p.display());
-                format!("another program, such as data deduplication, holds what is in {at:?} now")
+                (format!("{at:?}"), format!("the place of {at:?}"))
+            };
+            let why = match what {
+                InItsPlace::Placeholder => format!(
+                    "another program, such as data deduplication, holds what is in {at} now"
+                ),
+                InItsPlace::Link => format!("a symbolic link stands in {its}"),
+                InItsPlace::Special => {
+                    format!("a mounted disk or a special file stands in {its}")
+                }
             };
             words.push((n, why));
         }

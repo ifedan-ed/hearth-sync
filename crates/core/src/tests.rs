@@ -71,6 +71,7 @@ mod in_use;
 mod kept_folders;
 mod kept_folders_review;
 mod key_rebuild;
+mod links_and_mounts;
 mod looks_and_bases;
 mod mass_removal;
 mod mount_folder_remade;

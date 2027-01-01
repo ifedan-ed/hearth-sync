@@ -2,6 +2,14 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2027-01-01: a link or a mounted disk in a synced item's place (branch links-and-mounts-held, not merged)
+
+A synced file or folder replaced by a symbolic link or a special file, or
+with a disk mounted on it, was deleted on Hearth after the quiet time, a
+folder with everything below it. It is held and listed now, by the hold of
+the Windows placeholders (`Missing::in_its_place`). Scenes:
+`tests/links_and_mounts.rs`. The five seeds of the range 231000 are listed.
+
 ## 2027-01-01: macOS (branch mac-disk)
 
 The disk layer (`crates/fs/src/macos`, sharing `unix` with Linux), the

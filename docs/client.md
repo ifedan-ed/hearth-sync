@@ -70,7 +70,11 @@ What it keeps:
   `/proc/self/fd`): nothing is written to find out.
 - Symbolic links are reported as links with their target and never
   followed; sockets, FIFOs and devices are reported as special. The
-  engine lists and skips them.
+  engine lists and skips them. One that takes the place of a synced file or
+  folder (a big folder moved to another disk, with a link left; a disk
+  mounted on it) deletes nothing on Hearth: the item is listed as held,
+  with everything below it. It syncs again once it is back at its name; with
+  the link taken away and nothing put there, it is deleted on Hearth.
 - Names are bytes. A name that is not UTF-8 is listed as it is; a name
   longer than the volume holds is refused as such, never cut. A path is
   walked in pieces below the system's limit for one path, so an item is
