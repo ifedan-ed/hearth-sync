@@ -25,6 +25,34 @@ roots read while gone, restores never found, small pages), so a seed
 number of the quick set is not the scenario it was on 6a7efbc, and the
 quick set's classes below are this tree's own.
 
+## The range 231000 to 231399 (2027-01-01)
+
+Five of 400 seeds fail (`crates/sim/quick-expected-231000.txt`), on main
+4c07e524 as well, with the same traces. Nothing saved is lost in any of
+them, and none is read as a fault of the engine. All are open, the
+simulator's or the model's:
+
+- M40 again, 231061 (the runner's): a replaced root is confirmed, the
+  device is killed before that is recorded, and nobody confirms again.
+- M48, 231135 (the world's judge): on a volume that does not tell case
+  apart the device has the file `README`, and Hearth gets a folder `readme`
+  beside it, listed as a name clash. The person deletes the file, by the
+  name `readme`. It goes to Hearth's trash and the folder comes down. The
+  judge takes the folder for what was deleted.
+- M49, 231140 (both judges): a synced file is moved into a folder whose name
+  is too long for Hearth. The folder is listed, the file is whole in it, and
+  Hearth keeps it at its old place (contract question M21). The judges
+  allow that for a folder refused for encryption and for a left share's
+  folder, and not for a refused name.
+- M50, 231200 (the world's judge): on a share without versions two files have
+  one content; one is edited on the web, the other on the device. The old
+  content is then nowhere, as both wanted. The judge asks the device for it,
+  whose edit replaced the last one on Hearth.
+- M51, 231214 (the model): the web and a device's person save the same
+  content, and the person goes on to another before the device has heard.
+  Hearth has the last one, and the one before as a version. The model asks
+  that the device's file still holds the content both had.
+
 ## Found by the soak on 2026-12-23
 
 - E115 (an engine fault; no loss). In a round of the soak (seed

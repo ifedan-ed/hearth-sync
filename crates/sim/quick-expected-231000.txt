@@ -1,0 +1,7 @@
+# Quick seeds 231000 to 231399, the fresh range of 2027-01-01 (docs/sim-findings.md),
+# run with `quick --model --first 231000 --count 400 --shrink 0 --expect crates/sim/quick-expected-231000.txt`.
+seed-231061 M40 scenario[Run]+runner rule[Model]+I8 equal after convergence[Model]
+seed-231135 M48 I8[World] @"d1/readme"
+seed-231140 M49 I8[World]+I8 equal after convergence[Model] @"n1.pdf/n2.pdf"
+seed-231200 M50 I1[World] @"Team/N3.PDF"
+seed-231214 M51 I3 no remote write without a seen condition[Model]+I1 no saved bytes lost[Model] @"n3.pdf"
