@@ -117,7 +117,7 @@ unsafe extern "C" {
 
 /// A running stream. Dropping it ends it.
 pub(super) struct Stream {
-    stream: *mut c_void,
+    events: *mut c_void,
     queue: *mut c_void,
     /// The sender `told` uses, owned by this value (`Box::into_raw`).
     told_to: *mut Sender<Vec<Change>>,
@@ -213,7 +213,7 @@ impl Stream {
             FSEventStreamSetDispatchQueue(stream, queue);
             let started = FSEventStreamStart(stream) != 0;
             let made = Stream {
-                stream,
+                events: stream,
                 queue,
                 told_to,
             };
@@ -230,10 +230,10 @@ impl Drop for Stream {
         // work run on the same serial queue returns once every call queued
         // before it has ended; only then is the sender freed.
         unsafe {
-            FSEventStreamStop(self.stream);
-            FSEventStreamInvalidate(self.stream);
+            FSEventStreamStop(self.events);
+            FSEventStreamInvalidate(self.events);
             dispatch_sync_f(self.queue, std::ptr::null_mut(), nothing);
-            FSEventStreamRelease(self.stream);
+            FSEventStreamRelease(self.events);
             dispatch_release(self.queue);
             drop(Box::from_raw(self.told_to));
         }

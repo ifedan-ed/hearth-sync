@@ -310,7 +310,7 @@ mod tests {
             ];
             assert_eq!(s.take(&batch), Flow::Go);
             assert_eq!(*told.lock().unwrap(), vec![WatchEvent::Overflow]);
-            assert!(s.pending.take_due(&s.timing).is_empty());
+            assert_eq!(s.pending.take_due(&s.timing), Vec::<LocalPath>::new());
         }
         let (mut s, told) = state(d.path());
         let elsewhere = Change {

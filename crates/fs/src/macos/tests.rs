@@ -285,7 +285,7 @@ fn a_flood_of_changes_loses_no_folder() {
             // Everything is scanned: nothing is missed.
             Ok(WatchEvent::Overflow) => left.clear(),
             Ok(e) => panic!("{e:?}"),
-            Err(_) => panic!("{} folders never told", left.len()),
+            Err(e) => panic!("{} folders never told: {e}", left.len()),
         }
     }
     drop(held.watcher);
