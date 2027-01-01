@@ -26,8 +26,9 @@
 //!   folder the engine knows above it.
 //! - Where the system says that it lost changes or put those below a
 //!   folder together into one, names a folder that is neither the root,
-//!   nor below it, nor above it, or says that the root went away and it is back, `Overflow` is told at once. The stream was never off, so the scan it
-//!   asks for and the hints that follow leave no gap.
+//!   nor below it, nor above it, or says that the root went away and it is
+//!   back, `Overflow` is told at once. The stream was never off, so the
+//!   scan it asks for and the hints that follow leave no gap.
 //! - The engine's own folder `.hearthsync` at the root is never hinted:
 //!   its temporary files are not the person's.
 //! - The host is never left believing in a watcher that is gone. When the
