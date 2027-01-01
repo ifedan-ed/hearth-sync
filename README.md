@@ -13,8 +13,8 @@ Nothing is released yet, and it is not ready for files that matter. It has
 synced generated files only, at most 50 GiB and, in another run, 200,000
 files. Do not give it anything you have no backup of until the gates in
 section 8 of docs/sync.md, in the Hearth server's repository, are met. Among
-them are thirty nights in a row without a fault on all three systems, a
-14-day run on two machines, and an audit from outside.
+them are thirty nights in a row without a fault and a 14-day run, both on
+all three systems, and an audit from outside.
 
 How it is tested:
 
