@@ -2260,6 +2260,8 @@ class Run:
         os.mkdir(root)
         c = self.device("c")
         c.connect(self.web, root=root)
+        # It lists the conflict copies of earlier stages as they arrive.
+        self.conflicts_seen[c.name] = sum("(conflict " in p for p in self.expected.tree()[0])
         c.start()
         self.settle([a, c], timeout=max(self.args.settle_timeout, 1800))
         vfs = os.statvfs(small_root)

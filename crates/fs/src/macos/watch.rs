@@ -25,8 +25,8 @@
 //!   below it. A hint for a path nothing stands at is read at the nearest
 //!   folder the engine knows above it.
 //! - Where the system says that it lost changes or put those below a
-//!   folder together into one, names a folder outside the root, or says
-//!   that the root went away and it is back, `Overflow` is told at once. The stream was never off, so the scan it
+//!   folder together into one, names a folder that is neither the root,
+//!   nor below it, nor above it, or says that the root went away and it is back, `Overflow` is told at once. The stream was never off, so the scan it
 //!   asks for and the hints that follow leave no gap.
 //! - The engine's own folder `.hearthsync` at the root is never hinted:
 //!   its temporary files are not the person's.
@@ -199,7 +199,9 @@ impl State {
                 continue;
             }
             let Some(mut folder) = below(self.own_path.as_bytes(), &change.path) else {
-                lost = true;
+                // A folder above the root changed in itself: the root was
+                // made there just before the watch began.
+                lost |= below(&change.path, self.own_path.as_bytes()).is_none();
                 continue;
             };
             if folder
@@ -317,10 +319,29 @@ mod tests {
         }
         let (mut s, told) = state(d.path());
         let elsewhere = Change {
-            path: b"/".to_vec(),
+            path: b"/elsewhere/".to_vec(),
             flags: 0,
         };
         assert_eq!(s.take(&[elsewhere]), Flow::Go);
+        assert_eq!(*told.lock().unwrap(), vec![WatchEvent::Overflow]);
+    }
+
+    /// A change of a folder above the root, which the system tells when the
+    /// root was made just before the watch began, is none of the root's;
+    /// changes lost there may be.
+    #[test]
+    fn a_change_above_the_root_is_nothing_unless_changes_were_lost() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        let (mut s, told) = state(&root);
+        let above = |flags| Change {
+            path: b"/private/".to_vec(),
+            flags,
+        };
+        assert_eq!(s.take(&[above(0)]), Flow::Go);
+        assert_eq!(*told.lock().unwrap(), Vec::new());
+        assert_eq!(s.take(&[above(events::MUST_SCAN_SUB_DIRS)]), Flow::Go);
         assert_eq!(*told.lock().unwrap(), vec![WatchEvent::Overflow]);
     }
 
