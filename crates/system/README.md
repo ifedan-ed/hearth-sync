@@ -1,4 +1,4 @@
-# hearth-sync-system: what the host needs of Windows
+# hearth-sync-system: what the host needs of Windows and macOS
 
 The calls of Windows that the standard library does not offer, for the
 client's host (`crates/cli`) and the token's file (`crates/remote`), so
@@ -13,4 +13,5 @@ that both keep `unsafe` out:
   and the computer shutting down, as one call the host hands the stop to.
 - `clock`: the time since boot, sleep included, and this boot's number.
 
-On other systems the crate is empty.
+On macOS it is `clock` alone (the boot's id for its number); on Linux the
+crate is empty.

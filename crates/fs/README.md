@@ -1,11 +1,11 @@
 # hearth-sync-fs: the real file system
 
-On Linux (`linux`): every path is
+On Linux (`linux`) and macOS (`macos`), sharing `unix`: every path is
 resolved beneath the sync root without following a link or crossing a
 mount; the root folder is held open, so a folder removed and made
 again is never taken for it; files are put in place by one atomic
-rename that never replaces unseen; inotify gives hints of what
-changed, and says when it cannot. On Windows (`windows`): the same over
+rename that never replaces unseen; inotify, or FSEvents, gives hints of
+what changed, and says when it cannot. On Windows (`windows`): the same over
 the system's own calls, one name at a time below the held root, names
 every Windows program can reach, the swap built from a hard link and a
 POSIX replace (repaired after a kill), and `ReadDirectoryChangesW` for

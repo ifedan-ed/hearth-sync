@@ -1,0 +1,89 @@
+# The client on macOS against a real, throwaway Hearth (tools/e2e, as
+# with-hearth.sh does on Linux): two devices of one account made for the
+# run, both on this Mac, generated files only, every device held to what
+# the script did. Stages: basic (both ways, renames, moves, deletes,
+# restarts), conflict (both paused, changed on both, resumed), large (an
+# upload killed and resumed), kill (killed again and again while both
+# write), network (the line cut and held), diskfull (a third device on a
+# small APFS volume), spelling (names renamed in their case alone),
+# signout.
+#
+# Hearth is built from the public mirror of its main branch on a Linux
+# runner, for macOS (its server program; the web app is not needed by these
+# runs, so the page's unbuilt source stands in for it). GitHub's Macs have
+# no containers, so its PostgreSQL and its Valkey come from Homebrew and
+# run in a folder of the run.
+#
+# Asked for by hand: Macs are few.
+name: mac-e2e
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  hearth:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ifedan-ed/hearth
+          ref: main
+          path: hearth
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: hearth/go.mod
+          cache-dependency-path: hearth/go.sum
+      - name: The server program
+        working-directory: hearth
+        run: |
+          # The server will not start without its web app's page; these
+          # runs never open it, so the page's unbuilt source (which has the
+          # markers the server fills in) stands in for the built app.
+          mkdir -p internal/web/dist ../out
+          cp web/index.html internal/web/dist/index.html
+          for arch in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$arch go build -trimpath -o ../out/hearth-$arch ./cmd/hearth
+          done
+          git rev-parse HEAD > ../out/hearth.commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hearth-server-macos
+          path: out/
+          retention-days: 1
+
+  macos:
+    needs: hearth
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hearth-server-macos
+          path: hearth-server
+      - name: The client program
+        run: cargo build --release -p hearth-sync-cli --locked
+      - name: PostgreSQL and Valkey
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: brew install --quiet postgresql@18 valkey
+      - name: Hearth, and the end-to-end run
+        run: tools/e2e/mac-run.sh "$PWD/hearth-server" "$RUNNER_TEMP/e2e"
+      - name: What a failed run left
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-left-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/e2e/work
+            ${{ runner.temp }}/e2e/server.log
+          retention-days: 3

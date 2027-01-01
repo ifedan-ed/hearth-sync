@@ -179,6 +179,43 @@ hints. What it keeps, beside what the Linux layer keeps:
   once; a folder renamed in the quiet period carries its hints; the root
   removed is told at once, moved within `root_check`.
 
+## crates/fs on macOS
+
+`MacFs` is the core's `Fs` on an APFS folder, `macos::Watcher` its
+hints. Linux and macOS share one implementation (`unix::UnixFs`) over
+each system's own calls (`linux::sys`, `macos::sys`), so what is said of
+Linux above holds here but for this:
+
+- A path is resolved below the held root with `O_NOFOLLOW_ANY` (macOS
+  11): a link anywhere in it makes the kernel refuse. There is no flag
+  against crossing a mount: the folder reached is compared with the
+  root's device after it is opened, and left unread and untouched if it
+  is another one.
+- Putting in place is `renameatx_np` with `RENAME_EXCL` and
+  `RENAME_SWAP`.
+- A flush is `F_FULLFSYNC`, for files and folders: on macOS `fsync`
+  alone leaves the data in the drive's own memory.
+- Names compare as the volume compares them (APFS: case and Unicode
+  forms folded, unless made case-sensitive) and are kept and listed as
+  they were made.
+- The volume's id is its UUID. The numbers `stat` and `statfs` give a
+  volume change from one start of the computer to the next, and the
+  engine would take the disk for another one.
+- A locked file or folder (Finder's "Locked", `uchg`), and one an access
+  list closes, is refused (`PermissionDenied`, listed); the client never
+  unlocks it.
+- macOS keeps some folders (Desktop, Documents, Downloads, other disks)
+  from programs the person has not let in: that reads as
+  `PermissionDenied`.
+- The watcher is one FSEvents stream for the whole tree: no watch and no
+  open descriptor per folder, so `Limit` and `Unwatched` are never told.
+  A hint carries the path a change was made at, at that time; the engine
+  finds a folder that moved since by itself. Where the system says that
+  it dropped events or put them together (`MustScanSubDirs`), the answer
+  is `Overflow`: everything is scanned.
+- The system refuses to eject the disk of a running client, as on
+  Linux.
+
 ## The host on Windows
 
 The client (crates/cli) is the same program on Windows; what differs is
@@ -206,6 +243,16 @@ in one module, `system`, and Windows' own calls are in crates/system
   is the system's count of boots.
 - The browser is opened through Explorer; the device's name is the
   computer's name.
+
+## The host on macOS
+
+As on Linux, but: the boot clock is the system's continuous time (sleep
+included) and the boot's id `kern.bootsessionuuid` (crates/system); the
+browser is opened with `open`; the device's name is the computer's
+network name without `.local`. The home is checked by its mode; an
+access list (`chmod +a`) on it is not looked at. The control socket's
+path may be 103 bytes long at most, a limit of macOS: a home deeper than
+that stops the client at its start.
 
 ## crates/remote: Hearth over HTTP
 

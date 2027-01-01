@@ -2,6 +2,12 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2027-01-01: macOS (branch mac-disk)
+
+The disk layer (`crates/fs/src/macos`, sharing `unix` with Linux), the
+watcher over FSEvents, and the client on macOS. What is weaker than on
+Linux stands in docs/client.md, "crates/fs on macOS".
+
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 
 The look at the mount's folder before a write (built 2026-12-16, below),

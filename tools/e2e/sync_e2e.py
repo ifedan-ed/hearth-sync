@@ -2128,6 +2128,28 @@ class Run:
         self.settle([a, b])
         log("inuse: passed")
 
+    def stage_spelling(self, a, b):
+        """A disk that takes case and the Unicode forms of a name for one
+        name (APFS; NTFS takes case only): a rename of the case alone, and
+        a file reached by another spelling than the one it is held by."""
+        log("spelling: names renamed in their case alone, on a and on b")
+        cafe = os.path.join("spelling", "caf\u00e9.txt")
+        for rel in (os.path.join("spelling", "Letter.txt"), os.path.join("spelling", "Folder", "inside.txt"), cafe):
+            self.write(a, rel, size=100)
+        self.settle([a, b])
+        self.rename(a, os.path.join("spelling", "Letter.txt"), os.path.join("spelling", "lETTER.txt"))
+        self.rename(b, os.path.join("spelling", "Folder"), os.path.join("spelling", "FOLDER"))
+        self.settle([a, b])
+        if sys.platform == "darwin":
+            log("spelling: an edit by the decomposed form of a name held composed")
+            self.write(b, os.path.join("spelling", "cafe\u0301.txt"), size=200, in_place=True)
+            self.settle([a, b])
+        for d in (a, b):
+            held = sorted(os.listdir(os.path.join(d.root, "spelling")))
+            if held != sorted(["lETTER.txt", "FOLDER", "caf\u00e9.txt"]):
+                raise Failure("%s holds other names than were given: %s" % (d.name, held))
+        log("spelling: passed")
+
     def stage_signout(self, a, b):
         log("signout: a signs out; its folder stays as it was, and b goes on")
         snap = self.settle([a, b])
@@ -2310,6 +2332,8 @@ class Run:
                 self.stage_clock(a, os.path.abspath(args.clock_shim))
             if "inuse" in stages:
                 self.stage_inuse(a, b)
+            if "spelling" in stages:
+                self.stage_spelling(a, b)
             if "signout" in stages:
                 self.stage_signout(a, b)
             log("all stages passed: %s" % ", ".join(sorted(stages)))
@@ -2373,7 +2397,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock", "slowline", "inuse", "signout"])
+                            "clock", "slowline", "inuse", "spelling", "signout"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")
