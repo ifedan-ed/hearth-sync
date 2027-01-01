@@ -10,6 +10,13 @@ folder with everything below it. It is held and listed now, by the hold of
 the Windows placeholders (`Missing::in_its_place`). Scenes:
 `tests/links_and_mounts.rs`. The five seeds of the range 231000 are listed.
 
+When Hearth got a file or folder at the name of a link, a special file or a
+placeholder that was never synced, the client never came to rest. The planner
+did not know that the name was taken, so the download was made, found no place
+and was planned again. Such names are now told to it with the ignored items'
+(`Engine::ignored_names`): Hearth's item is listed `name_clash` and comes down
+when the name is free.
+
 ## 2027-01-01: macOS (branch mac-disk)
 
 The disk layer (`crates/fs/src/macos`, sharing `unix` with Linux), the

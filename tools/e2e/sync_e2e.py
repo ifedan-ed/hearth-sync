@@ -2171,6 +2171,45 @@ class Run:
         self.settle([a, b])
         log("placeholder: passed")
 
+    def stage_link(self, a, b):
+        """A synced folder moved out of a's folder, a link to it left in its
+        place. Nothing leaves Hearth or b, and it syncs on once it is back."""
+        log("link: a folder on a moved away, with a link left in its place")
+        names = [os.path.join("linked", *n) for n in (("a.txt",), ("in", "b.txt"))]
+        held = {n: self.write(a, n, size=5000) for n in names}
+        self.settle([a, b])
+        here = os.path.join(a.root, "linked")
+        away = os.path.join(self.work, "moved-away")
+        os.rename(here, away)
+        os.symlink(away, here)
+        for turn in range(2):
+            self.wait_listed(a, "linked", kind="Denied")
+            # The rest syncs, a delete too; meanwhile more time passes than
+            # a delete takes to be believed.
+            gone = "gone-%d.txt" % turn
+            self.write(a, gone, size=100)
+            self.wait_for(b, gone, True)
+            self.remove(a, gone)
+            self.wait_for(b, gone, False)
+            held[names[1]] = self.write(b, names[1], size=6000)
+            time.sleep(60)
+            for n, digest in held.items():
+                if not os.path.exists(os.path.join(b.root, n)) or file_sha(os.path.join(b.root, n)) != digest:
+                    raise Failure("b lost or changed %s, whose folder is a link on a" % n)
+            if not os.path.islink(here):
+                raise Failure("the link on a is gone")
+            if turn == 0:
+                log("link: the same after a start of a")
+                a.stop()
+                a.start()
+        log("link: the folder is put back")
+        os.unlink(here)
+        os.rename(away, here)
+        self.settle([a, b])
+        self.write(a, names[0], size=7000)
+        self.settle([a, b])
+        log("link: passed")
+
     def wait_for(self, device, rel, there):
         """Waits until the item at `rel` is on `device`, or is not."""
         deadline = time.time() + 300
@@ -2420,6 +2459,8 @@ class Run:
                 self.stage_inuse(a, b)
             if "placeholder" in stages:
                 self.stage_placeholder(a, b)
+            if "link" in stages:
+                self.stage_link(a, b)
             if "spelling" in stages:
                 self.stage_spelling(a, b)
             if "signout" in stages:
@@ -2485,7 +2526,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock", "slowline", "inuse", "placeholder", "spelling", "signout"])
+                            "clock", "slowline", "inuse", "placeholder", "link", "spelling", "signout"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")

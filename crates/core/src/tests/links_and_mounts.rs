@@ -298,3 +298,93 @@ fn a_new_file_replaced_by_a_link_on_its_way_up() {
         assert_eq!(hearth(&w), ALL, "after {steps}");
     }
 }
+
+/// Something that never syncs stands at a name of its own, and Hearth then
+/// gets a file, or a folder with things in it, of that name. The download
+/// was made, found no place and was planned again, without end.
+#[test]
+fn what_hearth_makes_at_the_name_of_a_link_waits_for_it() {
+    type Put = fn(&mut World);
+    let puts: [(Put, ProblemKind); 3] = [
+        (|w| w.fs.symlink(&["it"], "/mnt/big"), ProblemKind::Symlink),
+        (
+            |w| {
+                w.fs.mkdir_all(&["it"]);
+                w.fs.set_covered(&["it"], true);
+            },
+            ProblemKind::Special,
+        ),
+        (
+            |w| {
+                w.fs.write(&["it"], b"in the cloud");
+                w.fs.set_placeholder(&["it"], true);
+            },
+            ProblemKind::Special,
+        ),
+    ];
+    for (put, kind) in puts {
+        for files in [
+            &[&["it"][..]][..],
+            &[&["it", "x.txt"], &["it", "in", "y.txt"]],
+        ] {
+            let (mut w, mut e) = world(10);
+            put(&mut w);
+            a_day_later(&mut w, &mut e);
+            for path in files {
+                w.remote.client_write(path, b"from Hearth");
+            }
+            let all = hearth(&w);
+            let waits = |w: &World, e: &Engine<MemStore>| {
+                let mut kinds: Vec<_> = listed(e).into_iter().map(|(p, k, _)| (p, k)).collect();
+                kinds.sort_by_key(|(_, k)| *k == ProblemKind::NameClash);
+                let it = "it".to_owned();
+                assert_eq!(kinds, [(it.clone(), kind), (it, ProblemKind::NameClash)]);
+                assert_eq!(hearth(w), all);
+            };
+            a_day_later(&mut w, &mut e);
+            waits(&w, &e);
+            // At rest: nothing is read from Hearth again.
+            let from = w.remote.log.len();
+            a_day_later(&mut w, &mut e);
+            let asked = &w.remote.log[from..];
+            assert!(!asked.iter().any(|r| r == "read"), "{asked:?}");
+            // The same after a start, which knows it from the disk alone.
+            let cfg = e.config().clone();
+            e = Engine::new(e.into_store(), cfg).expect("valid settings");
+            a_day_later(&mut w, &mut e);
+            waits(&w, &e);
+            w.fs.remove(&["it"]);
+            a_day_later(&mut w, &mut e);
+            assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+            assert_converged(&w, &e);
+            assert_eq!(hearth(&w), all);
+            for path in files {
+                assert_eq!(w.fs.read_file(path).as_deref(), Some(&b"from Hearth"[..]));
+            }
+        }
+    }
+}
+
+/// The same of a file Hearth renames to a link's name: it stays where it
+/// is on the device until the link goes.
+#[test]
+fn a_file_hearth_renames_to_the_name_of_a_link_waits_for_it() {
+    let (mut w, mut e) = world(11);
+    w.fs.symlink(&["link"], "/mnt/big");
+    a_day_later(&mut w, &mut e);
+    w.remote.client_move(&["a.txt"], &["link"]);
+    a_day_later(&mut w, &mut e);
+    assert_eq!(w.fs.read_file(&["a.txt"]).as_deref(), Some(&b"a"[..]));
+    assert!(
+        listed(&e)
+            .iter()
+            .any(|(_, k, _)| *k == ProblemKind::NameClash),
+        "{:?}",
+        listed(&e)
+    );
+    w.fs.remove(&["link"]);
+    a_day_later(&mut w, &mut e);
+    assert!(listed(&e).is_empty(), "{:?}", listed(&e));
+    assert_converged(&w, &e);
+    assert_eq!(w.fs.read_file(&["link"]).as_deref(), Some(&b"a"[..]));
+}

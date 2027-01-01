@@ -498,7 +498,8 @@ pub struct Engine<S: Store> {
     /// Ignored items found on disk, per folder, for the client's count
     /// (R16; they are not problems).
     ignored: BTreeMap<NodeId, u64>,
-    /// The names of the items the ignore rules leave out, per folder, by
+    /// The names of the items the ignore rules leave out, and of links,
+    /// special files and placeholders, per folder, by
     /// their key under the volume's rules. An ignored item holds its name
     /// on the disk like any other (R42: "ignored or not"), so the planner
     /// reads these where it asks whether a name is free. In memory: a

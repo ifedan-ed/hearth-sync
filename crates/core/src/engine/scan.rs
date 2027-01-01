@@ -1613,8 +1613,9 @@ impl<S: Store> Engine<S> {
         let mut ignored_here = 0u64;
         // The names at which something stands that never syncs.
         let mut in_their_place = BTreeMap::new();
-        // The ignored items' names here, by key: they hold their names on
-        // the disk like any item (R42), so the planner must see them.
+        // The names here of what never syncs (ignored items, links, special
+        // files, placeholders), by key: they hold their names on the disk
+        // like any item (R42), so the planner must see them.
         let mut ignored_names_here = BTreeMap::new();
         // ... and the names an operation in the journal is moving an item
         // to: a crash between the disk's rename and its record leaves the
@@ -1663,6 +1664,11 @@ impl<S: Store> Engine<S> {
                 )?);
                 continue;
             };
+            if !matches!(e.meta.kind, EntryKind::File | EntryKind::Folder)
+                && let Some(name) = e.name.as_str()
+            {
+                ignored_names_here.insert(key.clone(), name.to_owned());
+            }
             let kind = match &e.meta.kind {
                 EntryKind::File => Kind::File,
                 EntryKind::Folder => Kind::Folder,
@@ -2060,7 +2066,7 @@ impl<S: Store> Engine<S> {
         } else {
             self.ignored.insert(dir, ignored_here);
         }
-        // A name an ignored item took or let go of may end or start a
+        // A name one of these took or let go of may end or start a
         // clash: the nodes listed for one are woken through the folder,
         // which the planner names as their holder (R42).
         let before = self.ignored_names.get(&dir).cloned().unwrap_or_default();

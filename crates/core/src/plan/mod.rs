@@ -351,7 +351,8 @@ pub struct Planner<'a> {
     pub ignore: &'a IgnoreRules,
     /// The names the ignored items on the disk hold, per folder, by key
     /// under the volume's rules (the scanner's): an ignored item holds its
-    /// name like any other (R42).
+    /// name like any other (R42), and so does a link, a special file or a
+    /// placeholder.
     pub ignored_names: &'a BTreeMap<NodeId, BTreeMap<NameKey, String>>,
     /// The nodes listed `name_clash` for another node's name, each with
     /// that node (the engine's `blocked_on`, as of the pass's start), for

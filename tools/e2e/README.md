@@ -108,6 +108,7 @@ Stages (`--stage`, several allowed):
 | `network` | The same churn while the connection to Hearth is cut and held at random moments (the script's own relay) |
 | `diskfull` | A device whose folder is on a small volume (given with `--small-volume`; the script makes a folder of its own there and removes it) meets more than fits: it is never stopped, lists only the downloads waiting for space, damages nothing, and goes on by itself when room is made |
 | `clock` | A device whose clock is wrong by years (given a preload library with `--clock-shim`) syncs the same; the stage first reads the year in the device's own log lines, and fails if the clock was not moved |
+| `link` | A synced folder moved out of a device's folder with a symbolic link left in its place: nothing leaves Hearth or the other device, over a restart too, and it syncs on once it is put back. Not part of `all` |
 | `spelling` | For a disk that takes case for the same name (macOS, Windows): a file and a folder renamed in their case alone, and on macOS a file edited through the other Unicode form of its name; both devices must hold the names as they were given. Not part of `all` |
 
 What is checked, and how:

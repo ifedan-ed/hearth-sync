@@ -5465,8 +5465,8 @@ impl<S: Store> Engine<S> {
         match looks::rename_looked(self.outside(env)?.fs, looked, &to) {
             Ok(()) => finish(self, env),
             // Something that does not sync has the name (a link, say), which
-            // no plan sees: the item going back to a name of its own takes
-            // one that is free on the disk.
+            // the plan did not see yet: the item going back to a name of its
+            // own takes one that is free on the disk.
             Err(FsError::Exists) if back => {
                 let (Some(parent), Some(dir), Some(asked)) =
                     (op.target_parent, to.parent(), op.target_name.clone())
