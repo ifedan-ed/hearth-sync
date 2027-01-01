@@ -851,6 +851,34 @@ pub(crate) fn sddl_of(h: &OwnedHandle) -> String {
     s
 }
 
+/// Whether an open item is on an NTFS volume.
+///
+/// # Errors
+///
+/// The system's error.
+pub(crate) fn is_ntfs(h: &OwnedHandle) -> std::io::Result<bool> {
+    let mut name = [0u16; 32];
+    let none = std::ptr::null_mut();
+    // SAFETY: `h` is open; the name's buffer is ours and its length in
+    // units is passed; nothing else is asked (null, as documented).
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW(
+            h.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            none,
+            none,
+            none,
+            name.as_mut_ptr(),
+            32,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(name.starts_with(&"NTFS\0".encode_utf16().collect::<Vec<u16>>()))
+}
+
 /// The open item's own name in its folder, as the volume holds it (the
 /// last part of its normalized path, `FileNormalizedNameInformation`):
 /// the long name, also when it was opened by its short (8.3) name.

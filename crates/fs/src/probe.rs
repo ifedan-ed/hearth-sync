@@ -304,12 +304,18 @@ mod imp {
     /// two names of the scratch folder. A volume that does not offer one
     /// of its calls (FAT and exFAT have no hard links; a share may refuse
     /// the POSIX rename) answers "not available", and the engine's rules
-    /// refuse it.
+    /// refuse it. So does any file system but NTFS that offers them (ReFS):
+    /// whether it keeps the order of the swap's renames through a power
+    /// cut, and the time of a file still open for writing, was not
+    /// measured.
     pub(super) fn exchange(a: &Path, b: &Path) -> io::Result<Moved> {
         let (Some(dir), Some(an), Some(bn)) = (a.parent(), a.file_name(), b.file_name()) else {
             return Err(io::Error::other("the probe's names have no folder"));
         };
         let folder = crate::windows::open_folder(dir)?;
+        if !crate::windows::nt::is_ntfs(&folder)? {
+            return Ok(Moved::NotAvailable);
+        }
         let an: Vec<u16> = an.encode_wide().collect();
         let bn: Vec<u16> = bn.encode_wide().collect();
         match crate::windows::swap::exchange(&folder, &an, &folder, &bn, None) {

@@ -135,9 +135,10 @@ hints. What it keeps, beside what the Linux layer keeps:
   `look_again`, as on Linux.
 - The engine's swap is `windows::swap` (docs/core-design.md, "The swap
   on Windows"), and the engine's temporary folder is repaired before the
-  first call. Only NTFS (or a volume that measures the same, as ReFS does
-  on Windows Server 2025) is accepted by the probe; FAT, exFAT and a
-  network share are refused (`on_volumes_that_cannot_swap`).
+  first call. Only NTFS is accepted by the probe; FAT, exFAT, ReFS (a Dev
+  Drive) and a network share are refused (`on_volumes_that_cannot_swap`).
+  ReFS has every call, but the order of its renames through a power cut and
+  the time of a file still open for writing were not measured.
 - What is weaker than on Linux:
   - In the one call between the end of the swap's hold and its replace, a
     file another program puts at the name is lost. Linux keeps it.
@@ -149,8 +150,10 @@ hints. What it keeps, beside what the Linux layer keeps:
     hourly try, goes on. And while the engine reads a file, a person's rename
     of a folder above it is refused by Windows for that moment.
   - No power cut was ever made. The repair relies on the volume's log
-    keeping the order of the renames, which is NTFS's documented behaviour;
-    for ReFS not even that was looked into.
+    keeping the order of the renames, which is NTFS's documented behaviour.
+  - Inside a folder OneDrive keeps (or on a server with data
+    deduplication) the items that program has taken over do not sync: see
+    the placeholders below.
 - Names the engine makes are names every Windows program can open: `CON`,
   `CONIN$`, `name.`, `name `, `a:b` and the like are refused
   (`NameNotHoldable`, listed). Names compare as NTFS compares them (case
@@ -164,8 +167,8 @@ hints. What it keeps, beside what the Linux layer keeps:
   that reaches an item only as its short name is nothing to the engine
   (`stat` none, a read `NotFound`, a folder not entered) and cannot be
   made (`NameNotHoldable`, listed): the engine knows items by their long
-  names. A watcher record that carries a short name is read as the long
-  names; where that cannot be done, everything is scanned.
+  names. A watcher record whose folder carries a short name is read as the
+  long names; where that cannot be done, everything is scanned.
 - Deep paths are made: a path is reached one name at a time, so the
   engine syncs a tree whose whole Win32 path passes 260 units (Hearth's
   paths can). Explorer and programs without Windows' long-path setting
@@ -179,14 +182,19 @@ hints. What it keeps, beside what the Linux layer keeps:
 - A file another program holds without sharing what the engine needs
   (a read, a write, the swap's deletion), or a byte range it locked, is
   `InUse`; the engine tries it again (3.10).
-- `may_write_in` opens the folder asking to add a file, add a folder and
-  delete a child: the folder's ACL and a read-only volume answer, and
+- `may_write_in` opens the folder asking to add a file and a folder: the
+  folder's ACL and a read-only volume answer, and
   nothing is written.
 - `set_meta` sets the modification time (100 ns steps); there is no
   execute bit. Hidden and system files sync as any file; the attribute is
   not carried. `.hearthsync` is made hidden.
-- Reparse points that are not links (cloud-file placeholders, dedup,
-  WOF compression) are `Special` and skipped.
+- Reparse points that are not links (a cloud drive's placeholders, files
+  data deduplication took over, junctions) are `Placeholder`: never read,
+  written or entered. One at a new name is listed and skipped. A synced file
+  or folder that becomes one where it stands is held and listed, with
+  everything below it: nothing is deleted on Hearth, and it syncs again by
+  itself once it is an ordinary item. So a sync folder does not belong inside
+  a OneDrive folder: what OneDrive has taken over stops syncing there.
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree, read into 64 KiB: no per-folder watches, so `Limit` and
   `Unwatched` are never told; a batch the system lost is `Overflow` at
@@ -212,10 +220,11 @@ in one module, `system`, and Windows' own calls are in crates/system
   of it carries a descriptor that admits the user alone, refuses clients
   on other computers, and the first is made so that a pipe of that name
   made first by another program stops the client from starting rather
-  than sharing the name. A connection is served on a thread of its own.
-- The stop: Ctrl-C, Ctrl-Break, the console closed, signing out and
-  shutting down, as SIGINT and SIGTERM on Linux; a second one ends the
-  process at once.
+  than sharing the name. A command speaks only to a pipe the user owns. A
+  connection is served on a thread of its own.
+- The stop: Ctrl-C and Ctrl-Break, as SIGINT on Linux; a second one ends
+  the process at once. Closing the console, signing out and shutting down
+  end it as a kill does: the next start goes on from there.
 - The boot clock is the interrupt time (sleep included); the boot's id
   is the system's count of boots.
 - The browser is opened through Explorer; the device's name is the

@@ -288,8 +288,12 @@ fn undo_to_start(
     let undone = (|| -> Result<(), Failed> {
         if let Some(id) = linked {
             let (h, _) = open_file(adir, a, Share::All)?;
-            // Only the link this call made: the same file as the person's.
-            if id_of(&h)?.file_id != id.file_id {
+            // Only the link this call made: the same file as the person's,
+            // and only while it has another name. Its last name is the
+            // only copy, which `repair` keeps.
+            let std: StandardInfo =
+                nt::query(&h, FILE_STANDARD_INFORMATION).map_err(Failed::Step)?;
+            if id_of(&h)?.file_id != id.file_id || std.number_of_links < 2 {
                 return Err(Failed::Step(nt::OBJECT_NAME_COLLISION));
             }
             nt::unlink(&h).map_err(Failed::Step)?;

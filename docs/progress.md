@@ -11,8 +11,16 @@ Newest first. What was done, what is half done, what is next.
   denied", and it was listed as a missing right.
 - FAT and exFAT were refused with a bare status number, never with the
   words: no file number there, so the probe stopped before the swap. Now
-  the words; tested on real volumes, a network share too. ReFS is accepted
-  and passes the file layer's tests (short names aside, which it has not).
+  the words; tested on real volumes, a network share too. ReFS is refused as
+  well until it is measured (docs/client.md).
+- After the review: a synced item that another program turns into a
+  placeholder where it stands (OneDrive, data deduplication) was deleted on
+  Hearth. It is held and listed now. The core has a new
+  `fs::EntryKind::Placeholder` for it (only Windows tells it) and the scenes
+  `tests/placeholders.rs`; the end-to-end run has a stage `placeholder`.
+- The client speaks only to a control pipe the user owns; the pipe goes on
+  after a command that died; Word's temporary files have a folder read, not
+  everything.
 - The end-to-end run has a stage `inuse`. What is weaker than on Linux:
   docs/client.md, "crates/fs on Windows".
 

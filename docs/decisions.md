@@ -780,8 +780,9 @@ that died between them (docs/core-design.md, "The swap on Windows").
   few milliseconds); one on the person's file is reported at once and
   left to the engine's backoff.
 - Reparse points that are not links (cloud-file placeholders, dedup and
-  WOF-compressed files) are `Special`: their bytes are another program's
-  to hand out. Hidden and system files sync as any file (the attribute is
+  WOF-compressed files) are not synced: their bytes are another program's
+  to hand out. (Since 2027-01-01 they are `Placeholder`, and a synced item
+  that becomes one where it stands is held, not deleted on Hearth.) Hidden and system files sync as any file (the attribute is
   not carried); `.hearthsync` is made hidden.
 - The watcher is one `ReadDirectoryChangesW` on the root for the whole
   tree: no per-folder watches, so no limit and nothing unwatched; a lost

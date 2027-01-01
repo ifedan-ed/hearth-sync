@@ -449,6 +449,8 @@ fn finding_1_a_file_renamed_onto_the_persons_name_during_the_swap_is_refused() {
 #[test]
 fn finding_1_a_program_that_holds_the_file_sharing_deletion_may_still_write_it_during_the_swap() {
     let s = Arc::new(Scene::new(b"N", b"O"));
+    let before = identity::read(&s.at("b")).unwrap().unwrap();
+    std::thread::sleep(Duration::from_millis(50));
     let held = OpenOptions::new()
         .write(true)
         .share_mode(SHARE_READ | SHARE_WRITE | SHARE_DELETE)
@@ -466,6 +468,13 @@ fn finding_1_a_program_that_holds_the_file_sharing_deletion_may_still_write_it_d
         }
     })
     .unwrap();
+    // The engine knows an edit of the file it took out by its size and its
+    // time. The size is the same here, so the time must tell, and while
+    // the program still has the file open.
+    let taken_out = identity::read(&s.at("a")).unwrap().unwrap();
+    assert_eq!(taken_out.file_id, before.file_id);
+    assert_eq!(taken_out.size, before.size);
+    assert_ne!(taken_out.mtime_ns, before.mtime_ns, "the edit is seen");
     drop(held.borrow_mut().take());
     assert!(wrote.load(Ordering::SeqCst));
     // The write landed in the file taken out, now at the temporary name.

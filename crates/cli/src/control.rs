@@ -242,7 +242,7 @@ fn answer(mut stream: Stream, deliver: &impl Fn(Asked)) -> std::io::Result<()> {
     let mut out = serde_json::to_string(&reply)?;
     out.push('\n');
     stream.write_all(out.as_bytes())?;
-    // A pipe's bytes are read by the client before its instance closes.
+    // Closed after this, a pipe still hands over what was written to it.
     stream.flush()
 }
 

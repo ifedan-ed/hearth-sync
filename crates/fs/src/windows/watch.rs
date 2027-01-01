@@ -393,9 +393,10 @@ impl State {
                 .collect();
             if !Self::is_engines(&parts) && !parts.is_empty() {
                 // A record may carry an item's short (8.3) name (the
-                // system's documented behaviour): read as the long names
-                // the engine knows, or, where that cannot be done (the
-                // item is gone), everything is scanned (finding 6).
+                // system's documented behaviour): the folders on its way
+                // are read as the long names the engine knows, or, where
+                // that cannot be done (a folder is gone), everything is
+                // scanned (finding 6).
                 let Some(parts) = self.long_names(parts) else {
                     (self.sink)(WatchEvent::Overflow);
                     if rec.NextEntryOffset == 0 {
@@ -408,6 +409,9 @@ impl State {
                     FILE_ACTION_RENAMED_OLD_NAME => renamed_from = Some(parts.clone()),
                     FILE_ACTION_RENAMED_NEW_NAME => {
                         if let Some(old) = renamed_from.take() {
+                            if self.may_hide_a_pending_folder(&old) {
+                                (self.sink)(WatchEvent::Overflow);
+                            }
                             self.carry(&old, &parts);
                         }
                     }
@@ -423,12 +427,13 @@ impl State {
         }
     }
 
-    /// The path with every component that may be a short name read as
-    /// its item's long name (the item's last component, which may be
-    /// gone, only where it is there); none when a folder on the way
-    /// cannot be read so.
+    /// The path with every folder on the way that may be a short name read
+    /// as its long name; none when one cannot be read so. The last name
+    /// stays as told: only its folder is hinted, and the item may be gone
+    /// (Word's `~WRD0001.tmp` at every save, which looks like a short name:
+    /// with the item asked for, each save had everything scanned).
     fn long_names(&self, parts: Vec<LocalName>) -> Option<Vec<LocalName>> {
-        let shorts = parts
+        let shorts = parts[..parts.len().saturating_sub(1)]
             .iter()
             .any(|p| super::names::to_wide(p).is_ok_and(|w| super::names::may_be_short_name(&w)));
         if !shorts {
@@ -438,6 +443,10 @@ impl State {
         let mut at: Option<OwnedHandle> = None;
         let last = parts.len() - 1;
         for (i, p) in parts.into_iter().enumerate() {
+            if i == last {
+                out.push(p);
+                break;
+            }
             let w = super::names::to_wide(&p).ok()?;
             let opened = super::nt::open(
                 Some(at.as_ref().unwrap_or(&self.dir)),
@@ -445,21 +454,27 @@ impl State {
                 FILE_LIST_DIRECTORY | 0x80, // FILE_READ_ATTRIBUTES
                 super::nt::Share::All,
                 super::nt::Disposition::Open,
-                super::nt::Kind::Any,
-            );
-            match opened {
-                Ok(h) => {
-                    out.push(names::from_wide(&super::nt::own_name(&h).ok()?));
-                    at = Some(h);
-                }
-                // The last item may be gone (a removal, a rename's old
-                // name): its folder is what is hinted, so its own name as
-                // told will do unless it may be short.
-                Err(_) if i == last && !super::names::may_be_short_name(&w) => out.push(p),
-                Err(_) => return None,
-            }
+                super::nt::Kind::Folder,
+            )
+            .ok()?;
+            out.push(names::from_wide(&super::nt::own_name(&opened).ok()?));
+            at = Some(opened);
         }
         Some(out)
+    }
+
+    /// Whether a rename told under the old name `old`, which may be a
+    /// short one, may be of a folder whose pending hints are kept under its
+    /// long name: `carry` would not find them.
+    fn may_hide_a_pending_folder(&self, old: &[LocalName]) -> bool {
+        let Some((last, folder)) = old.split_last() else {
+            return false;
+        };
+        super::names::to_wide(last).is_ok_and(|w| super::names::may_be_short_name(&w))
+            && self
+                .pending
+                .keys()
+                .any(|k| k.0.len() > folder.len() && k.0.starts_with(folder))
     }
 
     /// Whether a changed path is in the engine's own folder at the root.

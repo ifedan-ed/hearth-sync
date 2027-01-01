@@ -69,13 +69,13 @@ jobs:
           dd if=/dev/zero of="$RUNNER_TEMP/full/filler" bs=4k 2>/dev/null || true
           echo "HEARTH_FS_FULL_DIR=$RUNNER_TEMP/full" >> "$GITHUB_ENV"
       # Volumes sync must refuse (crates/fs/tests/real_disk_probe.rs).
-      - name: A FAT volume, an exFAT volume and a network share
+      - name: FAT, exFAT and ReFS volumes and a network share
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           # One virtual disk a file system, and a share of this machine.
           $dirs = @()
-          foreach ($v in @(@{fs="fat32"; at="R"; mb=600}, @{fs="exfat"; at="S"; mb=600})) {
+          foreach ($v in @(@{fs="fat32"; at="R"; mb=600}, @{fs="exfat"; at="S"; mb=600}, @{fs="refs"; at="T"; mb=20000})) {
             $file = "$env:RUNNER_TEMP\$($v.fs).vhdx"
             @("create vdisk file=`"$file`" maximum=$($v.mb) type=expandable", "select vdisk file=`"$file`"",
               "attach vdisk", "create partition primary", "format fs=$($v.fs) quick", "assign letter=$($v.at)") |
