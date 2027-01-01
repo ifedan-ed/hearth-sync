@@ -1665,19 +1665,29 @@ fn an_answer_to_a_large_removal_is_for_the_one_shown() {
     let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
     rig.settle();
     assert_eq!(rig.report().mass_change_token, None);
+    let until = |rig: &mut Rig, done: &dyn Fn(&mut Rig) -> bool| {
+        for _ in 0..3000 {
+            if done(rig) {
+                return;
+            }
+            assert!(!rig.turn(), "the loop stopped");
+        }
+        panic!("never: {}", rig.report().render());
+    };
     let ask = |rig: &mut Rig, files: std::ops::Range<usize>| {
         for i in files {
             rig.fs().remove(&["Docs", &name(i)]);
         }
         rig.hint(&["Docs"]);
-        assert!(matches!(rig.until_stopped(), PauseReason::MassChange(_)));
+        until(rig, &|rig| rig.report().mass_change_token.is_some());
+        assert_eq!(rig.state(), State::Stopped);
         rig.report().mass_change_token.unwrap()
     };
     let first = ask(&mut rig, 0..110);
     let kept = rig.ask(&Request::KeepMassChange { token: Some(first) });
     assert!(matches!(kept, Reply::Done { .. }), "{kept:?}");
+    until(&mut rig, &|rig| rig.fs().user_files().len() == 240);
     rig.settle();
-    assert_eq!(rig.fs().user_files().len(), 240);
 
     let second = ask(&mut rig, 110..230);
     assert_ne!(first, second);
@@ -1696,8 +1706,8 @@ fn an_answer_to_a_large_removal_is_for_the_one_shown() {
         token: Some(second),
     });
     assert!(matches!(let_go, Reply::Done { .. }), "{let_go:?}");
+    until(&mut rig, &|rig| rig.remote().files().len() == 120);
     rig.settle();
-    assert_eq!(rig.remote().files().len(), 120);
     // Nothing waits any more: said, and nothing done.
     assert_eq!(
         text(rig.ask(&Request::ApproveMassChange {
