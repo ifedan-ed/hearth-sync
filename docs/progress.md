@@ -2,6 +2,20 @@
 
 Newest first. What was done, what is half done, what is next.
 
+## 2027-01-01: the Windows layer on main (branch windows-on-main, not merged)
+
+- Branch windows (2026-12-15, below) merged onto main 4c07e52. The shared
+  parts are split by unix and windows, by linux only where Linux alone has
+  the call. `Timing::recheck` is the Linux watcher's alone.
+- A folder with a file open below it is `InUse`: Windows says "access
+  denied", and it was listed as a missing right.
+- FAT and exFAT were refused with a bare status number, never with the
+  words: no file number there, so the probe stopped before the swap. Now
+  the words; tested on real volumes, a network share too. ReFS is accepted
+  and passes the file layer's tests (short names aside, which it has not).
+- The end-to-end run has a stage `inuse`. What is weaker than on Linux:
+  docs/client.md, "crates/fs on Windows".
+
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 
 The look at the mount's folder before a write (built 2026-12-16, below),

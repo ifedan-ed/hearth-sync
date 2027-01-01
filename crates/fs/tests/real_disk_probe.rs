@@ -212,7 +212,10 @@ mod on_volumes_that_cannot_swap {
             let folder = folder_in(&dir);
             let label = volume_type(folder.path());
             match probe(folder.path()) {
-                Err(e) => say(&format!("{label}: the probe stopped: {e}")),
+                Err(e) => {
+                    say(&format!("{label}: the probe stopped: {e}"));
+                    assert!(e.0.contains("NTFS"), "{label}: the person is told what to do");
+                }
                 Ok(facts) => {
                     for line in facts.record().lines() {
                         say(&format!("{label}: probe: {}", line.replace('\t', " = ")));

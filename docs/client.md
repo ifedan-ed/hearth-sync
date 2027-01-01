@@ -135,8 +135,22 @@ hints. What it keeps, beside what the Linux layer keeps:
   `look_again`, as on Linux.
 - The engine's swap is `windows::swap` (docs/core-design.md, "The swap
   on Windows"), and the engine's temporary folder is repaired before the
-  first call. Only NTFS (or a volume that measures the same) is accepted
-  by the probe.
+  first call. Only NTFS (or a volume that measures the same, as ReFS does
+  on Windows Server 2025) is accepted by the probe; FAT, exFAT and a
+  network share are refused (`on_volumes_that_cannot_swap`).
+- What is weaker than on Linux:
+  - In the one call between the end of the swap's hold and its replace, a
+    file another program puts at the name is lost. Linux keeps it.
+  - The change time is not read: an edit that keeps a file's size and sets
+    its old modification time back is not seen.
+  - A file open without shared deletion (Word), or a folder with any file
+    open below it, cannot be replaced, moved or removed. It is listed
+    `in_use`, and closing it tells nobody: the next change beside it, or the
+    hourly try, goes on. And while the engine reads a file, a person's rename
+    of a folder above it is refused by Windows for that moment.
+  - No power cut was ever made. The repair relies on the volume's log
+    keeping the order of the renames, which is NTFS's documented behaviour;
+    for ReFS not even that was looked into.
 - Names the engine makes are names every Windows program can open: `CON`,
   `CONIN$`, `name.`, `name `, `a:b` and the like are refused
   (`NameNotHoldable`, listed). Names compare as NTFS compares them (case

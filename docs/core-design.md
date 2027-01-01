@@ -1950,8 +1950,9 @@ the documented behaviour of NTFS's log and is not tested (no runner can
 cut power).
 
 Where it does not work, the probe measures the swap as not available
-and the volume is refused: FAT and exFAT have no hard links; a network
-share, or ReFS before hard links, may refuse the link or the POSIX
+and the volume is refused: FAT and exFAT have no hard links (and no file
+number, where the probe already stops); a network share, or an older ReFS,
+may refuse the link or the POSIX
 rename (Windows 10 1809 is the first with POSIX rename on NTFS). A
 non-atomic fallback (rename `b` away, then `a` to `b`) would leave `b`
 missing for a moment and missing for good after a death at the wrong

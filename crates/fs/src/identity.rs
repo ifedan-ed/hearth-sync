@@ -326,7 +326,18 @@ mod imp {
             Err(e) => return Err(e),
         };
         let h = OwnedHandle::from(file);
-        let w = item_of(&h).map_err(|st| io::Error::other(format!("status 0x{:08X}", st.0)))?;
+        let w = item_of(&h).map_err(|st| {
+            // FAT and exFAT keep no file number, and refuse the question:
+            // the set-up probe meets that here, before it comes to the
+            // swap, and the person reads these words.
+            io::Error::other(if st.is_not_offered() {
+                "this drive keeps no lasting number for a file: sync needs a folder on an NTFS \
+                 drive"
+                    .to_owned()
+            } else {
+                format!("status 0x{:08X}", st.0)
+            })
+        })?;
         Ok(Some(from_windows(&w, || link_target(path))))
     }
 }
