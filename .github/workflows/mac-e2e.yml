@@ -75,6 +75,6 @@ jobs:
         with:
           name: e2e-left-${{ matrix.os }}
           path: |
-            ${{ runner.temp }}/e2e/work
+            ${{ runner.temp }}/e2e/work/*/*.log
             ${{ runner.temp }}/e2e/server.log
           retention-days: 3
