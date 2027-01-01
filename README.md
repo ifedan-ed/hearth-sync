@@ -1,14 +1,52 @@
 # Hearth sync
 
-The sync engine for Hearth: one core, written in Rust, that keeps a folder
-on a device and a person's files on a Hearth server the same. It runs on
-Linux, on Windows (NTFS drives) and on macOS 14 or later (APFS). This
-repository has the engine and the command-line client, `hearth-sync`. The
-desktop apps built on it, Hearth Desktop for the three systems, are in the
-hearth-native repository.
+**Your files on Hearth, in a folder on your computer. On Windows, on the Mac
+and on Linux.**
+
+Save a file and it is on your Hearth. Change it on Hearth and it is on your
+computer. Move a whole folder and only the move is sent. Two people change
+the same file, and both versions stay.
+
+<table>
+  <tr>
+    <th>Windows</th>
+    <th>Mac</th>
+    <th>Linux</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="docs/images/windows.png" alt="Hearth Desktop on Windows: up to date, with the last files synced" width="260"></td>
+    <td valign="top"><img src="docs/images/mac.png" alt="Hearth Desktop on the Mac: up to date, with the last files synced" width="260"></td>
+    <td valign="top"><img src="docs/images/linux.png" alt="Hearth Desktop on Linux: up to date, with the last files synced" width="260"></td>
+  </tr>
+</table>
+
+## Hearth Desktop
+
+The apps live in the tray or the menu bar and use each system's own look:
+
+- sign in through your browser; the app never asks for your password;
+- see what was just synced, pause and resume, choose folders, limit speed;
+- settle conflicts with one press: keep both, or keep this copy;
+- be asked before many files at once are removed from your Hearth;
+- use several accounts, each with a folder of its own;
+- sign out or remove the app, and your files stay where they are.
+
+| System | Needs |
+| --- | --- |
+| Windows | Windows 10 (version 2004) or later, a drive formatted as NTFS |
+| Mac | macOS 26; Apple silicon or Intel (not yet run on an Intel Mac) |
+| Linux | Flatpak with Flathub |
+
+This repository is the engine inside them, written in Rust, and the
+command-line client `hearth-sync` for Linux, Windows and macOS 14 or later.
+The apps themselves are in
+[hearth-native](https://github.com/ifedan-ed/hearth-native), and the page for
+the people who use them is
+[Desktop sync](https://docs.hearthsuite.cloud/user/desktop-sync).
 
 ## State
 
+The apps and the engine work on all three systems and are in testing.
 Nothing is released yet, and it is not ready for files that matter. It has
 synced generated files only, at most 50 GiB and, in another run, 200,000
 files. Do not give it anything you have no backup of until the gates in
@@ -74,9 +112,9 @@ network faults at any point. The protocol between the engine and the
 server is one written contract, kept with the server; `CONTRACT` names
 the version this code implements.
 
-## Using it
+## Using the command line
 
-With the client built (below) and a folder made for it:
+The apps need none of this. With the client built (below) and a folder made for it:
 
     hearth-sync connect https://hearth.example ~/Hearth --token-store file
     hearth-sync run
