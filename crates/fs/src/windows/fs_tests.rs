@@ -180,7 +180,7 @@ fn links_and_junctions_are_reported_and_never_followed() {
     );
     let list = fs.list_dir(&p(&[])).unwrap();
     let j = list.iter().find(|e| e.name.0 == b"junction").unwrap();
-    assert_eq!(j.meta.kind, EntryKind::Special);
+    assert_eq!(j.meta.kind, EntryKind::Placeholder);
     assert!(fs.stat(&p(&["junction", "secret"])).unwrap().is_none());
     assert_eq!(fs.list_dir(&p(&["junction"])), Err(FsError::NotAFolder));
     assert!(fs.read(&p(&["junction", "secret"]), 0, 1).is_err());
@@ -246,6 +246,120 @@ fn the_marker_is_written_read_and_hidden() {
         &std::fs::metadata(d.path().join("root").join(".hearthsync")).unwrap(),
     );
     assert_ne!(attrs & 0x2, 0, "the engine's folder is hidden");
+}
+
+/// The item at `path` opened as another program opens it to turn it into a
+/// placeholder.
+fn to_convert(path: &Path) -> std::fs::File {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .unwrap()
+}
+
+/// Turns the file or folder at `path` into a reparse point where it stands,
+/// with a tag of no known program (as deduplication and cloud drives do with
+/// theirs), or back.
+pub(super) fn set_tag(path: &Path, on: bool) {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{FSCTL_DELETE_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+    let f = to_convert(path);
+    // A tag of its own (0x1000_0000: a folder that holds something may
+    // have it), no data, and the identity such a tag needs.
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&0x1000_0F0Fu32.to_le_bytes());
+    buf.extend_from_slice(&[0u8; 4]);
+    buf.extend_from_slice(b"hearth-sync-test");
+    let code = if on {
+        FSCTL_SET_REPARSE_POINT
+    } else {
+        FSCTL_DELETE_REPARSE_POINT
+    };
+    let mut n = 0u32;
+    // SAFETY: the file is open; the input is ours and its length is passed;
+    // no output is asked and the call is not overlapped.
+    let ok = unsafe {
+        DeviceIoControl(
+            f.as_raw_handle(),
+            code,
+            buf.as_ptr().cast(),
+            u32::try_from(buf.len()).unwrap(),
+            std::ptr::null_mut(),
+            0,
+            &raw mut n,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_ne!(ok, 0, "{path:?}: {}", std::io::Error::last_os_error());
+}
+
+/// An item turned into a placeholder where it stands is the same item under
+/// the same identity, told as a placeholder in a look and in a listing,
+/// never read, written, entered or replaced; and itself again afterwards.
+#[test]
+fn an_item_turned_into_a_placeholder_where_it_stands_is_told_so() {
+    let (d, mut fs) = scratch();
+    let root = d.path().join("root");
+    fs.write_marker("m").unwrap();
+    fs.mkdir(&p(&["docs"])).unwrap();
+    write(&mut fs, &p(&["docs", "in.txt"]), b"inside");
+    write(&mut fs, &p(&["a.txt"]), b"whole");
+    let file = fs.stat(&p(&["a.txt"])).unwrap().unwrap();
+    let folder = fs.stat(&p(&["docs"])).unwrap().unwrap();
+    for name in ["a.txt", "docs"] {
+        set_tag(&root.join(name), true);
+    }
+    for (name, was) in [("a.txt", &file), ("docs", &folder)] {
+        let m = fs.stat(&p(&[name])).unwrap().expect("it stands there");
+        assert_eq!(m.kind, EntryKind::Placeholder, "{name}");
+        assert_eq!((m.file_id, m.birth_ns), (was.file_id, was.birth_ns));
+        let list = fs.list_dir(&p(&[])).unwrap();
+        let e = list.iter().find(|e| e.name.0 == name.as_bytes()).unwrap();
+        assert_eq!(e.meta, m, "{name}");
+    }
+    assert!(fs.read(&p(&["a.txt"]), 0, 10).is_err());
+    assert!(fs.write_at(&p(&["a.txt"]), 0, b"x").is_err());
+    assert_eq!(fs.list_dir(&p(&["docs"])), Err(FsError::NotAFolder));
+    assert_eq!(fs.stat(&p(&["docs", "in.txt"])), Ok(None));
+    let temp = p(&[".hearthsync", "tmp", "1.hearthtmp"]);
+    fs.mkdir(&p(&[".hearthsync", "tmp"])).unwrap();
+    write(&mut fs, &temp, b"newer");
+    assert!(fs.exchange(&temp, &p(&["a.txt"])).is_err());
+    for name in ["a.txt", "docs"] {
+        set_tag(&root.join(name), false);
+    }
+    assert_eq!(fs.stat(&p(&["a.txt"])).unwrap().unwrap(), file);
+    assert_eq!(fs.read(&p(&["a.txt"]), 0, 10).unwrap(), b"whole");
+    assert_eq!(fs.read(&p(&["docs", "in.txt"]), 0, 10).unwrap(), b"inside");
+}
+
+/// Windows' ordinary "Modify" right on a folder is enough to sync in it: it
+/// gives the deletion of each item, not the folder's "delete child".
+#[test]
+fn a_folder_with_the_modify_right_may_be_written_in() {
+    let (d, mut fs) = scratch();
+    fs.mkdir(&p(&["shared"])).unwrap();
+    let shared = d.path().join("root").join("shared");
+    let user = std::env::var("USERNAME").unwrap();
+    run(
+        "icacls",
+        &[
+            shared.to_str().unwrap(),
+            "/inheritance:r",
+            "/grant:r",
+            &format!("{user}:(OI)(CI)M"),
+        ],
+    );
+    assert!(fs.may_write_in(&p(&["shared"])).unwrap());
+    write(&mut fs, &p(&["shared", "a"]), b"a");
+    fs.rename_noreplace(&p(&["shared", "a"]), &p(&["shared", "b"]))
+        .unwrap();
 }
 
 #[test]

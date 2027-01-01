@@ -8,6 +8,28 @@ The disk layer (`crates/fs/src/macos`, sharing `unix` with Linux), the
 watcher over FSEvents, and the client on macOS. What is weaker than on
 Linux stands in docs/client.md, "crates/fs on macOS".
 
+## 2027-01-01: the Windows layer on main (branch windows-on-main, not merged)
+
+- Branch windows (2026-12-15, below) merged onto main 4c07e52. The shared
+  parts are split by unix and windows, by linux only where Linux alone has
+  the call. `Timing::recheck` is the Linux watcher's alone.
+- A folder with a file open below it is `InUse`: Windows says "access
+  denied", and it was listed as a missing right.
+- FAT and exFAT were refused with a bare status number, never with the
+  words: no file number there, so the probe stopped before the swap. Now
+  the words; tested on real volumes, a network share too. ReFS is refused as
+  well until it is measured (docs/client.md).
+- After the review: a synced item that another program turns into a
+  placeholder where it stands (data deduplication) was deleted on
+  Hearth. It is held and listed now. The core has a new
+  `fs::EntryKind::Placeholder` for it (only Windows tells it) and the scenes
+  `tests/placeholders.rs`; the end-to-end run has a stage `placeholder`.
+- The client speaks only to a control pipe the user owns; the pipe goes on
+  after a command that died; Word's temporary files have a folder read, not
+  everything.
+- The end-to-end run has a stage `inuse`. What is weaker than on Linux:
+  docs/client.md, "crates/fs on Windows".
+
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 
 The look at the mount's folder before a write (built 2026-12-16, below),

@@ -51,5 +51,9 @@ libc = "0.2"
 # Scratch folders for the tests, made under the build directory.
 tempfile = "3"
 
+# The Windows tests make a real placeholder: a reparse point set by hand.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Ioctl"] }
+
 [lints]
 workspace = true

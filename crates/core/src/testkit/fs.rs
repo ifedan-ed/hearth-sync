@@ -234,6 +234,8 @@ pub struct FakeFs {
     /// as the Windows layer does), where a rename leaves no trace in a
     /// file's readings.
     pub change_times: bool,
+    /// The items that are placeholders now (`set_placeholder`).
+    placeholders: BTreeSet<u128>,
     /// The numbers a volume that reuses them has free, lowest first; none
     /// for a volume that never gives a number twice (NTFS and APFS in
     /// practice), which is what `new` makes. `reuse_freed_ids` turns the
@@ -328,6 +330,7 @@ impl FakeFs {
             birth_times: true,
             freed: None,
             change_times: true,
+            placeholders: BTreeSet::new(),
             unflushed: Vec::new(),
             unflushed_content: BTreeMap::new(),
             other_volume: Vec::new(),
@@ -857,7 +860,7 @@ impl FakeFs {
         let mut cur = self.root;
         for c in &path.0 {
             match &self.inodes.get(&cur).map(|i| &i.content) {
-                Some(Content::Dir(_)) => {}
+                Some(Content::Dir(_)) if !self.placeholders.contains(&cur) => {}
                 _ => return Err(FsError::NotAFolder),
             }
             match self.lookup(cur, &c.0) {
@@ -884,6 +887,11 @@ impl FakeFs {
             Content::File(b) => (EntryKind::File, b.len() as u64),
             Content::Dir(_) => (EntryKind::Folder, 0),
             Content::Link(t) => (EntryKind::Symlink(t.clone()), 0),
+        };
+        let (kind, size) = if self.placeholders.contains(&i) {
+            (EntryKind::Placeholder, 0)
+        } else {
+            (kind, size)
         };
         Meta {
             kind,
@@ -1253,6 +1261,26 @@ impl FakeFs {
         self.touch_dir(p);
     }
 
+    /// Another program turns the item into a placeholder where it stands
+    /// (a cloud drive, data deduplication), or back: the same item, with
+    /// its identity, times and content.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at the path.
+    pub fn set_placeholder(&mut self, parts: &[&str], on: bool) {
+        let i = self
+            .resolve(&LocalPath::from_strs(parts))
+            .ok()
+            .flatten()
+            .expect("the item exists");
+        if on {
+            self.placeholders.insert(i);
+        } else {
+            self.placeholders.remove(&i);
+        }
+    }
+
     /// Makes a symbolic link.
     pub fn symlink(&mut self, parts: &[&str], target: &str) {
         let _ = self.insert(&LocalPath::from_strs(parts), Content::Link(target.into()));
@@ -1387,6 +1415,9 @@ impl Fs for FakeFs {
         let Content::Dir(m) = &self.inodes[&i].content else {
             return Err(FsError::NotAFolder);
         };
+        if self.placeholders.contains(&i) {
+            return Err(FsError::NotAFolder);
+        }
         Ok(m.iter()
             .map(|(n, c)| DirEntry {
                 name: LocalName(n.clone()),
@@ -1425,6 +1456,9 @@ impl Fs for FakeFs {
             return Err(FsError::InUse);
         }
         let i = self.resolve(path)?.ok_or(FsError::NotFound)?;
+        if self.placeholders.contains(&i) {
+            return Err(FsError::Io("not a plain file".into()));
+        }
         match &self.inodes[&i].content {
             Content::File(b) => {
                 let start = usize::try_from(offset).unwrap_or(usize::MAX).min(b.len());

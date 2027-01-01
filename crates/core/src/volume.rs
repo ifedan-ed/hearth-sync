@@ -598,13 +598,15 @@ impl VolumeRules {
             ("exchange", &f.exchange),
         ] {
             if !*needed(fact, call)? {
-                return Err(Unsupported {
-                    fact,
-                    why: "not available on this volume, and the engine never replaces a file \
-                          without it. On Windows, sync needs a folder on an NTFS drive: FAT, \
-                          exFAT and most network shares cannot keep the replaced file safe"
-                        .into(),
-                });
+                let mut why = "not available on this volume, and the engine never replaces a \
+                               file without it"
+                    .to_owned();
+                if windows_names {
+                    why += ". On Windows, sync needs a folder on an NTFS drive: FAT, exFAT, ReFS \
+                            (a Dev Drive) and most network shares are not known to keep the \
+                            replaced file safe";
+                }
+                return Err(Unsupported { fact, why });
             }
         }
         Ok(VolumeRules {

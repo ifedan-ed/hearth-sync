@@ -1274,7 +1274,7 @@ impl<S: Store> Engine<S> {
                 let kind = match entry.meta.kind {
                     EntryKind::File => Kind::File,
                     EntryKind::Folder => Kind::Folder,
-                    EntryKind::Symlink(_) | EntryKind::Special => continue,
+                    EntryKind::Symlink(_) | EntryKind::Special | EntryKind::Placeholder => continue,
                 };
                 for n in self.store.nodes_by_file_id(entry.meta.file_id)? {
                     let Some(l) = self.store.node(n)?.and_then(|r| r.local) else {

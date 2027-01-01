@@ -169,3 +169,45 @@ fn dropping_the_watcher_ends_it_quietly() {
     drop(w);
     assert_eq!(told_within(&rx, Duration::from_millis(300)), []);
 }
+
+/// Word's save: temporary names that look like short ones come and go in a
+/// folder. The folder is told, not "scan everything".
+#[test]
+fn words_temporary_files_are_told_by_their_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let docs = d.path().join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(docs.join("a.docx"), b"old").unwrap();
+    let (_w, rx) = start(d.path());
+    std::fs::write(docs.join("~$a.docx"), b"owner").unwrap();
+    std::fs::write(docs.join("~WRD0001.tmp"), b"new").unwrap();
+    std::fs::rename(docs.join("a.docx"), docs.join("~WRL0002.tmp")).unwrap();
+    std::fs::rename(docs.join("~WRD0001.tmp"), docs.join("a.docx")).unwrap();
+    std::fs::remove_file(docs.join("~WRL0002.tmp")).unwrap();
+    std::fs::remove_file(docs.join("~$a.docx")).unwrap();
+    let told = told_within(&rx, Duration::from_millis(1500));
+    assert!(
+        told.contains(&WatchEvent::Folder(p(&["docs"]))),
+        "{told:?}"
+    );
+    assert!(!told.contains(&WatchEvent::Overflow), "{told:?}");
+}
+
+/// An item that becomes a placeholder where it stands, and is itself again,
+/// is told by its folder both times.
+#[test]
+fn a_placeholder_made_and_ended_is_told() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("docs")).unwrap();
+    let file = d.path().join("docs").join("a.txt");
+    std::fs::write(&file, b"a").unwrap();
+    let (_w, rx) = start(d.path());
+    for on in [true, false] {
+        super::fs_tests::set_tag(&file, on);
+        let told = told_within(&rx, Duration::from_millis(1500));
+        assert!(
+            told.contains(&WatchEvent::Folder(p(&["docs"]))),
+            "{on}: {told:?}"
+        );
+    }
+}

@@ -69,6 +69,13 @@
 //! 2026-12-22). An ignored name is another matter: moved to one, the item
 //! left sync (R21).
 //!
+//! Nor is an item that another program turned into a placeholder where it
+//! stands (`EntryKind::Placeholder`: a cloud drive that keeps the folder,
+//! Windows' data deduplication), nor what is below such a folder: the
+//! person deleted nothing. It is held and listed (`behind_a_placeholder`)
+//! until a read finds an ordinary item there, or nothing at all; one
+//! moved as well is found by its identity, as above.
+//!
 //! A folder that the engine has under one of its moving names (`parked`),
 //! on its way between two places, is not read by a scan either, and is
 //! looked through in the same way. It does not hold up the rest as an
@@ -202,18 +209,27 @@ const HELD_MISSING: &str = "not deleted on Hearth";
 /// (R55), once it knows where the item is.
 const HELD_FROM_REMOVAL: &str = "deleted on Hearth, not yet removed here";
 
+/// The same of a new item that became a placeholder before it was sent.
+const HELD_UNSENT: &str = "not sent to Hearth";
+
 /// Whether a listing's words are those of an item held as missing.
 pub(super) fn is_hold(reason: &str) -> bool {
-    reason.starts_with(HELD_MISSING) || reason.starts_with(HELD_FROM_REMOVAL)
+    [HELD_MISSING, HELD_FROM_REMOVAL, HELD_UNSENT]
+        .iter()
+        .any(|held| reason.starts_with(held))
 }
 
-/// Whether a listing by path alone is of a name that never syncs, so that
-/// no read of a known folder goes below it.
-fn never_syncs(kind: ProblemKind) -> bool {
+/// The listing of a placeholder at a name no synced item has.
+const PLACEHOLDER: &str = "another program, or another folder, holds what is in this item";
+
+/// Whether a listing by path alone is of an item that never syncs there, so
+/// that no read of a known folder goes below it: because of its name, or
+/// because it is a placeholder.
+fn never_syncs(p: &crate::tree::ProblemRow) -> bool {
     matches!(
-        kind,
+        p.kind,
         ProblemKind::NameRefused | ProblemKind::NameClash | ProblemKind::ReadOnly
-    )
+    ) || (p.kind == ProblemKind::Special && p.reason.starts_with(PLACEHOLDER))
 }
 
 /// The key of an item whose name another item took while it is missing
@@ -272,6 +288,9 @@ pub(super) struct Missing {
     /// Whether only a full scan confirms it, whatever the host: a hold of
     /// it has ended.
     pub(super) must_scan: bool,
+    /// Whether a placeholder stood at its name at the last read of its
+    /// folder (`EntryKind::Placeholder`): it is not gone, and is held.
+    pub(super) placeholder: bool,
 }
 
 /// The settle of the missing items found nothing to do.
@@ -285,8 +304,9 @@ pub(super) struct MissingRest {
 
 /// Where a missing item was found that no read of a known folder finds.
 struct Unplaced {
-    /// The items found, each with its place.
-    found: BTreeMap<NodeId, LocalPath>,
+    /// The items found, each with its place and whether it is a
+    /// placeholder there.
+    found: BTreeMap<NodeId, (LocalPath, bool)>,
     /// A place there that could not be looked through, and why: any item
     /// may be in it.
     closed: Option<(LocalPath, &'static str)>,
@@ -619,8 +639,11 @@ impl<S: Store> Engine<S> {
                 continue;
             };
             let taken = rec.local.is_some_and(|l| is_displaced_key(&l.key));
+            let placeholder = self.missing.get(&n).is_some_and(|m| m.placeholder);
             let held = if rec.remote.is_some() {
                 HELD_MISSING
+            } else if placeholder && rec.synced.is_none() {
+                HELD_UNSENT
             } else {
                 HELD_FROM_REMOVAL
             };
@@ -629,7 +652,15 @@ impl<S: Store> Engine<S> {
             } else {
                 "it is not in its folder"
             };
-            let why = format!("{held}: {what}; {in_the_way}");
+            let why = if placeholder {
+                format!(
+                    "{held}: {in_the_way}. It syncs again once it is an ordinary item on this \
+                     computer. Do not put the Hearth folder inside OneDrive or another sync \
+                     program's folder"
+                )
+            } else {
+                format!("{held}: {what}; {in_the_way}")
+            };
             let stands = self
                 .store
                 .problem(&Subject::Node(n))?
@@ -660,7 +691,7 @@ impl<S: Store> Engine<S> {
     /// does not sync, or a folder under a moving name.
     fn something_is_not_scanned(&self) -> EngineResult<bool> {
         let listed = self.store.path_problems()?;
-        Ok(!self.parked.is_empty() || listed.iter().any(|p| never_syncs(p.kind)))
+        Ok(!self.parked.is_empty() || listed.iter().any(never_syncs))
     }
 
     /// Whether a folder the engine is moving is to go on at the next steps:
@@ -747,7 +778,7 @@ impl<S: Store> Engine<S> {
             .store
             .path_problems()?
             .into_iter()
-            .filter(|p| never_syncs(p.kind))
+            .filter(never_syncs)
             .filter_map(|p| match p.subject {
                 Subject::Path(at) => Some(at),
                 Subject::Node(_) => None,
@@ -786,21 +817,23 @@ impl<S: Store> Engine<S> {
                 }
             };
             let kind = match meta.kind {
-                EntryKind::File => Kind::File,
-                EntryKind::Folder => Kind::Folder,
+                EntryKind::File => Some(Kind::File),
+                EntryKind::Folder => Some(Kind::Folder),
+                // A file or a folder before: it does not say which.
+                EntryKind::Placeholder => None,
                 EntryKind::Symlink(_) | EntryKind::Special => continue,
             };
             for l in by_id.get(&meta.file_id).into_iter().flatten() {
-                let same = l.kind == kind
+                let same = kind.is_none_or(|k| l.kind == k)
                     && match (l.birth_ns, meta.birth_ns) {
                         (Some(known), Some(found)) => same_birth(known, found),
                         _ => true,
                     };
                 if same {
-                    out.found.insert(l.node, at.clone());
+                    out.found.insert(l.node, (at.clone(), kind.is_none()));
                 }
             }
-            if kind == Kind::Folder {
+            if kind == Some(Kind::Folder) {
                 match fs.list_dir(&at) {
                     Ok(inside) => todo.extend(inside.iter().map(|e| (at.join(&e.name), top))),
                     Err(FsError::NotFound | FsError::NotAFolder) => {}
@@ -868,6 +901,7 @@ impl<S: Store> Engine<S> {
             asked_again: false,
             held: false,
             must_scan: false,
+            placeholder: false,
         });
     }
 
@@ -1461,6 +1495,11 @@ impl<S: Store> Engine<S> {
             }
         }
         let existing = self.store.local_children(dir)?;
+        let placeholders_before: Vec<NodeId> = existing
+            .iter()
+            .copied()
+            .filter(|c| self.missing.get(c).is_some_and(|m| m.placeholder))
+            .collect();
         let mut by_key = BTreeMap::new();
         let mut synced_names = BTreeSet::new();
         // The engine's own names here that hold an item of the person's
@@ -1501,6 +1540,8 @@ impl<S: Store> Engine<S> {
         // here and take no part in matching.
         let mut cands: Vec<(crate::fs::DirEntry, crate::names::NameKey, Kind)> = Vec::new();
         let mut ignored_here = 0u64;
+        // The names at which a placeholder stands where an item was synced.
+        let mut placeholders = BTreeSet::new();
         // The ignored items' names here, by key: they hold their names on
         // the disk like any item (R42), so the planner must see them.
         let mut ignored_names_here = BTreeMap::new();
@@ -1568,6 +1609,21 @@ impl<S: Store> Engine<S> {
                         Subject::Path(child_path),
                         ProblemKind::Special,
                         "a special file: not synced".into(),
+                        now,
+                    )?);
+                    continue;
+                }
+                // In the place of a synced item: that item is held and
+                // listed (`settle_missing`), and told once.
+                EntryKind::Placeholder if by_key.contains_key(&key) => {
+                    placeholders.insert(key);
+                    continue;
+                }
+                EntryKind::Placeholder => {
+                    batch.push(self.problem_write(
+                        Subject::Path(child_path),
+                        ProblemKind::Special,
+                        format!("{PLACEHOLDER}: not synced"),
                         now,
                     )?);
                     continue;
@@ -2014,12 +2070,29 @@ impl<S: Store> Engine<S> {
                 }
             }
         }
+        // A folder that was a placeholder and is itself again: what is in
+        // it was out of sight meanwhile.
+        for n in placeholders_before {
+            if seen.contains(&n)
+                && let Some(l) = self.store.node(n)?.and_then(|r| r.local)
+                && l.kind == Kind::Folder
+            {
+                self.scan_queue.insert(n, true);
+            }
+        }
+        let placeholders: BTreeSet<NodeId> = placeholders
+            .iter()
+            .filter_map(|k| by_key.get(k).copied())
+            .collect();
         for c in existing {
             if !seen.contains(&c) {
                 if self.is_mount_root(c)? {
                     self.note_root_absent(c, &mut batch)?;
                 } else {
                     self.note_missing(c, now);
+                    if let Some(m) = self.missing.get_mut(&c) {
+                        m.placeholder = placeholders.contains(&c);
+                    }
                 }
             }
         }
@@ -2421,28 +2494,16 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         self.missing_rest = None;
-        let quiet = secs(self.cfg.missing_confirm_s);
         let mut gone = Vec::new();
         let mut undecided = false;
         // Where the engine's own move took an item read missing: read
         // there before anything is confirmed (`moved_to_by_the_journal`).
         let mut entered = Vec::new();
-        let due: Vec<(NodeId, bool)> = self
-            .missing
-            .iter()
-            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
-            .filter(|(_, scanned, m)| {
-                // One quiet period from the scan's end, where hints can be
-                // late, else from the moment it went missing or not at all.
-                let from = match m.scanned_ns {
-                    Some(ended) if self.only_scans_confirm => ended,
-                    _ if *scanned => return true,
-                    _ => m.since_ns,
-                };
-                now >= from.saturating_add(quiet)
-            })
-            .map(|(n, scanned, _)| (n, scanned))
-            .collect();
+        let mut due = self.due_missing(now);
+        let held = self.behind_a_placeholder(&mut due)?;
+        if self.hold_behind_placeholders(held, now)? {
+            return Ok(true);
+        }
         if due.is_empty() {
             self.missing_rests(now)?;
             return Ok(false);
@@ -2536,6 +2597,83 @@ impl<S: Store> Engine<S> {
         self.confirm_gone(gone)
     }
 
+    /// The missing items whose time has come, each with whether a full scan
+    /// that began after it went missing has ended.
+    fn due_missing(&self, now: i64) -> Vec<(NodeId, bool)> {
+        let quiet = secs(self.cfg.missing_confirm_s);
+        self.missing
+            .iter()
+            .map(|(&n, m)| (n, self.full_scans_done > m.scans_begun, m))
+            .filter(|(_, scanned, m)| {
+                // One quiet period from the scan's end, where hints can be
+                // late, else from the moment it went missing or not at all.
+                let from = match m.scanned_ns {
+                    Some(ended) if self.only_scans_confirm => ended,
+                    _ if *scanned => return true,
+                    _ => m.since_ns,
+                };
+                now >= from.saturating_add(quiet)
+            })
+            .map(|(n, scanned, _)| (n, scanned))
+            .collect()
+    }
+
+    /// Takes from the missing items `due` those that are a placeholder now
+    /// or stood in a folder that is one, each with that item or folder.
+    /// Another program turned the item into one where it stands (a cloud
+    /// drive that keeps the folder, data deduplication): the person deleted
+    /// nothing, so nothing is deleted on Hearth, for as long as it stands
+    /// there.
+    fn behind_a_placeholder(
+        &self,
+        due: &mut Vec<(NodeId, bool)>,
+    ) -> EngineResult<Vec<(NodeId, NodeId)>> {
+        let mut held = Vec::new();
+        if !self.missing.values().any(|m| m.placeholder) {
+            return Ok(held);
+        }
+        for (n, scanned) in std::mem::take(due) {
+            let mut cur = Some(n);
+            let mut top = None;
+            while let Some(c) = cur {
+                if self.missing.get(&c).is_some_and(|m| m.placeholder) {
+                    top = Some(c);
+                    break;
+                }
+                let local = self.store.node(c)?.and_then(|r| r.local);
+                cur = local.and_then(|l| l.parent);
+            }
+            match top {
+                Some(top) => held.push((n, top)),
+                None => due.push((n, scanned)),
+            }
+        }
+        Ok(held)
+    }
+
+    /// Holds and lists the items `behind_a_placeholder` found. True when a
+    /// listing was written.
+    fn hold_behind_placeholders(
+        &mut self,
+        held: Vec<(NodeId, NodeId)>,
+        now: i64,
+    ) -> EngineResult<bool> {
+        let mut words = Vec::new();
+        for (n, top) in held {
+            self.mark_held(&[n]);
+            let why = if n == top {
+                "another program, such as data deduplication, holds what is in it now".to_owned()
+            } else {
+                let at = view::local_path(&self.store, top)?.map_or_default(|p| p.display());
+                format!(
+                    "another program, such as data deduplication, holds what is in {at:?} now"
+                )
+            };
+            words.push((n, why));
+        }
+        self.list_held(words, now)
+    }
+
     /// The missing items `gone` are gone from the device: they lose their
     /// local picture, with everything below them.
     fn confirm_gone(&mut self, gone: Vec<NodeId>) -> EngineResult<bool> {
@@ -2610,16 +2748,18 @@ impl<S: Store> Engine<S> {
         self.next_unplaced_look_ns = Some(ended.saturating_add(gap));
         let mut held = Vec::new();
         gone.retain(|n| {
-            let in_the_way = if let Some(at) = unplaced.found.get(n) {
+            let in_the_way = if let Some((at, placeholder)) = unplaced.found.get(n) {
                 let moving = |x: &LocalName| x.as_str().is_some_and(crate::names::is_moving_name);
                 if at.0.iter().any(moving) {
                     held.push((*n, "it is in a folder this device is moving".to_owned()));
                     return false;
                 }
-                format!(
-                    "it is at {:?}, where nothing syncs because of the name; rename that",
-                    at.display()
-                )
+                let why = if *placeholder {
+                    "and another program, such as data deduplication, holds what is in it now"
+                } else {
+                    "where nothing syncs because of the name; rename that"
+                };
+                format!("it is at {:?}, {why}", at.display())
             } else if let Some((at, why)) = &unplaced.closed {
                 format!("it may be in {:?}, which {why}", at.display())
             } else {

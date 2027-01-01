@@ -12,6 +12,9 @@
 //! - The first instance is made with `FILE_FLAG_FIRST_PIPE_INSTANCE`: if
 //!   another program made a pipe of that name first (to catch the user's
 //!   commands), the server fails to start instead of sharing the name.
+//! - The client side speaks only to a pipe whose owner is the same user,
+//!   and lets the other end know who it is, never act as it: another
+//!   account can make a pipe of this name while the client is not running.
 //! - There is always an instance waiting while the server runs: the next
 //!   one is made before a connected one is handed over, so a client never
 //!   finds the name missing between two commands (which it would read as
@@ -19,12 +22,15 @@
 
 use std::fs::File;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
+};
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
@@ -70,7 +76,7 @@ impl PipeServer {
     }
 
     /// Waits for the next client and hands over its connection; the next
-    /// instance is waiting before it returns.
+    /// instance is waiting before it returns, also when it fails.
     ///
     /// # Errors
     ///
@@ -85,6 +91,10 @@ impl PipeServer {
             // A client that connected between the instance's making and
             // this call is connected all the same.
             if e.raw_os_error() != Some(i32::try_from(ERROR_PIPE_CONNECTED).unwrap_or(535)) {
+                // A client that connected and died before this call leaves
+                // the instance closing (`ERROR_NO_DATA`), and every later
+                // wait on it would answer the same: a new one takes over.
+                self.waiting = instance(&self.name, &self.sd, false)?;
                 return Err(e);
             }
         }
@@ -134,7 +144,8 @@ fn instance(name: &[u16], sd: &Descriptor, first: bool) -> io::Result<OwnedHandl
 ///
 /// # Errors
 ///
-/// The system's error; a pipe still busy after `wait` is
+/// The system's error; a pipe of another account's is
+/// `ErrorKind::PermissionDenied`; a pipe still busy after `wait` is
 /// `ErrorKind::TimedOut`.
 pub fn connect(name: &str, wait: Duration) -> io::Result<Option<File>> {
     let end = Instant::now() + wait;
@@ -143,9 +154,16 @@ pub fn connect(name: &str, wait: Duration) -> io::Result<Option<File>> {
         match std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(name)
         {
-            Ok(f) => return Ok(Some(f)),
+            Ok(f) if sid::owner_is_this_user(&f)? => return Ok(Some(f)),
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "another account's program holds the name of the control pipe",
+                ));
+            }
             Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND) => return Ok(None),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
                 let left = end.saturating_duration_since(Instant::now());
@@ -196,6 +214,53 @@ mod tests {
             assert_eq!(line, format!("got {i}\n"));
         }
         t.join().unwrap();
+    }
+
+    /// A command killed between its connection and the server's wait for it
+    /// left an instance on which every later wait failed: no command was
+    /// answered any more until the client was started again.
+    #[test]
+    fn a_client_that_died_before_the_wait_does_not_end_the_service() {
+        let n = name("died");
+        let mut server = PipeServer::bind(&n).unwrap();
+        drop(
+            connect(&n, Duration::from_secs(5))
+                .unwrap()
+                .expect("served"),
+        );
+        let first = server.accept();
+        println!("the wait after the death: {first:?}");
+        drop(first);
+        let t = std::thread::spawn(move || {
+            let mut c = server.accept().expect("a fresh instance waits");
+            let mut line = String::new();
+            BufReader::new(&c).read_line(&mut line).unwrap();
+            c.write_all(format!("got {line}").as_bytes()).unwrap();
+        });
+        let mut c = connect(&n, Duration::from_secs(5))
+            .unwrap()
+            .expect("served");
+        c.write_all(b"after\n").unwrap();
+        let mut line = String::new();
+        BufReader::new(&c).read_line(&mut line).unwrap();
+        assert_eq!(line, "got after\n");
+        t.join().unwrap();
+    }
+
+    /// A pipe of that name whose owner is not the user is not spoken to.
+    /// The group of administrators stands for another account here: a test
+    /// run by an administrator may give a pipe to it, and no other.
+    #[test]
+    fn a_pipe_of_another_owner_is_not_spoken_to() {
+        let n = name("other");
+        let sd = Descriptor::from_sddl("O:BAD:P(A;;GA;;;WD)").unwrap();
+        match instance(&sid::wide(&n), &sd, true) {
+            Ok(_theirs) => {
+                let e = connect(&n, Duration::from_secs(1)).unwrap_err();
+                assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+            }
+            Err(e) => println!("not run by an administrator ({e}): that scene is not run"),
+        }
     }
 
     #[test]

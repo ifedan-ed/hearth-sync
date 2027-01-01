@@ -53,7 +53,7 @@
 //! - While the repair fails, every call fails with it (it is tried again
 //!   at the next call): the engine never runs past a half-made swap.
 //! - Entries that are reparse points or on another volume are reported
-//!   as links or `Special` (`identity::from_windows`), so the engine skips
+//!   as links or placeholders (`identity::from_windows`), so the engine skips
 //!   them (3.9).
 
 pub(crate) mod names;
@@ -74,7 +74,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use hearth_sync_core::fs::{DirEntry, EntryKind, Fs, FsError, FsResult, Meta};
 use hearth_sync_core::names::{ENGINE_DIR, LocalName, LocalPath, TEMP_SUFFIX};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_DELETE_CHILD, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
 };
@@ -532,25 +532,14 @@ impl Fs for WindowsFs {
     fn may_write_in(&mut self, dir: &LocalPath) -> FsResult<bool> {
         let root = self.open_root()?;
         // The folder's effective rights for this process: opening it
-        // asking to add a file, add a folder and delete a child succeeds
-        // exactly when its ACL (and a read-only volume) allows all three.
-        // Nothing is written to find out.
+        // asking to add a file and a folder succeeds exactly when its ACL
+        // (and a read-only volume) allows both. The right to delete a child
+        // is not asked: Windows' ordinary "Modify" has it on each child
+        // instead. Nothing is written to find out.
         let first = Self::open_dir(root, &dir.0, false)?;
         drop(first);
-        match Self::open_dir(root, &dir.0, true).and_then(|_| {
-            let r = Self::open_dir(root, &dir.0, false)?;
-            nt::open(
-                Some(&r),
-                &[],
-                FILE_DELETE_CHILD,
-                Share::All,
-                Disposition::Open,
-                Kind::Folder,
-            )
-            .map(drop)
-            .map_err(Status::to_fs)
-        }) {
-            Ok(()) => Ok(true),
+        match Self::open_dir(root, &dir.0, true) {
+            Ok(_) => Ok(true),
             Err(FsError::PermissionDenied) => Ok(false),
             Err(e) => Err(e),
         }
@@ -640,6 +629,9 @@ impl Fs for WindowsFs {
         if Self::alias(&tdir, &tname)? {
             return Err(FsError::NameNotHoldable);
         }
+        if Self::alias(&fdir, &fname)? {
+            return Err(FsError::NotFound);
+        }
         // A download leaving the engine's temporary folder for its place
         // takes the permissions a file made there gets (finding 5).
         if in_tmp(from) && !in_tmp(to) {
@@ -715,6 +707,9 @@ impl Fs for WindowsFs {
 
     fn remove_empty_dir(&mut self, path: &LocalPath) -> FsResult<()> {
         let (parent, name) = self.parent_of(path, false)?;
+        if Self::alias(&parent, &name)? {
+            return Err(FsError::NotFound);
+        }
         let h = nt::open(
             Some(&parent),
             &name,
