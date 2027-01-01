@@ -400,6 +400,38 @@ fn a_file_in_use_is_reported_in_use() {
     assert_eq!(fs.read(&p(&["held"]), 0, 4).unwrap(), b"held");
 }
 
+/// A folder whose file a program has open cannot be renamed on Windows,
+/// whatever that program shares: in use, and nothing moved. Where the
+/// folder it would go to may not be written, the refusal is a right's.
+#[test]
+fn a_folder_with_a_file_open_in_it_is_in_use() {
+    let (d, mut fs) = scratch();
+    for dir in [&["top"][..], &["top", "sub"], &["closed"]] {
+        fs.mkdir(&p(dir)).unwrap();
+    }
+    write(&mut fs, &p(&["top", "sub", "open"]), b"open");
+    let root = d.path().join("root");
+    let held = std::fs::File::open(root.join(r"top\sub\open")).unwrap();
+    assert_eq!(
+        fs.rename_noreplace(&p(&["top"]), &p(&["moved"])),
+        Err(FsError::InUse)
+    );
+    assert!(fs.stat(&p(&["top", "sub", "open"])).unwrap().is_some());
+    assert_eq!(fs.stat(&p(&["moved"])).unwrap(), None);
+    drop(held);
+    // `S-1-1-0`: everyone, whatever the system's language.
+    let closed = root.join("closed");
+    let closed = closed.to_str().unwrap();
+    run("icacls", &[closed, "/deny", "*S-1-1-0:(WD,AD)"]);
+    assert_eq!(
+        fs.rename_noreplace(&p(&["top"]), &p(&["closed", "moved"])),
+        Err(FsError::PermissionDenied)
+    );
+    run("icacls", &[closed, "/remove:d", "*S-1-1-0"]);
+    fs.rename_noreplace(&p(&["top"]), &p(&["closed", "moved"]))
+        .unwrap();
+}
+
 #[test]
 fn hidden_and_system_files_are_listed_as_any_file() {
     let (d, mut fs) = scratch();

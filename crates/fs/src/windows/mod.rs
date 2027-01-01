@@ -655,6 +655,13 @@ impl Fs for WindowsFs {
         )
         .map_err(Status::to_fs)?;
         nt::rename(&h, &tdir, &tname, Replace::Never).map_err(|st| match st {
+            // A folder with a file open anywhere below it is refused as
+            // "access denied", the answer a missing right gets too. The
+            // right to remove its old name is in the handle, so where the
+            // folder it goes to may be written it is in use.
+            nt::ACCESS_DENIED if Self::is_folder(&h) && Self::takes_folders(&tdir) => {
+                FsError::InUse
+            }
             // A folder moved into itself or below itself.
             nt::INVALID_PARAMETER => FsError::Io("a folder cannot move into itself".into()),
             st => st.to_fs(),
@@ -755,6 +762,25 @@ impl Fs for WindowsFs {
 }
 
 impl WindowsFs {
+    /// Whether an open item is a folder.
+    fn is_folder(h: &OwnedHandle) -> bool {
+        nt::query::<nt::TagInfo>(h, nt::FILE_ATTRIBUTE_TAG_INFORMATION)
+            .is_ok_and(|t| t.file_attributes & nt::ATTR_DIRECTORY != 0)
+    }
+
+    /// Whether this process may make a folder in an open folder.
+    fn takes_folders(dir: &OwnedHandle) -> bool {
+        nt::open(
+            Some(dir),
+            &[],
+            FILE_ADD_SUBDIRECTORY,
+            Share::All,
+            Disposition::Open,
+            Kind::Folder,
+        )
+        .is_ok()
+    }
+
     /// Gives the file `name` in the open folder `dir` the access list a
     /// file made in the open folder `to` gets there (`nt::take_folders_inheritance`).
     fn inherit_in(dir: &OwnedHandle, name: &[u16], to: &OwnedHandle) -> Result<(), Status> {

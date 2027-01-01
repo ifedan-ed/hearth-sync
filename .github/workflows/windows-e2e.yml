@@ -4,7 +4,8 @@
 # did. Stages: basic (both ways, renames, moves, deletes, restarts),
 # conflict (both paused, changed on both, resumed), large (an upload
 # killed and resumed), kill (killed again and again while both write),
-# network (the line cut and held), signout.
+# inuse (files and a folder held open by a program while Hearth changes
+# them), network (the line cut and held), signout.
 #
 # Hearth is built from the public mirror of its main branch on a Linux
 # runner (its server program; the web app is not needed by these runs, so
@@ -16,6 +17,7 @@ name: windows-e2e
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 env:
@@ -121,7 +123,7 @@ jobs:
             --bin "$(winpath "$GITHUB_WORKSPACE/target/release/hearth-sync.exe")" \
             --work "$(winpath "$RUNNER_TEMP/e2e/work")" \
             --relay --files 300 --large-mib 64 --kills 6 --cuts 6 --settle-timeout 600 \
-            --stage basic --stage conflict --stage large --stage kill --stage network --stage signout \
+            --stage basic --stage conflict --stage large --stage inuse --stage kill --stage network --stage signout \
             || status=$?
           if [ "$status" != 0 ]; then
             echo "--- the server's log (last lines) ---"

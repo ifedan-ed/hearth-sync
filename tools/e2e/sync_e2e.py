@@ -105,9 +105,39 @@ def stream_content(ident, size, compressible):
         left -= n
 
 
+def open_to_read(path, movable=True):
+    """A file opened to be read. Python's own `open` on Windows does not
+    share deletion: while it lasts, no program can rename, replace or
+    remove the file, as with one open in Word. `movable` asks for an open
+    that lets them, as everywhere else, so that the script's looks at a
+    folder do not hold the client up."""
+    if os.name != "nt":
+        return open(path, "rb")
+    import _winapi
+    import msvcrt
+    share = 0x1 | 0x2 | (0x4 if movable else 0)  # READ, WRITE, DELETE
+    h = _winapi.CreateFile(path, _winapi.GENERIC_READ, share, 0, _winapi.OPEN_EXISTING, 0, 0)
+    return os.fdopen(msvcrt.open_osfhandle(h, os.O_RDONLY | os.O_BINARY), "rb")
+
+
+def person_moves(act, src, dst):
+    """A rename as a person makes it. Windows refuses to rename a folder
+    while any program has a file in it open (the client reading one it is
+    about to send, for instance), and Explorer then offers to try again:
+    so does this, for half a minute."""
+    deadline = time.time() + 30
+    while True:
+        try:
+            return act(src, dst)
+        except PermissionError:
+            if os.name != "nt" or time.time() > deadline:
+                raise
+            time.sleep(0.2)
+
+
 def file_sha(path):
     h = hashlib.sha256()
-    with open(path, "rb") as f:
+    with open_to_read(path) as f:
         while True:
             block = f.read(1 << 20)
             if not block:
@@ -833,7 +863,7 @@ class Run:
             tmp = os.path.join(self.work, "staging-%d" % threading.get_ident())
             with open(tmp, "wb") as f:
                 f.write(data)
-            os.replace(tmp, path)
+            person_moves(os.replace, tmp, path)
         return sha(data)
 
     def write(self, device, rel, size=None, in_place=None):
@@ -848,7 +878,7 @@ class Run:
         self.expected.made_folder(rel)
 
     def rename(self, device, src, dst):
-        os.rename(os.path.join(device.root, src), os.path.join(device.root, dst))
+        person_moves(os.rename, os.path.join(device.root, src), os.path.join(device.root, dst))
         self.act(device, "rename", src, dst)
         self.expected.moved(src, dst)
 
@@ -2054,6 +2084,50 @@ class Run:
             raise Failure("a ended during the network faults")
         log("network: %d faults, both folders hold exactly what was written; passed" % cuts)
 
+    def wait_listed_in_use(self, device, rel):
+        """Waits until `device` lists the item at `rel` as held open by
+        another program."""
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            s = device.status()
+            if s and any(p["path"] == rel.replace(os.sep, "/") and p["kind"] == "InUse" for p in s["problems"]):
+                return
+            time.sleep(1)
+        raise Failure("%s does not list %s as in use: %s" % (device.name, rel, (s or {}).get("problems")))
+
+    def stage_inuse(self, a, b):
+        """Windows: what Hearth sends for a file a program on b has open."""
+        size = self.args.large_mib << 20
+        rel = os.path.join("inuse", "open.bin")
+        at_b = os.path.join(b.root, rel)
+        log("inuse: a %d MiB file replaced on a while a program reads it on b" % self.args.large_mib)
+        first = self.write(a, rel, size=size, in_place=False)
+        self.settle([a, b])
+        with open_to_read(at_b) as f:
+            second = self.write(a, rel, size=size, in_place=False)
+            self.settle([a, b])
+            if sha(f.read()) != first:
+                raise Failure("the program on b no longer reads the file it opened")
+        log("inuse: the same, held as Word holds a document: b keeps the file it has")
+        with open_to_read(at_b, movable=False) as f:
+            self.write(a, rel, size=size, in_place=False)
+            self.wait_listed_in_use(b, rel)
+            if file_sha(at_b) != second or sha(f.read()) != second:
+                raise Failure("b's file changed while a program held it")
+        # Closing a file tells nobody: the next change beside it, or the
+        # hourly try, puts the new one in place.
+        self.write(a, os.path.join("inuse", "beside.txt"), size=100)
+        self.settle([a, b])
+        log("inuse: the folder moved on a while a program holds the file in it on b")
+        with open_to_read(at_b):
+            self.rename(a, "inuse", "inuse-moved")
+            self.wait_listed_in_use(b, "inuse")
+            if not os.path.exists(at_b):
+                raise Failure("b's file left its name while a program held it")
+        self.write(a, "after-inuse.txt", size=100)
+        self.settle([a, b])
+        log("inuse: passed")
+
     def stage_signout(self, a, b):
         log("signout: a signs out; its folder stays as it was, and b goes on")
         snap = self.settle([a, b])
@@ -2234,6 +2308,8 @@ class Run:
                 self.stage_diskfull(a, args.small_volume)
             if "clock" in stages:
                 self.stage_clock(a, os.path.abspath(args.clock_shim))
+            if "inuse" in stages:
+                self.stage_inuse(a, b)
             if "signout" in stages:
                 self.stage_signout(a, b)
             log("all stages passed: %s" % ", ".join(sorted(stages)))
@@ -2297,7 +2373,7 @@ def main():
                    help="a folder on disk; the script makes a folder of its own in it and removes only that")
     p.add_argument("--stage", action="append", default=[],
                    choices=["all", "bulk", "scale", "big", "soak", "basic", "conflict", "large", "kill", "network", "diskfull",
-                            "clock", "slowline", "signout"])
+                            "clock", "slowline", "inuse", "signout"])
     p.add_argument("--files", type=int, default=3000, help="files in the basic stage")
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--large-mib", type=int, default=192, help="the large file's size")

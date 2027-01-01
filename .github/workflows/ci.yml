@@ -28,6 +28,11 @@ jobs:
         run: python3 tools/e2e/soak_tools_test.py
       - name: Toolchain
         run: rustup show active-toolchain
+      # Short (8.3) names on, as the system drive has them by default: a
+      # test of crates/fs needs them.
+      - name: Short names on
+        if: matrix.os == 'windows-latest'
+        run: fsutil 8dot3name set 0
       - name: Formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all --check
