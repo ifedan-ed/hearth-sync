@@ -116,6 +116,97 @@ A hint is never a fact: the engine reads the folder. The watcher needs
 `/proc` mounted (a folder that is already open is watched through
 `/proc/self/fd`).
 
+## crates/fs on Windows
+
+`WindowsFs` is the core's `Fs` on an NTFS folder, `windows::Watcher` its
+hints. What it keeps, beside what the Linux layer keeps:
+
+- Every item is reached by one name relative to an open folder, through
+  the system's own calls (`NtCreateFile` with a root handle), never by a
+  whole path. A reparse point (a symbolic link, a junction, a mount
+  point) or another volume on the way ends the walk as "not a folder";
+  at the last name it is reported as a link or `Special` and never
+  followed. No path is rewritten by Win32 (device names, trailing dots
+  and spaces) or limited to 260 units; the system's own limit of a whole
+  path (32,767 units) answers as a name the volume cannot hold.
+- The root is one folder, held open sharing everything (the person can
+  still move or remove it): another folder at its path, or the folder
+  being removed, answers `RootUnavailable` until `write_marker` or
+  `look_again`, as on Linux.
+- The engine's swap is `windows::swap` (docs/core-design.md, "The swap
+  on Windows"), and the engine's temporary folder is repaired before the
+  first call. Only NTFS (or a volume that measures the same) is accepted
+  by the probe.
+- Names the engine makes are names every Windows program can open: `CON`,
+  `CONIN$`, `name.`, `name `, `a:b` and the like are refused
+  (`NameNotHoldable`, listed). Names compare as NTFS compares them (case
+  folded, two Unicode forms two names) and keep their case. Names are
+  WTF-8 to the engine. A folder made case-sensitive
+  (`fsutil file setCaseSensitiveInfo`) is still opened case-insensitively,
+  as the probe measured the volume: two names there that differ in case
+  are one to the engine.
+- Short (8.3) names: NTFS opens an item by its short name too
+  (`REPORT~1.TXT` for "Report for 2026.txt"). A name the engine asks for
+  that reaches an item only as its short name is nothing to the engine
+  (`stat` none, a read `NotFound`, a folder not entered) and cannot be
+  made (`NameNotHoldable`, listed): the engine knows items by their long
+  names. A watcher record that carries a short name is read as the long
+  names; where that cannot be done, everything is scanned.
+- Deep paths are made: a path is reached one name at a time, so the
+  engine syncs a tree whose whole Win32 path passes 260 units (Hearth's
+  paths can). Explorer and programs without Windows' long-path setting
+  cannot open what lies deeper than that; the person meets "the path is
+  too long" there, as with any deep tree on Windows. A file deeper than
+  the system's own limit (32,767 units for the whole path) is refused as
+  a name the volume cannot hold, and listed.
+- A download takes the access list a file made in its folder gets there,
+  before it takes its name: a folder whose list the person narrowed keeps
+  its files narrowed.
+- A file another program holds without sharing what the engine needs
+  (a read, a write, the swap's deletion), or a byte range it locked, is
+  `InUse`; the engine tries it again (3.10).
+- `may_write_in` opens the folder asking to add a file, add a folder and
+  delete a child: the folder's ACL and a read-only volume answer, and
+  nothing is written.
+- `set_meta` sets the modification time (100 ns steps); there is no
+  execute bit. Hidden and system files sync as any file; the attribute is
+  not carried. `.hearthsync` is made hidden.
+- Reparse points that are not links (cloud-file placeholders, dedup,
+  WOF compression) are `Special` and skipped.
+- The watcher is one `ReadDirectoryChangesW` on the root for the whole
+  tree, read into 64 KiB: no per-folder watches, so `Limit` and
+  `Unwatched` are never told; a batch the system lost is `Overflow` at
+  once; a folder renamed in the quiet period carries its hints; the root
+  removed is told at once, moved within `root_check`.
+
+## The host on Windows
+
+The client (crates/cli) is the same program on Windows; what differs is
+in one module, `system`, and Windows' own calls are in crates/system
+(the only place they need `unsafe`):
+
+- The home is `%LOCALAPPDATA%\hearth-sync` unless `--home` names one.
+  A home the client makes gets an access list with the user alone
+  (protected, inherited by every file in it). `connect` and `run` refuse
+  a home whose list lets another account in (besides `SYSTEM` and
+  `Administrators`, who can read anything on the computer, as root can),
+  naming that account; the token's file is checked the same way when it
+  is read.
+- Commands reach the running client over a named pipe,
+  `\\.\pipe\hearth-sync-<the home's folder name>-<FNV-1a of the home's
+  path>` (the name hearth-native's desktop app computes). Every instance
+  of it carries a descriptor that admits the user alone, refuses clients
+  on other computers, and the first is made so that a pipe of that name
+  made first by another program stops the client from starting rather
+  than sharing the name. A connection is served on a thread of its own.
+- The stop: Ctrl-C, Ctrl-Break, the console closed, signing out and
+  shutting down, as SIGINT and SIGTERM on Linux; a second one ends the
+  process at once.
+- The boot clock is the interrupt time (sleep included); the boot's id
+  is the system's count of boots.
+- The browser is opened through Explorer; the device's name is the
+  computer's name.
+
 ## crates/remote: Hearth over HTTP
 
 `HttpRemote` is the core's `Remote`: one method, one request of the
@@ -312,7 +403,10 @@ state database: crates/cli/src/host/tests.rs.
 
 ## Not built
 
-- macOS and Windows.
+- macOS.
+- On Windows: a symbolic link's target in the problem list (shown empty);
+  flushing many files in parallel (one after another today); the token
+  in Credential Manager (the file is the one store).
 - Mirroring a read-only share as read-only modes on disk.
 - Noticing a network change (the client finds a dead connection by its
   time-outs).

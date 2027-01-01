@@ -143,16 +143,15 @@ impl Received {
     /// Writes the set (see the module's invariants).
     pub(crate) fn save(&self) -> std::io::Result<()> {
         use std::io::Write as _;
-        use std::os::unix::fs::OpenOptionsExt as _;
         let tmp = self.file.with_file_name(FILE_TMP);
-        let mut f = std::fs::OpenOptions::new()
+        let mut f = crate::system::private_file()
             .create(true)
             .truncate(true)
             .write(true)
-            .mode(0o600)
             .open(&tmp)?;
         f.write_all(&serde_json::to_vec(&self.nodes).map_err(std::io::Error::other)?)?;
         f.sync_all()?;
+        drop(f);
         std::fs::rename(&tmp, &self.file)
     }
 }

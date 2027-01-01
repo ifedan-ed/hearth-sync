@@ -1781,6 +1781,111 @@ only, and the core's name test made exact. Tests: cli 55 passed (new:
 and fmt clean; hearth-native's desktop end-to-end run checks both
 computers list the copy.
 
+## 2026-12-15: Windows: the swap, the file layer and the watcher (branch windows)
+
+Built against the contract at the `CONTRACT` pin (unchanged). The order
+of hearth-native's docs/plans/desktop.md (ask 5): the swap decision, the
+file layer, then the host's pipe and the end-to-end run.
+
+- The swap (docs/core-design.md, "The swap on Windows";
+  docs/decisions.md, 2026-12-15): a hard link of the replaced file to the
+  temporary name and a POSIX replace, with the person's file held asking
+  for deletion first; a repair of the engine's temporary folder at the
+  first call. `crates/fs/src/windows/{nt,swap}.rs`.
+- For the owners of the core (a public type of the core changed):
+  `volume::Moved::NotAsked` and `volume::WINDOWS_EXCHANGE_NOT_ASKED` are
+  gone; `VolumeRules::from_facts` refuses a swap or a no-replace rename
+  not measured (before, a swap not measured let a volume start), with
+  words for Windows' FAT and exFAT; `expected::ntfs()` measures the swap.
+  Tests: `volume::tests` (two refusals and `ntfs_swaps`).
+- `WindowsFs` (`crates/fs/src/windows/mod.rs`): every call one name
+  relative to an open folder; names Win32 cannot reach never made;
+  WTF-8 names; one conversion into `Meta` with the probe
+  (`identity::from_windows`). `windows::Watcher` on
+  `ReadDirectoryChangesW`. The hints' types moved to `crate::watch`
+  (`linux::watch` re-exports them).
+- Proved on GitHub's Windows runner (NTFS), workflow `windows` run
+  49480292210 on 3e8e84a: 41 passed (the swap's 15: each file whole with
+  its identity, 500 swaps while a reader looked at `b` 8,115 times and
+  never found it missing or partial, `InUse` with nothing moved for a
+  holder without shared deletion of either file, a holder with shared
+  deletion keeping the old file and its later save landing under the
+  temporary name, a scanner's short hold waited out and a long one
+  `InUse`, read-only refused, a process killed after each of the three
+  steps repaired to before or after, a kill after the link followed by a
+  save over the person's file; `WindowsFs`' 17; the watcher's 7; the
+  names' 3), the probe's real-disk tests (NTFS measured to swap, every
+  fact as expected), the identity tests (30), the core's volume tests
+  (35). Lints clean for Windows.
+- Not tested: a power cut (no runner can cut power; NTFS's log replays a
+  prefix, which the same repair covers); FAT, exFAT and a network share
+  (the refusal is the rules' test, not a real disk's); ReFS.
+- The second reading (docs/reviews/2026-12-15-windows.md) did not
+  approve: finding 1 blocked (a file put at the person's name during the
+  swap would lose it). All seven are fixed or answered in
+  docs/reviews/2026-12-15-windows-answers.md, each with its test on the
+  runner; the re-reading is asked for.
+- The host on Windows (piece 3): crates/system (new; Windows only: the
+  control pipe with a descriptor for the user alone and no remote
+  clients, the home's access list made and checked, the console's stop,
+  the boot clock and boot number); crates/cli builds on Windows (its
+  `system` module holds what differs; the pipe's name is the desktop
+  app's `link::pipe_name`); the token's file on Windows
+  (crates/remote/src/token_file.rs). docs/client.md, "The host on
+  Windows".
+- End to end on Windows (piece 4): .github/workflows/windows-e2e.yml.
+  Hearth built from the public mirror of its main (0d6ac0c8) on a Linux
+  runner; on the Windows runner the server, PostgreSQL 18 and Redis run
+  in WSL, and tools/e2e/sync_e2e.py (now runnable on Windows, with a new
+  `signout` stage) drives two Windows devices: run 49494457082 passed
+  basic (300 files and two upload sessions up, a tree back, churn,
+  renames and moves of a whole folder, restarts), conflict (both paused,
+  edited on both, resumed: both versions kept, 2 conflict copies), large
+  (a 64 MiB upload killed at 22 MiB, resumed with 42 MiB), kill (6 kills
+  while both wrote), network (6 cuts and stalls of a's line), signout.
+- Tests on the runner (run 49494456983 and the lint run after it): crates/fs 48
+  passed (the review's regressions among them), identity 30, probe 6,
+  core volume 35, system 8, remote 78, cli 55.
+- Found on the way, in crates/remote (another owner's): the test
+  `r28_a_wait_across_a_rotation_is_asked_anew_with_the_new_token` failed
+  on Windows every time: it checked the order in which two requests
+  reached the server, and the first goes out on a thread of its own,
+  slower on Windows than the rotation and the second wait. The test now
+  waits until the first has reached the server; the client is unchanged.
+  It had never run on Windows: main's Windows CI stopped at a clippy
+  error in crates/fs/src/identity.rs (fixed here).
+- Next: the re-reading; then hearth-native: its live test
+  (core/crates/desktop/tests/live.rs) on Windows against the real host
+  and a throwaway Hearth, and the MSIX with the real service in place of
+  the stand-in, once this branch is on main (HEARTH_SYNC_REV).
+- Where it stands at the hand-over (2026-12-15, the owner changes; the
+  branch is pushed as it is, unfinished):
+  - Review answers: docs/reviews/2026-12-15-windows-answers.md answers
+    all seven findings; the re-reading has NOT been asked for yet.
+  - Runner proof: every test passed on the Windows runner (run
+    49496847849: fs 48, identity 30, probe 6, core volume 35, system 8,
+    remote 78, cli 55); the Windows lints had not run in that round (the
+    short-name step stopped them). The next round (49520669644) ran the
+    lints and found one, an item after statements in
+    crates/fs/src/windows/nt.rs (`take_folders_inheritance`); fixed in the
+    last commit but NOT yet run: a cross-check of crates/fs and
+    crates/system for Windows (Dell, `--target x86_64-pc-windows-msvc`)
+    was stopped unfinished, and lints after crates/fs (system, remote,
+    cli) have not been seen on Windows since. Linux: workspace clippy
+    clean and cli, remote, fs, system tests pass on the bench machine at a62ba4e.
+  - windows-e2e: ran and passed twice (runs 49494457082 and 49496847743:
+    basic, conflict with pause and resume, large, kill, network, signout,
+    two Windows devices against a throwaway Hearth in WSL). A third run
+    (round ci-core-665d46f8) was under way at the hand-over.
+  - Left: one more Windows round (lints of all five crates, tests, e2e);
+    then ask for the re-reading; merge; then hearth-native's live test
+    and MSIX on Windows against the real host (piece 5, not begun:
+    live.rs is `#![cfg(unix)]`, reads the control socket raw once, and
+    calls `python3`; HEARTH_SYNC_REV must name a main commit with this
+    branch). Hearth's docs/todo.md and docs/sync.md state line are not
+    yet updated for this branch.
+- Not merged: waits for the re-reading (AGENTS.md).
+
 ## 2026-12-15: the desktop host (branch desktop-host)
 
 What Hearth Desktop (hearth-native, docs/plans/desktop.md, asks 1, 3, 4

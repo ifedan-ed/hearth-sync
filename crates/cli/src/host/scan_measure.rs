@@ -27,7 +27,7 @@ struct Ran {
 
 struct Bench {
     engine: Engine<SqliteStore>,
-    disk: LinuxFs,
+    disk: SystemFs,
     hearth: FakeRemote,
     clock: SystemClock,
     random: SeededRandom,
@@ -120,7 +120,7 @@ fn what_a_walk_and_held_deletes_cost_on_a_large_tree() {
     let store = SqliteStore::open(&scratch.path().join("state.db")).unwrap();
     let mut b = Bench {
         engine: Engine::new(store, config).unwrap(),
-        disk: LinuxFs::new(&root).unwrap(),
+        disk: SystemFs::new(&root).unwrap(),
         hearth: FakeRemote::new(),
         clock: SystemClock::new(),
         random: SeededRandom(1),

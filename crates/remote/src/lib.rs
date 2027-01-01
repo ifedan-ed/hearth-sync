@@ -42,7 +42,7 @@ mod grant;
 mod http;
 mod pace;
 mod token;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod token_file;
 mod wire;
 
@@ -53,5 +53,5 @@ pub use client::{HttpRemote, WaitGate, user_agent};
 pub use grant::{Approval, Connected, Grant, GrantError, Poll, SignIn};
 pub use http::{AddressError, Origin};
 pub use token::{StoredToken, TokenStore, TokenStoreError, is_sync_token};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub use token_file::FileTokenStore;

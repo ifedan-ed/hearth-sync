@@ -1,0 +1,34 @@
+[package]
+name = "hearth-sync-system"
+description = "The host's calls of Windows that std does not offer: the control pipe, private folders, the console's stop, the boot clock"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Windows only; on other systems the crate is empty (the Unix host needs
+# none of it: std and rustix have what it asks).
+[target.'cfg(windows)'.dependencies]
+# The named pipe with its security descriptor, a folder's and a file's
+# access list read and set, the console's stop events, the process's
+# user, the boot clock and the boot's number.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# Scratch folders for the tests.
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -26,5 +26,14 @@ getrandom = "0.3"
 # base64url without padding, for the verifier and the challenge.
 base64 = "0.22"
 
+# Windows: the token file's access list read, so a file others may read
+# is refused (crates/system).
+[target.'cfg(windows)'.dependencies]
+hearth-sync-system = { path = "../system" }
+
+[target.'cfg(windows)'.dev-dependencies]
+# A scratch folder for the Windows test of the token's file.
+tempfile = "3"
+
 [lints]
 workspace = true

@@ -402,6 +402,7 @@ dependencies = [
  "hearth-sync-fs",
  "hearth-sync-remote",
  "hearth-sync-store",
+ "hearth-sync-system",
  "rustix",
  "serde",
  "serde_json",
@@ -452,9 +453,11 @@ dependencies = [
  "getrandom 0.3.4",
  "hearth-sync-chunk",
  "hearth-sync-core",
+ "hearth-sync-system",
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "ureq",
 ]
 
@@ -474,6 +477,14 @@ version = "0.0.0"
 dependencies = [
  "hearth-sync-core",
  "rusqlite",
+]
+
+[[package]]
+name = "hearth-sync-system"
+version = "0.0.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

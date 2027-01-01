@@ -590,15 +590,19 @@ impl VolumeRules {
                     .into(),
             });
         }
+        // Every file layer asks both (Windows' swap since 2026-12-15:
+        // docs/core-design.md, "The swap on Windows"), so one not measured
+        // is refused like any fact the rules need.
         for (fact, call) in [
             ("rename_noreplace", &f.rename_noreplace),
             ("exchange", &f.exchange),
         ] {
-            if *call == Fact::Measured(false) {
+            if !*needed(fact, call)? {
                 return Err(Unsupported {
                     fact,
                     why: "not available on this volume, and the engine never replaces a file \
-                          without it"
+                          without it. On Windows, sync needs a folder on an NTFS drive: FAT, \
+                          exFAT and most network shares cannot keep the replaced file safe"
                         .into(),
                 });
             }
@@ -814,8 +818,6 @@ pub enum Moved {
     Taken,
     /// The volume does not offer the call.
     NotAvailable,
-    /// This layer cannot ask it safely, with the reason.
-    NotAsked(String),
 }
 
 /// The calls the probe asks its questions through: a scratch folder of
@@ -1207,7 +1209,6 @@ fn rename_noreplace(disk: &mut impl ProbeDisk) -> Result<Fact<bool>, ProbeError>
         }
         // Done onto a taken name: the call replaced, which is no refusal.
         Moved::Done | Moved::NotAvailable => Fact::Measured(false),
-        Moved::NotAsked(why) => Fact::NotMeasured(why),
     };
     for name in ["nr-a", "nr-b", "nr-c"] {
         if disk.look(name)?.is_some() {
@@ -1230,7 +1231,6 @@ fn exchange(disk: &mut impl ProbeDisk) -> Result<Fact<bool>, ProbeError> {
                 && disk.look("ex-b")?.map(|m| m.file_id) == Some(a),
         ),
         Moved::Taken | Moved::NotAvailable => Fact::Measured(false),
-        Moved::NotAsked(why) => Fact::NotMeasured(why),
     };
     disk.remove("ex-a")?;
     disk.remove("ex-b")?;
@@ -1416,15 +1416,10 @@ pub mod expected {
             }),
             time_grain_ns: Fact::Measured(100),
             rename_noreplace: Fact::Measured(true),
-            exchange: Fact::NotMeasured(super::WINDOWS_EXCHANGE_NOT_ASKED.into()),
+            exchange: Fact::Measured(true),
         }
     }
 }
-
-/// Why the Windows layer does not ask the swap (`expected::ntfs`, and the
-/// real disk's `ProbeDisk::exchange` there).
-pub const WINDOWS_EXCHANGE_NOT_ASKED: &str = "Windows has no atomic swap of two names, and no layer of this engine has chosen the call \
-     that stands for it yet";
 
 #[cfg(test)]
 mod tests;

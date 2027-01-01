@@ -1827,7 +1827,7 @@ or sends it):
 | `births` | a file and a folder renamed and written into, then a modification time set an hour after and a day before the birth time | kept, never moves | kept, pulled back to an earlier time set | kept, never moves |
 | `numbers` | stable through a rename; a freed number back at once, `REUSE_TRIES` (4) tries each for a file and a folder | stable, seen | stable, not seen in 4 | stable, not seen in 4 |
 | `time_grain_ns` | 1,700,000,001.987654321 s set and read back | 1 | 1 | 100 |
-| `rename_noreplace`, `exchange` | `renameat2` flags (Linux), `renameatx_np` `RENAME_EXCL`/`RENAME_SWAP` (macOS), `MoveFileExW` without replacing (Windows) | both | both | no-replace; swap not measured |
+| `rename_noreplace`, `exchange` | `renameat2` flags (Linux), `renameatx_np` `RENAME_EXCL`/`RENAME_SWAP` (macOS), `MoveFileExW` without replacing and the Windows layer's own swap ("The swap on Windows" below) | both | both | both |
 
 ext2 with 128-byte inodes (the volume without birth times the tests use)
 answers as ext4 with births not kept and a grain of a second. The
@@ -1861,18 +1861,109 @@ moved anywhere but to an earlier one set), a number changed by a rename,
 and a no-replace rename or a swap measured as not available (the
 engine's download guarantees rest on both; docs/decisions.md).
 
-A swap not measured is no refusal, and that is Windows today: Windows
-has no atomic swap of two names, and no file layer of this engine has
-chosen the call that is to stand for it, so the probe does not ask and
-`from_facts` lets an NTFS volume start (no rule reads the fact; the call
-is the layer's). That start is not a measured guarantee: the engine's
-replace of a file by a download (`Fs::exchange`: the old file ends under
-the temporary name and is examined there, I2, R24) rests on a call that
-does not exist yet on Windows. An open item for the Windows file layer:
-it chooses that call, proves on NTFS that it keeps the replaced file
-whole under the temporary name with nothing visible half done, and the
-probe then measures it (a `true` the rule accepts, a `false` that stops
-the volume), before any Windows client runs.
+A swap or a no-replace rename not measured is refused like any fact the
+rules need, and one measured as not available refuses the volume with
+the words "On Windows, sync needs a folder on an NTFS drive: FAT, exFAT
+and most network shares cannot keep the replaced file safe" (until
+2026-12-15 a swap not measured let an NTFS volume start, because no
+Windows layer had chosen its call).
+
+### The swap on Windows
+
+Windows has no call that swaps two names. The engine's replace of a
+file by a download (`Fs::exchange` of the temporary file `a`, holding
+the download N, and the person's file `b`, holding O) is built on
+Windows from three calls of the system's file layer, each on an open
+handle and a name relative to an open folder (crates/fs, module
+`windows::swap`):
+
+0. `a` is opened (an antivirus scanner's short hold of the fresh
+   download waited out here, at most half a second), and given the
+   access list a file made in `b`'s folder gets there (a download made in
+   the temporary folder would otherwise carry that folder's).
+1. `a` is renamed to its swap name `x` (`a` + `.swapping`), never
+   replacing: x = N, a free, b = O.
+   Then `b` is opened asking for deletion and sharing read and write but
+   not deletion, and held to the end of step 2. A program that holds the
+   file without sharing deletion (Word with a document open) makes this
+   open fail at once with a sharing violation: `InUse`, step 1 undone,
+   nothing moved. While it is held, no program can rename, remove or
+   replace `b` (each needs deletion of its name), so the file step 3
+   takes the name from is the one looked at; a program that holds it
+   sharing deletion goes on reading and writing it. A read-only `b` is
+   refused here (`PermissionDenied`).
+2. O is given the second name `a`, a hard link (`FileLinkInformationEx`):
+   x = N, a = b = O. The hold of `b` ends (a POSIX replace of a file held
+   without shared deletion is refused, ours included).
+3. `x` is renamed onto `b` with `FILE_RENAME_FLAG_REPLACE_IF_EXISTS |
+   FILE_RENAME_FLAG_POSIX_SEMANTICS` (`FileRenameInformationEx`): one
+   step of NTFS's own log takes the name over. a = O, b = N.
+
+The end is what an atomic swap gives: each file keeps its identity
+(file id), content and times; only the names changed hands. `b` names a
+whole file at every instant (O until step 3, N after), which is what I4
+and the person need. One moment is not closed: between the end of the
+hold and step 3, one call, a program could put another file at `b`
+(rename it there, or save by "old away, new in"), and that file would
+lose the name to the download with no copy. Linux's `RENAME_EXCHANGE`
+has no such moment (it takes whatever is at `b` and leaves it under the
+temporary name). Until the review of 2026-12-15 the hold shared
+deletion and the window was the whole call (finding 1). What differs from Linux's `RENAME_EXCHANGE` is
+only the engine's own temporary name `a`, which is free between steps
+1 and 2 (N is then at `x`); the engine never looks at it inside the
+call, and the repair below makes sure it never meets that state after a
+death.
+
+A program that held O sharing deletion keeps its open file through the
+swap, and what it writes lands in O, now at `a`, which the engine
+examines (I2): a save made while the download came in becomes a
+conflict copy, as on Linux.
+
+Every failure inside the call is undone before it returns (step 2's:
+`x` back to `a`; step 3's: the link at `a`, checked to be O by its file
+id, removed, then `x` back to `a`), so `InUse`, `PermissionDenied` and
+the rest mean "nothing moved", as the engine assumes. A sharing
+violation on the engine's own file `a` (an antivirus scanner opens a
+file just written for a few milliseconds, without sharing deletion) is
+waited out for at most half a second; one on the person's file is
+reported at once and left to the engine's backoff (3.10).
+
+A process killed between two steps, or an undoing that failed, leaves
+the swap name. `swap::repair`, run on the engine's temporary folder
+before any other call of the file layer (and before the next call after
+a failed undoing), puts each one back:
+
+| Found | State | Repair | Then |
+| --- | --- | --- | --- |
+| `x`, nothing at `a` | after step 1 | `x` back to `a` | before the swap |
+| `x`, a file at `a` with another name too | after step 2 | the link at `a` removed (the file keeps its other name), `x` back to `a` | before the swap |
+| `x`, a file at `a` with no other name | after step 2, and the person replaced or removed `b` since | `x` (the download: the engine's own bytes) removed; `a` stays | after the swap |
+
+"Before the swap" is what the engine's recovery of a `Swapping`
+operation reads as "not swapped" (its download at the temporary name,
+by its file id) and takes up again; "after the swap" is what it reads
+as swapped, and the file at `a` is examined (`Engine::download_in_window`). A
+power cut is a kill whose last steps may also be undone by the volume:
+NTFS's log replays a prefix of the metadata operations, so the folder
+is in one of the states above, which the same repair handles; this is
+the documented behaviour of NTFS's log and is not tested (no runner can
+cut power).
+
+Where it does not work, the probe measures the swap as not available
+and the volume is refused: FAT and exFAT have no hard links; a network
+share, or ReFS before hard links, may refuse the link or the POSIX
+rename (Windows 10 1809 is the first with POSIX rename on NTFS). A
+non-atomic fallback (rename `b` away, then `a` to `b`) would leave `b`
+missing for a moment and missing for good after a death at the wrong
+instant; no fallback is offered, as Dropbox and OneDrive also require
+NTFS. Proved on the GitHub runner's NTFS by `windows::tests` in
+crates/fs: each file whole with its identity; 500 swaps with a reader
+that never found `b` missing or partial; `InUse` with nothing moved for
+a holder without shared deletion of either file; a holder with shared
+deletion keeping the old file; a scanner's short hold waited out; a
+read-only target refused; a process killed after each step and repaired
+to before or after; a kill after step 2 followed by the person's save
+over `b`.
 
 The constants `VolumeRules::LINUX`, `MACOS`, `WINDOWS` stay as what the
 tests compare built rules with, and as what the test kit's volumes are
@@ -1949,7 +2040,7 @@ links, never through them).
 | `sync_file` | The file's content and metadata on stable storage when it returns: `fsync`, `F_FULLFSYNC` on Apple systems, `FlushFileBuffers`. A failure is reported, never swallowed. |
 | `sync_dir` | The folder's entries on stable storage (nothing to do where the system has no such call). |
 | `rename_noreplace` | Atomic. `Exists` when the target name is taken, under whatever the volume holds as the same name. Works for files and folders, between any two folders under the root (the holding area included). `NotFound` when the source or the target's folder is missing. The engine never asks it to rename an item onto another spelling of its own name; it goes through a temp name for that. |
-| `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. |
+| `exchange` | Swaps two existing files atomically: at no instant is either name missing, and each file keeps its identity (`file_id`), content and metadata; only the names change hands. The engine tells the replaced file from the new one by identity afterwards. The engine calls it with its own temporary file as the first name only; on Windows that name alone is free for a moment inside the call ("The swap on Windows"). |
 | `mkdir`, `remove_empty_dir` | One level. `Exists`; `NotEmpty`; `NotFound`. A new folder is committed with the folder it is in, and a removal with the folder it left: the engine flushes that folder (`sync_dir`) before it records the new folder (E33) or forgets the removed one's node, so `sync_dir` must make both durable. |
 | `remove_temp` | Unlinks one file under `.hearthsync/tmp` or with a `.hearthtmp` name. An implementation refuses any other path (the test kit's fake asserts it). The engine flushes the folder (`sync_dir`) before the operation that named the file leaves the journal (E29), so `sync_dir` must make a removal durable too. |
 | `move_to_system_trash` | Moves one examined file from the engine's temporary name (`temp`, under `.hearthsync/tmp` or a `.hearthtmp` name; any other path refused) into the computer's own trash, recording `original`, its real path, so the trash shows its real name and folder and Restore puts it back there (freedesktop.org `.trashinfo`; the place macOS and Windows record). Moved, never copied: by a rename on its own volume that replaces nothing in the trash. Durable on return (the trash's record and the file in it flushed, the folder it left flushed). On any error the file is still at `temp`. Never a permanent delete: no trash for the place, or a system that would delete instead of trashing, is `NoTrash` with nothing moved. Returns where the file went (`TrashPlace`, for the person). Any renaming a system needs for the trash to show the real name is the implementation's own. |

@@ -13,6 +13,9 @@ members = [
     "crates/core",
     "crates/store",
     "crates/fs",
+    # Windows' calls the host needs that std lacks (the control pipe,
+    # private folders, the console's stop, the boot clock); empty elsewhere.
+    "crates/system",
     "crates/remote",
     "crates/model",
     "crates/sim",
