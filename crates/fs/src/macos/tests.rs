@@ -259,7 +259,13 @@ fn a_file_made_at_once_in_a_new_tree_is_hinted() {
 
 /// A watcher of `root` whose every event comes with the time it was told,
 /// and whose thread is held at its first one until the sender is used.
-fn timed(root: &Path) -> (Watcher, mpsc::Receiver<(Instant, WatchEvent)>, mpsc::Sender<()>) {
+fn timed(
+    root: &Path,
+) -> (
+    Watcher,
+    mpsc::Receiver<(Instant, WatchEvent)>,
+    mpsc::Sender<()>,
+) {
     std::fs::create_dir_all(root.join("held")).unwrap();
     let (tx, rx) = mpsc::channel();
     let (release, held) = mpsc::channel::<()>();

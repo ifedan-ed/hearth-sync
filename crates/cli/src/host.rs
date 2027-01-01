@@ -1672,10 +1672,7 @@ impl<S: Store> Host<S> {
         } else {
             (
                 State::Stopped,
-                Some(words_at(
-                    &self.settings.root,
-                    &PauseReason::RootUnavailable,
-                )),
+                Some(words_at(&self.settings.root, &PauseReason::RootUnavailable)),
                 Some(StopKind::RootUnavailable),
             )
         };
