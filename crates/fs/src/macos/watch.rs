@@ -25,8 +25,8 @@
 //!   below it. A hint for a path nothing stands at is read at the nearest
 //!   folder the engine knows above it.
 //! - Where the system says that it lost changes or put those below a
-//!   folder together into one, or names a folder outside the root,
-//!   `Overflow` is told at once. The stream was never off, so the scan it
+//!   folder together into one, names a folder outside the root, or says
+//!   that the root went away and it is back, `Overflow` is told at once. The stream was never off, so the scan it
 //!   asks for and the hints that follow leave no gap.
 //! - The engine's own folder `.hearthsync` at the root is never hinted:
 //!   its temporary files are not the person's.
@@ -189,6 +189,9 @@ impl State {
                 if !self.root_is_there() {
                     return Flow::Lost;
                 }
+                // It was away and is back: what was changed in it
+                // meanwhile had another path, and was not told.
+                lost = true;
                 continue;
             }
             if change.flags & (events::MUST_SCAN_SUB_DIRS | events::DROPPED) != 0 {
@@ -337,10 +340,11 @@ mod tests {
         assert_eq!(s.take(&batch), Flow::Go);
         let due = s.pending.take_due(&s.timing);
         assert_eq!(due, vec![p(&["disks"]), p(&["gone"]), p(&["plain"])]);
-        // The root is where it was: a change on its path is nothing.
+        assert_eq!(*told.lock().unwrap(), Vec::new());
+        // The root went away and is back: everything is scanned.
         let root = change(&s, "", events::ROOT_CHANGED);
         assert_eq!(s.take(&[root]), Flow::Go);
-        assert!(told.lock().unwrap().is_empty());
+        assert_eq!(*told.lock().unwrap(), vec![WatchEvent::Overflow]);
     }
 
     /// A folder above the root renamed, and the link the person's path

@@ -8,10 +8,11 @@
 //! `unix::tests`.
 #![allow(clippy::disallowed_methods)]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hearth_sync_core::fs::{EntryKind, Fs, FsError};
 use hearth_sync_core::names::{LocalName, LocalPath};
@@ -256,37 +257,90 @@ fn a_file_made_at_once_in_a_new_tree_is_hinted() {
     drop(held.watcher);
 }
 
+/// A watcher of `root` whose every event comes with the time it was told,
+/// and whose thread is held at its first one until the sender is used.
+fn timed(root: &Path) -> (Watcher, mpsc::Receiver<(Instant, WatchEvent)>, mpsc::Sender<()>) {
+    std::fs::create_dir_all(root.join("held")).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let (release, held) = mpsc::channel::<()>();
+    let mut first = true;
+    let sink = Box::new(move |e| {
+        let _ = tx.send((Instant::now(), e));
+        if std::mem::take(&mut first) {
+            let _ = held.recv();
+        }
+    });
+    let w = Watcher::start(root, fast(), sink).unwrap();
+    std::fs::write(root.join("held/first"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    (w, rx, release)
+}
+
+/// The Hearth folder moved away with the folder above it, changed there,
+/// and moved back before the watcher looks: the change had a path that is
+/// not watched, so everything is scanned.
+#[test]
+fn a_root_that_went_away_and_came_back_is_scanned() {
+    let d = tempfile::tempdir().unwrap();
+    let (work, away) = (d.path().join("work"), d.path().join("away"));
+    std::fs::create_dir_all(work.join("root/a")).unwrap();
+    let (w, rx, release) = timed(&work.join("root"));
+    std::fs::rename(&work, &away).unwrap();
+    std::fs::write(away.join("root/a/f"), b"x").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::rename(&away, &work).unwrap();
+    let back = Instant::now();
+    std::thread::sleep(Duration::from_millis(300));
+    release.send(()).unwrap();
+    let mut told = Vec::new();
+    while let Ok(event) = rx.recv_timeout(Duration::from_secs(5)) {
+        told.push(event.1.clone());
+        if event.0 > back && event.1 == WatchEvent::Overflow {
+            drop(w);
+            return;
+        }
+    }
+    panic!("no scan was asked for: {told:?}");
+}
+
 /// Forty thousand files written while the watcher's thread is held, and
-/// then a change in each of many folders: none is missed, whether as a
-/// hint or as `Overflow`.
+/// then a change in each of many folders: none is missed. A change counts
+/// as told by a hint of its folder or an `Overflow` told after it was made;
+/// one told before it says nothing of it.
 #[test]
 fn a_flood_of_changes_loses_no_folder() {
-    use std::collections::BTreeSet;
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("root");
     for i in 0..1000 {
         std::fs::create_dir_all(root.join(format!("d{i}"))).unwrap();
     }
     std::fs::create_dir_all(root.join("flood")).unwrap();
-    let held = Held::start(&root);
+    let (w, rx, release) = timed(&root);
+    let mut left: BTreeMap<LocalPath, Instant> = BTreeMap::new();
     for i in 0..40_000 {
         std::fs::write(root.join("flood").join(format!("f{i}")), b"x").unwrap();
     }
+    left.insert(p(&["flood"]), Instant::now());
     for i in 0..1000 {
-        std::fs::write(root.join(format!("d{i}/new")), b"x").unwrap();
+        // The second half is written while the watcher works again.
+        if i == 500 {
+            release.send(()).unwrap();
+        }
+        let folder = format!("d{i}");
+        std::fs::write(root.join(&folder).join("new"), b"x").unwrap();
+        left.insert(p(&[&folder]), Instant::now());
     }
-    held.release.send(()).unwrap();
-    let mut left: BTreeSet<LocalPath> = (0..1000).map(|i| p(&[&format!("d{i}")])).collect();
     while !left.is_empty() {
-        match held.rx.recv_timeout(Duration::from_secs(20)) {
-            Ok(WatchEvent::Folder(f)) => {
-                left.remove(&f);
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok((told, WatchEvent::Folder(f))) => {
+                if left.get(&f).is_some_and(|made| *made < told) {
+                    left.remove(&f);
+                }
             }
-            // Everything is scanned: nothing is missed.
-            Ok(WatchEvent::Overflow) => left.clear(),
-            Ok(e) => panic!("{e:?}"),
+            Ok((told, WatchEvent::Overflow)) => left.retain(|_, made| *made >= told),
+            Ok((_, e)) => panic!("{e:?}"),
             Err(e) => panic!("{} folders never told: {e}", left.len()),
         }
     }
-    drop(held.watcher);
+    drop(w);
 }

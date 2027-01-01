@@ -200,6 +200,10 @@ mod commands {
     /// Runs one command.
     pub(super) fn run(cli: Cli) -> CliResult<()> {
         let home = Home::locate(cli.home.as_deref())?;
+        #[cfg(target_os = "macos")]
+        if matches!(cli.command, Command::Connect { .. } | Command::Run) {
+            crate::system::check_version().map_err(CliError::new)?;
+        }
         match cli.command {
             Command::Connect {
                 server,

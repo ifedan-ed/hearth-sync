@@ -14,8 +14,6 @@
 set -euo pipefail
 [ "$#" -ge 2 ] || { sed -n '2,16p' "$0"; exit 2; }
 ulimit -c 0
-# A Mac gives a program 256 open files unless asked for more.
-ulimit -n 10240
 here=$(cd "$(dirname "$0")" && pwd)
 server=$(cd "$1" && pwd)
 mkdir "$2"
@@ -76,6 +74,9 @@ if [ "$#" = 0 ]; then
     --small-volume "$work/small" --stage basic --stage conflict --stage large --stage kill \
     --stage network --stage diskfull --stage spelling --stage signout
 fi
+# What a Mac gives a program that does not ask for more, so that the
+# client has no more here than at a person's.
+ulimit -Sn 256
 status=0
 python3 -I "$here/sync_e2e.py" --url "$PUBLIC_URL" --user synce2e --password-file "$work/password" \
   --bin "$here/../../target/release/hearth-sync" --work "$work/work" "$@" || status=$?

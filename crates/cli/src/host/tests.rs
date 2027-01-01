@@ -1075,6 +1075,26 @@ fn note_24_the_volume_is_probed_only_in_a_folder_known_to_be_the_root() {
     drop(host);
 }
 
+/// A root the system refuses to open stops the client as a missing one
+/// does, and is told as refused, not as missing.
+#[cfg(unix)]
+#[test]
+fn a_root_the_system_refuses_is_not_called_missing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    let words = || words_at(&root, &PauseReason::RootUnavailable);
+    assert!(words().contains("is missing"), "{}", words());
+    std::fs::create_dir(&root).unwrap();
+    assert!(words().contains("is missing"), "{}", words());
+    let rights = |mode| std::fs::set_permissions(&root, std::fs::Permissions::from_mode(mode));
+    rights(0o000).unwrap();
+    let said = words();
+    rights(0o700).unwrap();
+    assert!(said.contains("does not let this client open"), "{said}");
+    assert!(!said.contains("missing"), "{said}");
+}
+
 /// A root whose volume answers the probe otherwise than when it was set
 /// up (docs/sync.md 3.8): the engine stops and says what changed; the host
 /// starts a new engine with a new probe every minute, so a folder moved

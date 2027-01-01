@@ -305,6 +305,31 @@ fn log(text: &str) {
     );
 }
 
+/// Whether the system refuses this client the folder at the root's path
+/// (its rights, or a Mac's Privacy & Security settings).
+fn refused(root: &std::path::Path) -> bool {
+    std::fs::read_dir(root).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// The words for a stop of the client whose folder is at `root`. A folder
+/// the system refuses stops the client as a missing one does, and is not
+/// called missing.
+fn words_at(root: &std::path::Path, reason: &PauseReason) -> String {
+    if *reason == PauseReason::RootUnavailable && refused(root) {
+        let where_to = if cfg!(target_os = "macos") {
+            " (System Settings, Privacy & Security, Files and Folders; or the folder's own rights)"
+        } else {
+            ""
+        };
+        return format!(
+            "the system does not let this client open the synced folder {}. Nothing was \
+             changed. Allow it{where_to}: it is tried again every minute",
+            root.display()
+        );
+    }
+    stop_words(reason)
+}
+
 /// The words for a stop, with what the person can do.
 fn stop_words(reason: &PauseReason) -> String {
     match reason {
@@ -832,7 +857,10 @@ impl<S: Store> Host<S> {
             }
             StepOutcome::Paused(reason) => {
                 if self.logged_stop.as_ref() != Some(&reason) {
-                    log(&format!("stopped: {}", stop_words(&reason)));
+                    log(&format!(
+                        "stopped: {}",
+                        words_at(&self.settings.root, &reason)
+                    ));
                     self.logged_stop = Some(reason.clone());
                 }
                 self.stopped = Some(reason.clone());
@@ -955,7 +983,7 @@ impl<S: Store> Host<S> {
             if self.logged_stop != self.stopped {
                 log(&format!(
                     "stopped: {}",
-                    stop_words(&PauseReason::RootUnavailable)
+                    words_at(&self.settings.root, &PauseReason::RootUnavailable)
                 ));
                 self.logged_stop.clone_from(&self.stopped);
             }
@@ -1435,7 +1463,7 @@ impl<S: Store> Host<S> {
         match &o.phase {
             Phase::Paused(reason) => (
                 State::Stopped,
-                Some((stop_words(reason), stop_kind(reason))),
+                Some((words_at(&self.settings.root, reason), stop_kind(reason))),
             ),
             Phase::Starting if self.remote.failing() => (State::Offline, None),
             Phase::Starting => (State::Starting, None),
@@ -1644,7 +1672,10 @@ impl<S: Store> Host<S> {
         } else {
             (
                 State::Stopped,
-                Some(stop_words(&PauseReason::RootUnavailable)),
+                Some(words_at(
+                    &self.settings.root,
+                    &PauseReason::RootUnavailable,
+                )),
                 Some(StopKind::RootUnavailable),
             )
         };

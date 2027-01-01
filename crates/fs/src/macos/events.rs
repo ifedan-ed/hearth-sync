@@ -137,6 +137,10 @@ extern "C" fn told(
     flags: *const u32,
     _ids: *const u64,
 ) {
+    // An empty list is the watcher's own word for "stop".
+    if count == 0 {
+        return;
+    }
     // SAFETY: `info` is the `told_to` of a stream not yet dropped (the
     // module's invariants), only ever read through a shared reference
     // while the stream lives.

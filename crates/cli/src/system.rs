@@ -95,6 +95,23 @@ pub(crate) fn host_name() -> io::Result<String> {
     std::fs::read_to_string("/proc/sys/kernel/hostname").map(|s| s.trim().to_owned())
 }
 
+/// Refuses a macOS older than 14. There iCloud put a small file with
+/// another name (`.name.icloud`) in the place of one it took off the disk,
+/// and the client would take the file for deleted.
+#[cfg(target_os = "macos")]
+pub(crate) fn check_version() -> Result<(), String> {
+    version_will_do(&rustix::system::uname().release().to_string_lossy())
+}
+
+/// The check, on the kernel's version: macOS 14 has 23.
+#[cfg(target_os = "macos")]
+fn version_will_do(kernel: &str) -> Result<(), String> {
+    match kernel.split('.').next().and_then(|n| n.parse::<u32>().ok()) {
+        Some(n) if n < 23 => Err("Hearth Sync needs macOS 14 or newer".into()),
+        _ => Ok(()),
+    }
+}
+
 /// This machine's name, without the `.local` it has on its network.
 #[cfg(target_os = "macos")]
 // The signature is the other systems', whose calls can fail.
@@ -320,5 +337,19 @@ mod tests {
             pipe_name(Path::new("a")),
             r"\\.\pipe\hearth-sync-a-af63dc4c8601ec8c"
         );
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::version_will_do;
+
+    #[test]
+    fn macos_14_is_the_oldest_that_will_do() {
+        assert!(version_will_do("22.6.0").is_err());
+        assert!(version_will_do("9.8.0").is_err());
+        assert_eq!(version_will_do("23.0.0"), Ok(()));
+        assert_eq!(version_will_do("25.6.0"), Ok(()));
+        assert_eq!(super::check_version(), Ok(()));
     }
 }

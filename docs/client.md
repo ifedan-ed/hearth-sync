@@ -227,14 +227,23 @@ Linux above holds here but for this:
   list closes, is refused (`PermissionDenied`, listed); the client never
   unlocks it.
 - macOS keeps some folders (Desktop, Documents, Downloads, other disks)
-  from programs the person has not let in: that reads as
-  `PermissionDenied`.
+  from programs the person has not let in. Below the root that reads as
+  `PermissionDenied`; the root itself refused stops the client like a
+  missing one (nothing is changed), and `status` says that the system
+  does not let it in, and where to allow it.
+- Finder's tags, comments and icons, resource forks and other extended
+  attributes are not synced. When Hearth's version replaces a file, those
+  of the file here go with it.
 - The watcher is one FSEvents stream for the whole tree: no watch and no
   open descriptor per folder, so `Limit` and `Unwatched` are never told.
   A hint carries the path a change was made at, at that time; the engine
   finds a folder that moved since by itself. Where the system says that
-  it dropped events or put them together (`MustScanSubDirs`), the answer
-  is `Overflow`: everything is scanned.
+  it dropped events or put them together (`MustScanSubDirs`), or that
+  the root was away and is back, the answer is `Overflow`: everything is
+  scanned.
+- macOS 14 is the oldest the client starts on: before it, iCloud put a
+  file of another name in the place of one it took off the disk, which
+  would read as deleted.
 - The system refuses to eject the disk of a running client, as on
   Linux.
 - Do not put the Hearth folder inside iCloud Drive, OneDrive, Dropbox or
