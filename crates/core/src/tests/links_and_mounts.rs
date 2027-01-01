@@ -467,7 +467,13 @@ fn a_link_in_another_case_holds_the_name() {
         assert_eq!(hearth(&w), ALL);
         w.remote.client_write(&["link"], b"from Hearth");
         a_day_later(&mut w, &mut e);
-        let want = ["a.txt", "docs/b.txt", "docs/in/c.txt", "link", "other/d.txt"];
+        let want = [
+            "a.txt",
+            "docs/b.txt",
+            "docs/in/c.txt",
+            "link",
+            "other/d.txt",
+        ];
         assert_eq!(hearth(&w), want);
         let all = listed(&e);
         assert!(

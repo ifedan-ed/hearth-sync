@@ -83,7 +83,7 @@ if [ "$#" = 0 ]; then
   disk small 2g APFS
   set -- --relay --files 300 --large-mib 64 --kills 6 --cuts 6 --settle-timeout 600 \
     --small-volume "$work/small" --stage basic --stage conflict --stage large --stage kill \
-    --stage network --stage diskfull --stage spelling --stage signout
+    --stage network --stage link --stage diskfull --stage spelling --stage signout
 fi
 # What a Mac gives a program that does not ask for more, so that the
 # client has no more here than at a person's.

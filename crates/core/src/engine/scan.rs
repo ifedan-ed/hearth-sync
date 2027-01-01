@@ -673,6 +673,9 @@ impl<S: Store> Engine<S> {
                      computer. Do not put the Hearth folder inside OneDrive or another sync \
                      program's folder"
                 ),
+                Some(InItsPlace::Special) if rec.remote.is_none() && rec.synced.is_some() => {
+                    format!("{held}: {in_the_way}")
+                }
                 Some(InItsPlace::Link | InItsPlace::Special) => format!(
                     "{held}: {in_the_way}. It syncs again once the item is back at its name. With \
                      nothing at that name it is deleted on Hearth"
@@ -2703,8 +2706,11 @@ impl<S: Store> Engine<S> {
     /// drive that keeps the folder, data deduplication): the person deleted
     /// nothing, so nothing is deleted on Hearth, for as long as it stands
     /// there. The same where a link, a special file or a mounted disk stands
-    /// in the item's place; but what Hearth itself has deleted is not behind
-    /// that, as it is behind a placeholder, and goes.
+    /// in the item's place. What Hearth itself has deleted goes at once
+    /// where a link stands, for nothing is under it. A placeholder is the
+    /// item itself, and under a mounted disk the old files are still there:
+    /// forgotten, they would go up again as new ones, so they wait and are
+    /// deleted once they can be seen.
     fn behind_a_placeholder(
         &self,
         due: &mut Vec<(NodeId, bool)>,
@@ -2729,7 +2735,7 @@ impl<S: Store> Engine<S> {
                 .node(n)?
                 .is_some_and(|r| r.synced.is_some() && r.remote.is_none());
             match top {
-                Some((top, what)) if what == InItsPlace::Placeholder || !deleted_on_hearth => {
+                Some((top, what)) if what != InItsPlace::Link || !deleted_on_hearth => {
                     held.push((n, top, what));
                 }
                 _ => due.push((n, scanned)),

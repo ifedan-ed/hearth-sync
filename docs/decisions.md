@@ -9,7 +9,9 @@ listed, and not what becomes of a synced item whose place one takes. A
 person who moves a big folder to another disk and leaves a link did not
 ask for it to go from Hearth and every other device. So the item is held
 and listed until something ordinary is at the name again, or nothing at
-all, which is a delete. What Hearth deletes meanwhile is not held.
+all, which is a delete. What Hearth deletes meanwhile is not held behind
+a link. Under a mounted disk the old files are still there, as a placeholder
+is still the item: it waits, and is deleted here once it can be seen.
 
 ## 2026-12-30: a share given again comes from Hearth, and the old folder is set aside (E144)
 
