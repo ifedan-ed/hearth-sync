@@ -264,9 +264,7 @@ mod linux {
                 said(ask(&home, &Request::Transfers { at_once })?)
             }
             Command::Resume => said(ask(&home, &Request::Resume)?),
-            Command::Approve => {
-                answer_removal(&home, |token| Request::ApproveMassChange { token })
-            }
+            Command::Approve => answer_removal(&home, |token| Request::ApproveMassChange { token }),
             Command::Keep => answer_removal(&home, |token| Request::KeepMassChange { token }),
             Command::ConfirmInstance => said(ask(&home, &Request::ConfirmInstance)?),
             Command::ConfirmRoot => said(ask(&home, &Request::ConfirmRoot)?),

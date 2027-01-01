@@ -1295,28 +1295,24 @@ impl<S: Store> Host<S> {
             }
             Request::Exclude { path } => self.exclude(path),
             Request::Include { path } => self.include(path),
-            Request::ApproveMassChange { token } => {
-                match self.question_answered(*token)? {
-                    Some(asked) => {
-                        self.engine_mut()?.approve_mass_change(asked);
-                        self.news_since_step = true;
-                        log("the waiting changes were approved");
-                        done("going on")
-                    }
-                    None => done("nothing is waiting for approval"),
+            Request::ApproveMassChange { token } => match self.question_answered(*token)? {
+                Some(asked) => {
+                    self.engine_mut()?.approve_mass_change(asked);
+                    self.news_since_step = true;
+                    log("the waiting changes were approved");
+                    done("going on")
                 }
-            }
-            Request::KeepMassChange { token } => {
-                match self.question_answered(*token)? {
-                    Some(asked) => {
-                        self.engine_mut()?.keep_mass_change(asked)?;
-                        self.news_since_step = true;
-                        log("the files of the waiting removal are kept");
-                        done("the files are kept: they are put back where they were removed")
-                    }
-                    None => done("nothing is waiting for approval"),
+                None => done("nothing is waiting for approval"),
+            },
+            Request::KeepMassChange { token } => match self.question_answered(*token)? {
+                Some(asked) => {
+                    self.engine_mut()?.keep_mass_change(asked)?;
+                    self.news_since_step = true;
+                    log("the files of the waiting removal are kept");
+                    done("the files are kept: they are put back where they were removed")
                 }
-            }
+                None => done("nothing is waiting for approval"),
+            },
             Request::ConfirmInstance => {
                 self.engine_mut()?.confirm_new_instance()?;
                 self.news_since_step = true;
