@@ -199,6 +199,11 @@ pub(crate) struct StatusReport {
     pub(crate) ignored: u64,
     /// The large removal that waits, by mount and side; empty when none.
     pub(crate) mass_change: Vec<MassChangeLine>,
+    /// The waiting large removal's own number, which an answer to it
+    /// carries (`control::Request`), so that it never lets another one go;
+    /// none when none waits.
+    #[serde(default)]
+    pub(crate) mass_change_token: Option<u64>,
     /// With a waiting large removal: the files removed already, or on
     /// their way, since sync last rested, counted with those above.
     pub(crate) mass_removed_before: u64,
@@ -372,6 +377,7 @@ mod tests {
             recovered: 2,
             ignored: 5,
             mass_change: Vec::new(),
+            mass_change_token: None,
             mass_removed_before: 0,
             exclude_pending: Vec::new(),
             activity: Vec::new(),
@@ -391,6 +397,7 @@ mod tests {
         for key in [
             "stop_kind",
             "originals",
+            "mass_change_token",
             "activity",
             "transfers",
             "upload_kib",

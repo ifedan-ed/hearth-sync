@@ -48,7 +48,7 @@
 //!   engine, and the host looks again every minute.
 
 use std::any::Any;
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -56,7 +56,7 @@ use hearth_sync_core::Config;
 use hearth_sync_core::engine::{Engine, EngineError, Event, PauseReason, StepOutcome, WaitOutcome};
 use hearth_sync_core::env::{Clock, Env, FirstReady, Random};
 use hearth_sync_core::fs::Fs;
-use hearth_sync_core::ids::{Kind, MountId, NodeId};
+use hearth_sync_core::ids::{ConflictId, Kind, MountId, NodeId};
 use hearth_sync_core::observe::{Observation, Phase, Side};
 use hearth_sync_core::remote::Remote;
 use hearth_sync_core::store::{MetaKey, Store, StoreError, StoreResult};
@@ -1295,11 +1295,10 @@ impl<S: Store> Host<S> {
             }
             Request::Exclude { path } => self.exclude(path),
             Request::Include { path } => self.include(path),
-            Request::ApproveMassChange => {
-                let observed = self.summary()?;
-                match observed.mass_change {
-                    Some(m) => {
-                        self.engine_mut()?.approve_mass_change(m.token);
+            Request::ApproveMassChange { token } => {
+                match self.question_answered(*token)? {
+                    Some(asked) => {
+                        self.engine_mut()?.approve_mass_change(asked);
                         self.news_since_step = true;
                         log("the waiting changes were approved");
                         done("going on")
@@ -1307,11 +1306,10 @@ impl<S: Store> Host<S> {
                     None => done("nothing is waiting for approval"),
                 }
             }
-            Request::KeepMassChange => {
-                let observed = self.summary()?;
-                match observed.mass_change {
-                    Some(m) => {
-                        self.engine_mut()?.keep_mass_change(m.token)?;
+            Request::KeepMassChange { token } => {
+                match self.question_answered(*token)? {
+                    Some(asked) => {
+                        self.engine_mut()?.keep_mass_change(asked)?;
                         self.news_since_step = true;
                         log("the files of the waiting removal are kept");
                         done("the files are kept: they are put back where they were removed")
@@ -1328,6 +1326,22 @@ impl<S: Store> Host<S> {
             Request::ConfirmRoot => self.confirm_root(),
             Request::Stop => done("stopping"),
         }
+    }
+
+    /// The question about a large removal that an answer with `token` is
+    /// for: none when nothing waits. An answer to another question than the
+    /// one that waits, or that does not say which, is refused: the person
+    /// has not seen what it would let go.
+    fn question_answered(&self, token: Option<u64>) -> Result<Option<u64>, Fault> {
+        let waits = self.summary()?.mass_change.map(|m| m.token);
+        if waits.is_some() && waits != token {
+            return Err(Fault::Refused(CliError::new(if token.is_some() {
+                "another removal waits now: look at it, then answer again"
+            } else {
+                "the answer does not say which removal it is for"
+            })));
+        }
+        Ok(waits)
     }
 
     /// The person's word that the folder now at the root's path is the
@@ -1460,7 +1474,12 @@ impl<S: Store> Host<S> {
         let engine = self.engine()?;
         let mut conflicts = Vec::new();
         let mut originals = Vec::new();
-        for c in engine.conflict_copies()? {
+        let records = engine.conflict_copies()?;
+        // A copy settled by a new name can be set aside again, and has a
+        // record of each time, oldest first: the newest alone says what it
+        // is a copy of now.
+        let newest: BTreeMap<NodeId, ConflictId> = records.iter().map(|c| (c.copy, c.id)).collect();
+        for c in records.iter().filter(|c| newest[&c.copy] == c.id) {
             let store = engine.store();
             // The record stays after the person has settled it.
             let Some(copy) = crate::received::copy_path(store, c.copy).map_err(Fault::Store)?
@@ -1470,7 +1489,7 @@ impl<S: Store> Host<S> {
             if conflicts.contains(&copy) {
                 continue;
             }
-            if let Some(original) = original_path(store, &c).map_err(Fault::Store)? {
+            if let Some(original) = original_path(store, c).map_err(Fault::Store)? {
                 originals.push(OriginalLine {
                     copy: copy.clone(),
                     original,
@@ -1534,6 +1553,7 @@ impl<S: Store> Host<S> {
                     examples: i.examples.clone(),
                 })
                 .collect(),
+            mass_change_token: o.mass_change.as_ref().map(|m| m.token),
             mass_removed_before: o.mass_change.as_ref().map_or(0, |m| m.removed_before),
             exclude_pending: self.settings.exclude_pending.clone(),
             activity: self.activity.lines(),
@@ -1648,6 +1668,7 @@ impl<S: Store> Host<S> {
             recovered: 0,
             ignored: 0,
             mass_change: Vec::new(),
+            mass_change_token: None,
             mass_removed_before: 0,
             exclude_pending: self.settings.exclude_pending.clone(),
             activity: self.activity.lines(),

@@ -80,10 +80,19 @@ pub(crate) enum Request {
         path: String,
     },
     /// Let the paused mass change go on.
-    ApproveMassChange,
+    ApproveMassChange {
+        /// The question answered (`mass_change_token` of the status that
+        /// showed it); refused when another waits, or without it.
+        #[serde(default)]
+        token: Option<u64>,
+    },
     /// Keep the files the paused mass change would remove: they are put
     /// back where they were removed.
-    KeepMassChange,
+    KeepMassChange {
+        /// As above.
+        #[serde(default)]
+        token: Option<u64>,
+    },
     /// The new Hearth instance is the person's.
     ConfirmInstance,
     /// The folder now at the root is the one to sync.
@@ -241,6 +250,10 @@ mod tests {
             Some(Reply::Refused { text }) => assert_eq!(text, "paused"),
             other => panic!("{other:?}"),
         }
+        // An answer from a program older than its token is read, and has
+        // none.
+        let old: Request = serde_json::from_str("{\"ask\":\"approve_mass_change\"}").unwrap();
+        assert_eq!(old, Request::ApproveMassChange { token: None });
         // What is not a request is refused without reaching the loop.
         let mut stream = UnixStream::connect(&path).unwrap();
         stream

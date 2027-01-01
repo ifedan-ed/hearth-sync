@@ -12,6 +12,14 @@ another device. A copy made here that the person has renamed or removed
 leaves the list, as a received one did. `received.rs` has the same rule for
 both.
 
+After the review of the same day: a copy has a record of each time it was set
+aside, and only the newest is read (a copy renamed to a plain name and set
+aside again, R51, named the first conflict's file). And an answer to a large
+removal (`approve_mass_change`, `keep_mass_change`) carries the question's
+token, `mass_change_token` in the status: another question than the one shown
+is not answered, and an answer without a token is refused. `hearth-sync
+approve` and `keep` take the token from the status themselves.
+
 ## 2026-12-31: E102 brought to main (branch write-target-check)
 
 The look at the mount's folder before a write (built 2026-12-16, below),

@@ -1619,6 +1619,94 @@ fn a_copy_made_here_leaves_the_list_once_settled() {
     assert_eq!(rig.report().conflicts, Vec::<String>::new());
 }
 
+/// A copy set aside a second time is no longer the first conflict's: the
+/// person gave it a plain name, another device took that name on Hearth
+/// before the rename was there, and the engine set it aside again (R51),
+/// where no original is known.
+#[test]
+fn a_copy_set_aside_again_does_not_name_the_first_original() {
+    let (mut rig, copy) = edited_on_both_sides("a.txt");
+    assert_eq!(rig.report().originals[0].original, "Docs/a.txt");
+    let name = copy.trim_start_matches("Docs/").to_owned();
+    rig.fs()
+        .rename(&["Docs", name.as_str()], &["Docs", "b.txt"]);
+    rig.remote()
+        .client_write(&["Docs", "b.txt"], b"another device's");
+    rig.hint(&["Docs"]);
+    for _ in 0..300 {
+        if !rig.report().conflicts.is_empty() {
+            break;
+        }
+        assert!(!rig.turn(), "the loop stopped");
+    }
+    rig.settle();
+    let report = rig.report();
+    assert_eq!(report.conflicts.len(), 1, "{}", report.render());
+    assert!(
+        report.conflicts[0].starts_with("Docs/b (conflict "),
+        "{}",
+        report.render()
+    );
+    let records = rig.engine().conflict_copies().unwrap();
+    assert_eq!(records.len(), 2, "{records:?}");
+    assert_eq!(records[0].copy, records[1].copy);
+    assert_eq!(report.originals, Vec::new());
+}
+
+/// An answer to a large removal is for the one that was shown: another
+/// that waits by then is not let go, nor is one the answer does not name.
+#[test]
+fn an_answer_to_a_large_removal_is_for_the_one_shown() {
+    let name = |i: usize| format!("f{i:03}.txt");
+    let mut remote = FakeRemote::new();
+    for i in 0..240 {
+        remote.client_write(&["Docs", &name(i)], name(i).as_bytes());
+    }
+    let mut rig = Rig::with(FakeFs::new(VolumeRules::LINUX), remote, |_| {});
+    rig.settle();
+    assert_eq!(rig.report().mass_change_token, None);
+    let ask = |rig: &mut Rig, files: std::ops::Range<usize>| {
+        for i in files {
+            rig.fs().remove(&["Docs", &name(i)]);
+        }
+        rig.hint(&["Docs"]);
+        assert!(matches!(rig.until_stopped(), PauseReason::MassChange(_)));
+        rig.report().mass_change_token.unwrap()
+    };
+    let first = ask(&mut rig, 0..110);
+    let kept = rig.ask(&Request::KeepMassChange { token: Some(first) });
+    assert!(matches!(kept, Reply::Done { .. }), "{kept:?}");
+    rig.settle();
+    assert_eq!(rig.fs().user_files().len(), 240);
+
+    let second = ask(&mut rig, 110..230);
+    assert_ne!(first, second);
+    for token in [Some(first), None] {
+        for answer in [
+            Request::ApproveMassChange { token },
+            Request::KeepMassChange { token },
+        ] {
+            let reply = rig.ask(&answer);
+            assert!(matches!(reply, Reply::Refused { .. }), "{reply:?}");
+            assert_eq!(rig.report().mass_change_token, Some(second));
+        }
+    }
+    assert_eq!(rig.remote().files().len(), 240);
+    let let_go = rig.ask(&Request::ApproveMassChange {
+        token: Some(second),
+    });
+    assert!(matches!(let_go, Reply::Done { .. }), "{let_go:?}");
+    rig.settle();
+    assert_eq!(rig.remote().files().len(), 120);
+    // Nothing waits any more: said, and nothing done.
+    assert_eq!(
+        text(rig.ask(&Request::ApproveMassChange {
+            token: Some(second)
+        })),
+        "nothing is waiting for approval"
+    );
+}
+
 /// A conflict copy another device made arrives as a new file; it is
 /// listed with the copies this client made, kept across a restart of the
 /// host, and leaves the list when it leaves the device.
