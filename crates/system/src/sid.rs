@@ -180,6 +180,39 @@ pub(crate) unsafe fn to_sddl(sd: *mut c_void, what: u32) -> io::Result<String> {
     Ok(unsafe { read_wide(text.0.cast()) })
 }
 
+/// Whether the owner of an open item is the user this process runs as.
+///
+/// # Errors
+///
+/// The system's error.
+pub(crate) fn owner_is_this_user(file: &std::fs::File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Security::{GetKernelObjectSecurity, OWNER_SECURITY_INFORMATION};
+    // A descriptor with an owner alone: a head and one SID of 68 bytes at
+    // most.
+    let mut buf = [0u64; 32];
+    let mut need = 0u32;
+    // SAFETY: the file is open; the buffer is ours, aligned for a
+    // descriptor, and its size in bytes is passed.
+    let ok = unsafe {
+        GetKernelObjectSecurity(
+            file.as_raw_handle(),
+            OWNER_SECURITY_INFORMATION,
+            buf.as_mut_ptr().cast(),
+            u32::try_from(buf.len() * 8).unwrap_or(0),
+            &raw mut need,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded: a valid descriptor, live for the call.
+    let text = unsafe { to_sddl(buf.as_mut_ptr().cast(), OWNER_SECURITY_INFORMATION) }?;
+    Ok(text
+        .strip_prefix("O:")
+        .is_some_and(|owner| user_sid().is_ok_and(|user| same_account(owner, &user))))
+}
+
 /// Whether two accounts written in a descriptor's text form are one: a
 /// SID (`S-1-5-...`) or a well-known short name (`LA`, `SY`, `BA`), which
 /// the system writes for some accounts, compared as the SIDs they stand
