@@ -15,7 +15,7 @@ Newest first. What was done, what is half done, what is next.
   well until it is measured (docs/client.md).
 - After the review: a synced item that another program turns into a
   placeholder where it stands (data deduplication) was deleted on
-  Hearth. It is held and listed now. The core has a new
+  Hearth. It is held and listed now, also moved over another item. The core has a new
   `fs::EntryKind::Placeholder` for it (only Windows tells it) and the scenes
   `tests/placeholders.rs`; the end-to-end run has a stage `placeholder`.
 - The client speaks only to a control pipe the user owns; the pipe goes on
