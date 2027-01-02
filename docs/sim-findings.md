@@ -133,6 +133,15 @@ hearth-sync-sim --features model --release --`.
   where it can be brought back. So does one that landed, was deleted and was
   brought back on the web within that time. Where the file was moved on this
   device, the other one is moved there.
+- Known and left for the next version, of E154, as old as it: the answer to a
+  new file is lost and the person removes the file. Another device's file with
+  the same content comes in at its place before this device has noticed the
+  removal, for which the watcher needs up to about 5 seconds. The device
+  believes its file is still there, takes the other for its own, whatever its
+  time, and then removes it, for good where there is no trash. Found by the
+  review of E153 in the test kit, in 21 of 150 timings in which the device was
+  not told of the removal. Possible mend: look at the disk for the file before
+  an entry is taken.
 - Known and left, of E153: the device asked again and was answered, and the
   file then left its place. If the first request lands only now, it finds the
   name free and makes the file once more, and that copy stays.

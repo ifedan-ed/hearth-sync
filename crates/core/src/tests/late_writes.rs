@@ -278,6 +278,42 @@ fn a_power_cut_at_any_step_brings_nothing_back() {
     );
 }
 
+/// Landed while the upload sleeps, 28 seconds after the removal: the feed
+/// wakes it, and what landed goes at once, not at the end of the wait.
+#[test]
+fn what_lands_while_it_sleeps_wakes_it() {
+    for (name, left) in [("f", &KEPT[..]), ("keep", &KEPT[1..])] {
+        for start in [true, false] {
+            let (mut w, mut e) = two_folders(17, true);
+            w.fs.write(&["d", name], F);
+            w.remote.faults.push_back(Fault::DoneLater);
+            until_sent(&mut w, &mut e);
+            w.fs.remove(&["d", name]);
+            if start {
+                e = restarted(e);
+            }
+            look(&mut w, &mut e);
+            pass(&mut w, &mut e, 20);
+            let now = w.clock.now_ns();
+            let asleep = e.store().ops().expect("ok");
+            let due = asleep.first().and_then(|o| o.next_try_ns);
+            assert!(
+                due.is_some_and(|t| t > now + 20 * SECOND_NS),
+                "d/{name}, start {start}: it sleeps"
+            );
+            assert_eq!(w.remote.late_writes_done(), 1);
+            pass(&mut w, &mut e, 5);
+            let left: BTreeMap<String, Vec<u8>> = left
+                .iter()
+                .map(|(n, b)| ((*n).to_owned(), b.to_vec()))
+                .collect();
+            assert_eq!(w.remote.files(), left, "d/{name}, start {start}: Hearth");
+            assert_eq!(w.fs.user_files(), left, "d/{name}, start {start}: the disk");
+            assert!(no_ops(&e), "d/{name}, start {start}: it has ended");
+        }
+    }
+}
+
 /// After the wait nothing is known of it any more: it comes down.
 #[test]
 fn what_lands_after_the_wait_comes_down() {
