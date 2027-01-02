@@ -1581,7 +1581,9 @@ recovery reads, durable. In practice:
    the read between them that hash it, when every batch pending is
    about single items and none wrote a row of the file's node or of a
    folder above it by the disk's picture, or gave or took the place it
-   is read at. With its own rows pending (the scan that found it) it
+   is read at. A row whose place another item took counts at its name
+   until it is found again, though its key is no name's
+   (`Engine::disk_places`, 2027-01-02). With its own rows pending (the scan that found it) it
    waits. Without it a first scan flushed once for every file it
    hashed, each hash's row being pending when the next file was looked
    at (docs/performance.md, 2026-12-10).

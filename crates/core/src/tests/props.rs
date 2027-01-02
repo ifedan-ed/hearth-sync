@@ -597,6 +597,19 @@ fn midway_case(
     later: &[Change],
     after: usize,
 ) -> Result<(), TestCaseError> {
+    midway_cut_case(rules, seed, locals, remotes, later, after, &[])
+}
+
+/// `midway_case`, with power cuts after the later changes (`run_cut`).
+fn midway_cut_case(
+    rules: VolumeRules,
+    seed: u64,
+    locals: &[Change],
+    remotes: &[Change],
+    later: &[Change],
+    after: usize,
+    cuts: &[(usize, usize)],
+) -> Result<(), TestCaseError> {
     let strict = !rules.case_insensitive();
     let mut w = World::new(seed, rules);
     let mut saved = initial(&mut w);
@@ -624,7 +637,7 @@ fn midway_case(
     }
     saved.extend(w.fs.user_files().into_values());
     e.notify(Event::WatcherOverflow);
-    let e = run_checked(&mut w, e, None, rules)?;
+    let e = run_cut(&mut w, e, None, cuts, rules, None)?;
     check_settled(&mut w, e, &saved, strict, seed)
 }
 
@@ -1382,6 +1395,49 @@ fn regression_a_call_under_a_folder_whose_old_name_a_pending_base_held() {
     ];
     for (what, r) in cases {
         assert!(r.is_ok(), "{what}: {r:?}");
+    }
+}
+
+/// Regression, shrunk from
+/// `random_changes_during_a_sync_converge_and_lose_nothing` (2027-01-02, on
+/// three systems): while a new file goes up, the person moves it elsewhere
+/// and another file to the place it left. The scanner looked at that place
+/// to hash the second file, with a batch about the first not yet durable.
+#[test]
+fn regression_a_file_moved_to_the_place_a_new_one_left() {
+    for (name, after) in (3..9).flat_map(|after| [(3, after), (1, after)]) {
+        midway_case(
+            VolumeRules::LINUX,
+            0,
+            &[Change::Write(1, name, 0)],
+            &[],
+            &[Change::Move(1, name, 2, 1), Change::Move(0, 0, 1, name)],
+            after,
+        )
+        .unwrap_or_else(|e| panic!("name {name}, after {after} steps: {e}"));
+    }
+}
+
+/// The same, with the power cut before each of the next steps, and none,
+/// one or two of the batches not yet durable left: both files reach Hearth
+/// at their new places.
+#[test]
+fn a_power_cut_while_a_file_takes_the_place_a_new_one_left_loses_nothing() {
+    for after in 3..9 {
+        for at in 1..40 {
+            for keep in 0..3 {
+                midway_cut_case(
+                    VolumeRules::LINUX,
+                    0,
+                    &[Change::Write(1, 3, 0)],
+                    &[],
+                    &[Change::Move(1, 3, 2, 1), Change::Move(0, 0, 1, 3)],
+                    after,
+                    &[(at, keep)],
+                )
+                .unwrap_or_else(|e| panic!("after {after}, cut at {at}, kept {keep}: {e}"));
+            }
+        }
     }
 }
 
