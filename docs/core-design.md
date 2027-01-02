@@ -1459,22 +1459,24 @@ at the place it was sent to, is the base; the entry as read is Hearth's
 picture; the planner then decides as for any synced file.
 
 - The feed brought the entry first, as a node of its own: a mere picture joins
-  the file's node. One with a step under way is waited for. One that stands on
-  the disk as Hearth has it stays an item of its own, and the file sent keeps
-  the base alone, as a file Hearth no longer has; while it does not stand so
-  (renamed, edited or removed here, not yet settled), the file sent waits.
-- The entry is not found: the feed is read in a round begun after that, with
-  the mounts as they are now, and must no longer hold it. Then too the file
-  keeps the base alone. A share withdrawn or a restore ends the operation by
-  its own rules before that, and storage that is down answers 503, not 404.
-- A file with a base and no entry goes as any file deleted on Hearth: compared
-  once more just before, counted for the question before many removals, kept
-  and sent up again when it was edited since.
-- Moved to a folder this device does not sync: the file stays and is listed.
-- The entry read is older than what the feed told, or its id was held before
-  the upload made it: nothing says for certain what became of the file. It
-  stays, is listed, and is planned anew after two minutes. The mount is not
-  listed again for it.
+  the file's node. One on its way to the disk is waited for. One that is on
+  the disk with the content sent stays an item of its own: the file was
+  renamed elsewhere, and the file sent is its former name. It keeps the base
+  alone, which names that entry (`trashed`) and no etag, and goes as any file
+  gone from Hearth does.
+- Just before such a former name leaves the disk, and once more with the file
+  under its temporary name, the renamed file is read: it must stand on this
+  disk with the same content (`former_name_of_none`). The person may have
+  removed or edited it in the time since, and so taken the content from
+  Hearth, where a mount may keep no trash. Then the former name stays.
+- In every other case the file stays and is planned again without a base, as a
+  new one: the entry is not found, is in a folder this device does not sync,
+  reads older than it was, or the other item holds another content. A 404 does
+  not say who removed the entry, and it may have been this device's person, by
+  the other name.
+
+The price: a file removed or changed elsewhere in the time between the finish
+and its repeat comes back once, or stands beside its newer version.
 
 ## The store
 

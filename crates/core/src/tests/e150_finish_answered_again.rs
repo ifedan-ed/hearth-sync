@@ -3,13 +3,14 @@
 //! more (sync-api.md 8.5, 10.5). Meanwhile the file was renamed, moved,
 //! changed, removed or replaced on Hearth. What was sent is the base, and
 //! Hearth's entry as it is now decides, as for any synced file: no whole
-//! listing, nothing doubled, and no file left on this device alone.
+//! listing, and no file left on this device alone. Where the entry can no
+//! longer be this file's, the file stays and goes up as a new one.
 
 use super::*;
-use crate::engine::{Event, PauseReason, StepOutcome};
+use crate::engine::{Event, StepOutcome};
 use crate::store::Store;
 use crate::testkit::{FakeRemote, Fault};
-use crate::tree::{OpKind, ProblemKind};
+use crate::tree::OpKind;
 
 /// The large file as the device sends it.
 const SENT: [u8; 5_000] = [b'x'; 5_000];
@@ -95,7 +96,8 @@ const CHANGES: [Change; 7] = [
     Change {
         name: "removed",
         act: |r| r.client_delete(&["d", "big.bin"]),
-        end: &[],
+        // Who removed it cannot be told: it goes up once more.
+        end: &[("d/big.bin", &SENT)],
     },
     Change {
         name: "replaced",
@@ -315,9 +317,8 @@ fn the_file_stays_while_its_other_place_is_not_settled() {
             assert!(!other.is_empty());
             rename_another(&mut w, &mut e);
             let kept: &[&[u8]] = match name {
-                "renamed" => &[&SENT],
                 "edited" => &[&EDIT],
-                _ => &[],
+                _ => &[&SENT],
             };
             for x in ended(&mut w, &mut e, from, None, kept) {
                 wrong.push(format!("{name}, told {told}: {x}"));
@@ -398,18 +399,12 @@ fn a_not_found_of_a_share_or_a_restore_removes_nothing() {
 }
 
 /// The entry, read by its id, is older than the first answer says: nothing
-/// tells what became of the file, so it stays, and the mount is not listed
-/// anew. Once the entry is as it should be, the file is settled by itself.
+/// tells what became of the file, so it stays and is planned anew, and the
+/// mount is not listed again.
 #[test]
-fn an_entry_older_than_its_first_answer_leaves_the_file_waiting() {
+fn an_entry_older_than_its_first_answer_takes_nothing_away() {
     let (mut w, mut e, from) = made_unheard(1590, false);
     w.remote.numbered(&["d", "big.bin"], 1);
-    let listed = |_: &World, e: &Engine<MemStore>| !e.observe().expect("ok").problems.is_empty();
-    assert!(until(&mut w, &mut e, listed), "{:?}", &w.remote.log[from..]);
-    assert!(w.fs.exists(&["d", "big.bin"]));
-    assert_eq!(sent(&w, from, "tree"), 0);
-    w.remote.client_write(&["d", "big.bin"], &SENT);
-    e.notify(Event::RemoteHint);
     rename_another(&mut w, &mut e);
     let end = files(&[("d/big.bin", &SENT)]);
     let wrong = ended(&mut w, &mut e, from, Some(&end), &[]);
@@ -418,8 +413,8 @@ fn an_entry_older_than_its_first_answer_leaves_the_file_waiting() {
 
 /// E148 (the simulator's seed 232167): the finish is answered 202, the file
 /// is there a moment later, and the change comes before the device asks
-/// again. Removed elsewhere, it goes here too, and does not stay as a file
-/// that is on this device alone and counts as synced.
+/// again. Removed elsewhere, it goes up once more, and does not stay as a
+/// file that is on this device alone and counts as synced.
 #[test]
 fn what_was_done_after_a_finish_answered_202_comes_down() {
     let mut wrong = Vec::new();
@@ -500,69 +495,99 @@ fn a_file_sent_by_blocks_is_settled_the_same_way() {
 /// before it, so a save no watcher told of is kept and goes up.
 #[test]
 fn a_save_just_before_the_removal_is_kept() {
-    for (change_no, when) in [(5, When::FeedFirst), (1, When::OnTheDisk)] {
-        let (mut w, e, from) = made_unheard(1565, false);
-        let mut e = change(&mut w, e, &CHANGES[change_no], when);
-        let planned = |_: &World, e: &Engine<MemStore>| {
-            let ops = e.store().ops().expect("ok");
-            ops.iter().any(|o| o.kind == OpKind::DeleteLocal)
-        };
-        assert!(until(&mut w, &mut e, planned), "no removal was planned");
-        w.fs.write(&["d", "big.bin"], &EDIT);
-        rename_another(&mut w, &mut e);
-        let wrong = ended(&mut w, &mut e, from, None, &[&EDIT]);
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
+    let (mut w, e, from) = made_unheard(1565, false);
+    let mut e = change(&mut w, e, &CHANGES[1], When::OnTheDisk);
+    let planned = |_: &World, e: &Engine<MemStore>| {
+        let ops = e.store().ops().expect("ok");
+        ops.iter().any(|o| o.kind == OpKind::DeleteLocal)
+    };
+    assert!(until(&mut w, &mut e, planned), "no removal was planned");
+    w.fs.write(&["d", "big.bin"], &EDIT);
+    rename_another(&mut w, &mut e);
+    let wrong = ended(&mut w, &mut e, from, None, &[&EDIT]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// More files than the line of the question before many removals, each
-/// sent, unheard and removed elsewhere: each is settled by its own answer
-/// and goes like any file removed on Hearth, so the question before many
-/// removals counts them, and comes at the first one over the line.
+/// Renamed elsewhere, and both names on this disk: the person removes,
+/// edits or renames the second and keeps the first, at any step until the
+/// first is gone. The content stands on the device and on Hearth at the
+/// end, in a mount that keeps no trash too.
 #[test]
-fn files_removed_elsewhere_count_for_the_question_before_many_removals() {
-    let (mut w, e) = setup(1550, VolumeRules::LINUX);
-    let mut e = engine(e.into_store());
-    settle(&mut w, &mut e);
-    let n = usize::try_from(e.config().mass_change_count).expect("small") + 1;
-    let name = |i: usize| format!("big{i}.bin");
-    for i in 0..n {
-        let mut body = SENT.to_vec();
-        body.extend(i.to_le_bytes());
-        w.fs.write(&[name(i).as_str()], &body);
-        w.remote
-            .faults
-            .push_back(Fault::LoseAnswerTo("upload_finish".into()));
-    }
-    e.notify(Event::WatcherOverflow);
-    let all = |w: &World, _: &Engine<MemStore>| w.remote.files().len() == n;
-    let mut steps = 0;
-    while !all(&w, &e) {
-        steps += 1;
-        assert!(steps < BOUND, "{} of {n} made", w.remote.files().len());
-        e.step(&mut w.env()).expect("ok");
-    }
-    for i in 0..n {
-        w.remote.client_delete(&[name(i).as_str()]);
-    }
-    let mut e = engine(e.into_store());
-    e.notify(Event::RemoteHint);
-    match run_to_idle(&mut e, &mut w, BOUND).expect("ok") {
-        Settled::Paused(PauseReason::MassChange(v)) => {
-            assert!(!w.fs.user_files().is_empty(), "one over the line went");
-            e.approve_mass_change(v.token);
+fn the_first_name_is_kept_when_the_person_takes_the_second() {
+    let acts: [Act; 3] = [
+        ("removes", |w| w.fs.remove(&["Team", "new.bin"])),
+        ("edits", |w| w.fs.write(&["Team", "new.bin"], &EDIT)),
+        ("renames", |w| {
+            w.fs.rename(&["Team", "new.bin"], &["Team", "mine.bin"]);
+        }),
+    ];
+    let mut wrong = Vec::new();
+    let mut played = [0; 3];
+    for (i, (name, act)) in acts.into_iter().enumerate() {
+        for trash in [false, true] {
+            for told in [false, true] {
+                for steps in 0..60 {
+                    let (mut w, mut e) = setup(1595, VolumeRules::LINUX);
+                    w.remote
+                        .add_mount("team:1", "share", "team:1", "Team", "ada");
+                    w.remote.mount_mut("team:1").trash = trash;
+                    w.remote.mount_mut("team:1").versions = trash;
+                    w.remote.client_write(&["Team", "t.txt"], b"t");
+                    e = engine(e.into_store());
+                    settle(&mut w, &mut e);
+                    let from = w.remote.log.len();
+                    w.remote
+                        .faults
+                        .push_back(Fault::LoseAnswerTo("upload_finish".into()));
+                    w.fs.write(&["Team", "big.bin"], &SENT);
+                    e.notify(Event::WatcherOverflow);
+                    assert!(until(&mut w, &mut e, |w, _| sent(w, from, "upload_finish") == 1));
+                    w.remote
+                        .client_move(&["Team", "big.bin"], &["Team", "new.bin"]);
+                    e.notify(Event::RemoteHint);
+                    let second =
+                        |w: &World, _: &Engine<MemStore>| w.fs.exists(&["Team", "new.bin"]);
+                    assert!(until(&mut w, &mut e, second));
+                    for _ in 0..steps {
+                        if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                            e.wait_remote(&mut w.env(), 0).expect("ok");
+                        }
+                    }
+                    if !w.fs.exists(&["Team", "big.bin"]) {
+                        break;
+                    }
+                    played[i] += 1;
+                    act(&mut w);
+                    if told {
+                        e.notify(Event::WatcherOverflow);
+                    }
+                    settle(&mut w, &mut e);
+                    e.notify(Event::WatcherOverflow);
+                    e.notify(Event::RemoteHint);
+                    settle(&mut w, &mut e);
+                    let (here, there) = (w.fs.user_files(), w.remote.files());
+                    let at = format!("{name}, trash {trash}, told {told}, step {steps}");
+                    if !here.values().any(|b| b[..] == SENT) {
+                        wrong.push(format!("{at}: gone from here: {:?}", here.keys()));
+                    }
+                    if here != there {
+                        wrong.push(format!("{at}: {:?}, {:?}", here.keys(), there.keys()));
+                    }
+                    if !e.observe().expect("ok").problems.is_empty() {
+                        wrong.push(format!("{at}: listed"));
+                    }
+                }
+            }
         }
-        other => panic!("no question: {other:?}, {} here", w.fs.user_files().len()),
     }
-    settle(&mut w, &mut e);
-    assert_converged(&w, &e);
-    assert!(w.fs.user_files().is_empty());
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(played.iter().all(|n| *n > 8), "{played:?}");
 }
 
 /// Moved on Hearth to where this device does not sync: the file stays, and
-/// is listed.
+/// goes up again as a new one.
 #[test]
-fn moved_to_a_folder_not_synced_here_it_stays_and_is_listed() {
+fn moved_to_a_folder_not_synced_here_it_stays() {
     let (mut w, mut e, from) = made_unheard(1560, false);
     w.remote.add_mount("far:1", "share", "far:1", "Far", "ada");
     w.remote.mount_mut("far:1").prompt = "ask".into();
@@ -571,18 +596,8 @@ fn moved_to_a_folder_not_synced_here_it_stays_and_is_listed() {
     settle(&mut w, &mut e);
     let here = w.fs.user_files();
     assert_eq!(here.get("d/big.bin").map(Vec::as_slice), Some(&SENT[..]));
-    let listed: Vec<ProblemKind> = e
-        .observe()
-        .expect("ok")
-        .problems
-        .iter()
-        .map(|p| p.kind)
-        .collect();
-    assert_eq!(
-        listed,
-        [ProblemKind::Refused],
-        "{:?}",
-        &w.remote.log[from..]
-    );
+    assert!(w.remote.files().contains_key("d/big.bin"));
+    let listed = e.observe().expect("ok").problems;
+    assert!(listed.is_empty(), "{listed:?}");
     assert_eq!(sent(&w, from, "tree"), 0);
 }
