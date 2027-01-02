@@ -270,6 +270,11 @@ pub fn sim_config(spec: &DeviceSpec) -> Config {
     c.range_size = 4 << 10;
     c.copy_check_min = 1 << 10;
     c.disk_reserve_bytes = 0;
+    // As far away as the slow timer: settling waits for a timer less than
+    // `RETRY_HORIZON_NS` away, and an item whose lock never ends would
+    // never let it end. The shorter time is the core's own tests'
+    // (`tests::locked_sooner`).
+    c.lock_retry_s = c.problem_retry_s;
     // One download put in place a step: the reference model reads one
     // visible change of the disk per engine step (docs/model-needs.md),
     // and a step that landed several new files gave it several. The
