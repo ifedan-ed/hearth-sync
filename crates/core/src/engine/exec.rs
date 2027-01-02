@@ -563,9 +563,15 @@ pub(super) struct Refused {
     remote: Option<RemoteId>,
     /// The entry, read after the refusal, left Hearth's picture as it
     /// was: the request was sent once more, and a second refusal of it
-    /// cannot be true.
+    /// cannot be true, unless Hearth changed since (`seen`).
     confirmed: bool,
+    /// Hearth's picture of the node and of the folder the request names,
+    /// each by id and number, when the request was sent once more.
+    seen: Seen,
 }
+
+/// Hearth's picture of a node and of a target folder, by id and number.
+type Seen = [Option<(RemoteId, u64)>; 2];
 
 impl Refused {
     /// A hold read back from the store at a start (`Engine::load_refused`):
@@ -575,6 +581,7 @@ impl Refused {
             op: None,
             remote: Some(remote),
             confirmed: false,
+            seen: [None, None],
         }
     }
 
@@ -1581,16 +1588,25 @@ impl<S: Store> Engine<S> {
                         .as_ref()
                         .and_then(|r| r.remote.as_ref())
                         .map(|r| r.id.clone());
-                    let again = self.refused.remove(&op.node).filter(|r| {
-                        r.confirmed && r.op.as_ref().is_some_and(|o| same_request(o, &op))
-                    });
+                    let again = match self.refused.remove(&op.node) {
+                        // A 404 is the feed's to explain, the second as the
+                        // first (rule 8, `note_not_found` above).
+                        Some(r)
+                            if r.confirmed
+                                && !f.not_found
+                                && r.op.as_ref().is_some_and(|o| same_request(o, &op))
+                                && !self.changed_since_read(&r, &op, f.entry.as_ref())? =>
+                        {
+                            Some(r)
+                        }
+                        _ => None,
+                    };
                     if let Some(r) = again {
                         // Refused again after Hearth's state was read and
-                        // explained nothing. With an entry that says the
-                        // condition holds, an answer that cannot be true
-                        // (6.6 rule 9): the mount is resynced. Without one
-                        // (a create), the item is listed and waits for a
-                        // change.
+                        // explained nothing, and nothing changed since. With
+                        // an entry, an answer that cannot be true (6.6 rule
+                        // 9): the mount is resynced. Without one (a create),
+                        // the item is listed and waits for a change.
                         let mount = rec.map(|x| x.remote.map_or(x.mount, |y| y.mount));
                         if r.remote.is_some() {
                             confirmed_twice = mount;
@@ -1604,6 +1620,7 @@ impl<S: Store> Engine<S> {
                                 op: Some(op.clone()),
                                 remote,
                                 confirmed: false,
+                                seen: [None, None],
                             },
                         );
                         if !has_session(&op) {
@@ -1670,8 +1687,8 @@ impl<S: Store> Engine<S> {
     /// 412"). If the answer changes Hearth's picture, the operation is
     /// dropped and the node planned again from it. If the picture stands
     /// as it was, the answer is true and the request is sent once more;
-    /// a second refusal of it cannot be true (6.6 rule 9), and `fail_op`
-    /// resyncs the mount. For a node with no entry (a create refused for
+    /// a second refusal of it, with Hearth unchanged since, cannot be true
+    /// (6.6 rule 9), and `fail_op` resyncs the mount. For a node with no entry (a create refused for
     /// its place) the feed round read since is the news; a second refusal
     /// lists it, to wait for a change. True when the operation is to be
     /// sent now.
@@ -1681,9 +1698,11 @@ impl<S: Store> Engine<S> {
             // No entry to read (a create refused for its place): the feed
             // round the refusal asked for was Hearth's news, and the
             // request goes once more.
+            let seen = self.seen_on_hearth(op)?;
             if let Some(r) = self.refused.get_mut(&op.node) {
                 r.op = Some(op.clone());
                 r.confirmed = true;
+                r.seen = seen;
             }
             return Ok(true);
         };
@@ -1736,16 +1755,58 @@ impl<S: Store> Engine<S> {
         self.take_in_entry(env, op.node, &info.entry)?;
         let after = self.rec(op.node)?.and_then(|r| r.remote);
         if before == after {
+            if self.refused.get(&op.node).is_some_and(|r| r.op.is_none()) {
+                // A hold read back at a start names no request. The entry
+                // is read, which is all it asked for, and this request may
+                // never have been sent: its refusal is a first one (E149).
+                self.refused.remove(&op.node);
+                return Ok(true);
+            }
+            let seen = self.seen_on_hearth(op)?;
             if let Some(r) = self.refused.get_mut(&op.node) {
-                // A hold read back at a start names no request: it is this
-                // one from now on, so a second refusal of it is known.
                 r.op = Some(op.clone());
                 r.confirmed = true;
+                r.seen = seen;
             }
             return Ok(true);
         }
         self.drop_planned_op(op)?;
         Ok(false)
+    }
+
+    /// Hearth's picture of what the request of `op` names.
+    fn seen_on_hearth(&self, op: &OpRow) -> EngineResult<Seen> {
+        let held = |n: Option<NodeId>| -> EngineResult<Option<(RemoteId, u64)>> {
+            let rec = n.map(|n| self.rec(n)).transpose()?.flatten();
+            Ok(rec.and_then(|rec| rec.remote).map(|r| (r.id, r.seq)))
+        };
+        Ok([held(Some(op.node))?, held(op.target_parent)?])
+    }
+
+    /// Whether Hearth changed after the entry was read and the request of
+    /// `op` sent once more, which explains its second refusal: the feed
+    /// brought news of what it names, or the refusal's own entry is news,
+    /// of this item or of one at the place it asks for. Two true refusals
+    /// of one item were taken for an answer that cannot be true, and every
+    /// move and removal of the mount not yet sent was forgotten (E149).
+    fn changed_since_read(
+        &self,
+        r: &Refused,
+        op: &OpRow,
+        entry: Option<&Entry>,
+    ) -> EngineResult<bool> {
+        if self.seen_on_hearth(op)? != r.seen {
+            return Ok(true);
+        }
+        // An entry `take_in_entry` leaves out is no news.
+        let Some(e) = entry.filter(|e| e.parent.is_some()) else {
+            return Ok(false);
+        };
+        let held = match self.store.node_by_remote(&e.id)? {
+            Some(n) => self.rec(n)?.and_then(|rec| rec.remote),
+            None => None,
+        };
+        Ok(held.is_none_or(|h| e.seq > h.seq))
     }
 
     /// Drops an operation still `Planned` (nothing of it was done on

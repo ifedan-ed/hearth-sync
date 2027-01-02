@@ -1418,6 +1418,26 @@ a node the store no longer has, and the store refuses that (the
 simulator's E20: a clash's listed node, gone with a folder deleted on
 Hearth, woken by its holder's change as `MarkDirty`).
 
+### A request refused twice (E23, E149)
+
+A request Hearth refused for the state it assumed goes again unchanged only
+after the feed and the item's entry were read and changed nothing. Refused
+once more, the answer cannot be true (6.6 rule 9), and the mount is resynced
+without its bases, but only if Hearth did not change after that read. It did
+when
+
+- the feed has since brought news of the item or of the folder the request
+  names (`Refused::seen`, each by id and number), or
+- the refusal's own entry is newer than the one held, or not held at all
+  (an item now at the name asked for), or
+- the answer is 404: what it means is the feed's to say (rule 8).
+
+Then the refusal counts as a first one: its entry is taken in and the item is
+planned again. The resync forgets every move and removal of the mount not yet
+sent, so it must not follow from answers that are true. A removal of a folder
+is refused for what is below it, which its entry does not show; there the
+feed alone tells, by moving the cursor the next request names.
+
 ## The store
 
 One batch, all or nothing. The SQLite store runs a batch as one
@@ -1522,7 +1542,9 @@ recovery reads, durable. In practice:
    sooner than R46's period.
    What holds the request across a start is durable too: the E23 hold on
    a node with an entry (`MetaKey::RefusedEntries`, read back as a hold
-   on every write of the node until its entry is read), and the listing
+   on every write of the node until its entry is read; the request that
+   follows is a first one, for it may never have been sent: E149), and the
+   listing
    of an item refused for a lock, a full quota or a scan, which a start
    does not plan again (it waits for R46's slow retry, a whole period
    after its own refusal, or a change; F3, G9). A resync of the mount

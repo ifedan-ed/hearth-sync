@@ -131,6 +131,9 @@ pub struct FakeMount {
     pub prompt: String,
 }
 
+/// Something another client does to Hearth.
+pub type WebAct = fn(&mut FakeRemote);
+
 /// One injected fault for the next request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -190,6 +193,9 @@ pub struct FakeRemote {
     versions: BTreeMap<u64, Vec<Hash>>,
     /// Faults for the next requests, in order.
     pub faults: VecDeque<Fault>,
+    /// What another client does just before the next request of this name
+    /// is answered: a change no feed has told the device of.
+    pub before: Option<(String, WebAct)>,
     /// Entries an administrator holds locked (`lock`, `lock_until`), with
     /// the lock's end Hearth names, if any (`details.lock.until`, in
     /// microseconds): every replace or move of one is refused 423
@@ -304,6 +310,7 @@ impl FakeRemote {
             blocks_sent: 0,
             versions: BTreeMap::new(),
             faults: VecDeque::new(),
+            before: None,
             locked: BTreeMap::new(),
             kept: BTreeSet::new(),
             log: Vec::new(),
@@ -649,6 +656,9 @@ impl FakeRemote {
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
         self.log.push(name.to_owned());
+        if let Some((_, act)) = self.before.take_if(|(n, _)| n == name) {
+            act(self);
+        }
         if let Some(
             Fault::RefuseRequest(target, _, _)
             | Fault::RefuseWith(target, _, _, _)

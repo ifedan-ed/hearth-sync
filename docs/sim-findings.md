@@ -19,6 +19,39 @@ replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
+## Found by the end-to-end stage of kills on 2027-01-02: E149, E150
+
+- E149 (an engine fault; nothing lost, but what the person had done came
+  undone; fixed). Another device saves a file, and this device's download of
+  it is refused 412, rightly. The device restarts and asks for the newer
+  version; before the request arrives the file is saved once more, and it is
+  refused 412 again, rightly again. The device then forgot what it and
+  Hearth had agreed on for the whole mount and listed it from the start:
+  files the person had renamed or deleted, with that not sent yet, came back
+  under their old names, and old copies of files renamed elsewhere went up
+  as new. In one run 459 files and 35 folders came back. The same happened
+  with a replace, a large upload, a move, a folder's move and a removal, and
+  when the second answer was a true 404 or 409. Scenes:
+  `tests::e149_two_true_refusals`.
+- Known and left: a folder's removal refused twice with no restart between,
+  when the first refusal was not explained by anything Hearth then says.
+  The second refusal, true because a file was put in the folder meanwhile,
+  still has the mount listed from the start. Hearth refuses such a removal
+  for what is below the folder, and the folder's own entry does not show
+  it. It takes a first refusal that was not true: a true one is followed in
+  the feed by the change it was for, and the next removal is then another
+  request. With a restart between, it is fixed with the others.
+- E150 (an engine fault; nothing lost, but what the person had done comes
+  undone; open). Found while E149 was mended, in the test kit. A large new
+  file goes up and is made on Hearth, but the answer to its finish is lost,
+  or the device stops before it. Another device renames the new file or saves
+  it again. The device hears of that, asks to finish once more and gets the
+  first answer again, as the contract says (10.5). It takes that for an
+  answer that cannot be true, because the entry no longer looks so, and has
+  the whole mount listed again without what was agreed, as in E149. The file
+  then stands twice: under both names, or as a conflict copy. (If the other
+  device deletes the new file instead, it is E148.)
+
 ## The range 232000 to 232399 (2027-01-01)
 
 Four of 400 seeds fail (`crates/sim/quick-expected-232000.txt`), on main
