@@ -45,6 +45,12 @@ pub fn dump(store: &dyn Store) -> String {
             store.local_children(n).unwrap_or_default(),
             store.synced_children(n).unwrap_or_default()
         );
+        if let Ok(Some(rec)) = store.node(n)
+            && let Some((folder, name)) = rec.remote.and_then(|r| Some((r.parent?, r.name)))
+        {
+            let named = store.remote_children_named(&folder, &name);
+            let _ = writeln!(out, "  of its name there {:?}", named.unwrap_or_default());
+        }
     }
     for o in store.ops().unwrap_or_default() {
         let _ = writeln!(out, "{o:?}");
@@ -444,6 +450,16 @@ pub fn round_trips_every_row<S: Store>(make: &dyn Fn() -> S) {
         s.remote_children(&RemoteId("r2".into())).unwrap(),
         vec![NodeId(3), NodeId(4)]
     );
+    for c in [NodeId(3), NodeId(4)] {
+        let name = s.node(c).unwrap().unwrap().remote.unwrap().name;
+        let found = s.remote_children_named(&RemoteId("r2".into()), &name);
+        assert_eq!(found.unwrap(), vec![c], "{name}");
+        // Exactly the name, and only in that folder.
+        for (folder, other) in [("r2", name.to_uppercase()), ("r1", name)] {
+            let found = s.remote_children_named(&RemoteId(folder.into()), &other);
+            assert_eq!(found.unwrap(), vec![], "{other} in {folder}");
+        }
+    }
     assert_eq!(s.synced_children(NodeId(2)).unwrap(), vec![NodeId(3)]);
     assert_empty(&check_consistency(&s).unwrap());
 

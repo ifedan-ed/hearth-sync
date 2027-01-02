@@ -19,6 +19,7 @@
 //! made since its last flush, never part of one and never one without the
 //! ones after it.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{ConflictId, FileId, Kind, MountId, NodeId, OpId, RecoveredId, RemoteId};
@@ -61,6 +62,8 @@ pub struct MemStore {
     /// The undo lists of the batches applied since the last `sync`, oldest
     /// first: what a power cut may still take away.
     unsynced: Vec<Vec<Undo>>,
+    /// How many node records were read (`nodes_read`).
+    nodes_read: Cell<u64>,
     /// Told what is durable, for a test kit that checks the engine's
     /// durability boundary (`DurabilityWitness`); none unless asked for.
     witness: Option<DurabilityWitness>,
@@ -103,6 +106,14 @@ impl MemStore {
     #[must_use]
     pub fn new() -> MemStore {
         MemStore::default()
+    }
+
+    /// How many times a node's record has been read (`Store::node`), for
+    /// the tests that hold the engine to a number of reads: unlike a time,
+    /// it is the same on a busy machine.
+    #[must_use]
+    pub fn nodes_read(&self) -> u64 {
+        self.nodes_read.get()
     }
 
     /// A power cut: of the batches applied since the last `sync`, the first
@@ -766,6 +777,7 @@ impl Store for MemStore {
     }
 
     fn node(&self, node: NodeId) -> StoreResult<Option<NodeRecord>> {
+        self.nodes_read.set(self.nodes_read.get() + 1);
         Ok(self.nodes.get(&node).cloned())
     }
 
@@ -802,6 +814,19 @@ impl Store for MemStore {
             .remote_kids
             .get(parent)
             .map_or_default(|s| s.iter().copied().collect()))
+    }
+
+    fn remote_children_named(&self, parent: &RemoteId, name: &str) -> StoreResult<Vec<NodeId>> {
+        let named = |n: &NodeId| {
+            self.nodes
+                .get(n)
+                .and_then(|rec| rec.remote.as_ref())
+                .is_some_and(|r| r.name == name)
+        };
+        Ok(self
+            .remote_kids
+            .get(parent)
+            .map_or_default(|s| s.iter().copied().filter(|n| named(n)).collect()))
     }
 
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {

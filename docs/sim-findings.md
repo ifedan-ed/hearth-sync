@@ -19,7 +19,7 @@ replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
-## Found by the end-to-end stage of kills on 2027-01-02: E149, E150
+## Found by the end-to-end stage of kills on 2027-01-02: E149, E150, E152
 
 - E149 (an engine fault; nothing lost, but what the person had done came
   undone; fixed). Another device saves a file, and this device's download of
@@ -56,11 +56,36 @@ hearth-sync-sim --features model --release --`.
   then stood twice: under both names, or as a conflict copy. Now the entry is
   read as it is, and what was done to it elsewhere comes down as for any
   synced file. Scenes: `tests::e150_finish_answered_again`.
-- E151 (an engine fault; nothing lost; open, read in the code and not
+- E152 (an engine fault; nothing lost; open, read in the code and not
   played). A small new file, or a folder, is made on Hearth and the answer is
   lost. Another device renames it before the device asks again. The device
   finds nothing under the name it sent and makes it once more, so it stands
   on Hearth under both names.
+
+## Found by the end-to-end stage of kills on 2027-01-02, the time it took: E151
+
+- E151 (an engine fault of speed; no loss; fixed). A device stopped with many
+  new items to send showed "syncing" for 7 to 11 minutes after its last start
+  and neither sent nor fetched anything meanwhile; the stage ran out of its
+  15 minutes twice. Nothing waited for anything. At the start of every
+  planning pass the engine asked which of Hearth's entries could be its own
+  creations whose answer it had not heard, and for each such creation it read
+  every entry of the folder: 168 creations in a folder of 173 entries, 29,000
+  records, 0.8 s. A start takes every creation in the journal for possibly
+  sent, and a pass ends at the first decision that only records something, so
+  a thousand files gone on both sides were a thousand such passes. With 1,000
+  creations in a folder of 10,000 entries one pass took 474 s. Any start
+  with many new files waiting for one large folder brings it; so does a lost
+  connection, for the files sent at that moment. Two more places read the
+  whole folder for each new file, with no stop needed: the plan, for the name
+  on Hearth, and the send, for an equal file made there meanwhile. Fixed: the
+  first is answered from the journal alone (`engine::own_echoes`, compared
+  with the old answer on 4,000 random states), the plan reads a folder once a
+  pass (`Planner::entries_by_key`), the send asks the store by name
+  (`Store::remote_children_named`). The scenes count records read, not time
+  (`tests::e151_many_new_in_a_large_folder`): 27,000 where it was 8.9
+  million. One record a pass stays as it is: without the walk it costs a
+  millisecond.
 
 ## The range 232000 to 232399 (2027-01-01)
 

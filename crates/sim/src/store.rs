@@ -316,6 +316,9 @@ impl Store for SimStore {
     fn remote_children(&self, parent: &RemoteId) -> StoreResult<Vec<NodeId>> {
         self.inner.remote_children(parent)
     }
+    fn remote_children_named(&self, parent: &RemoteId, name: &str) -> StoreResult<Vec<NodeId>> {
+        self.inner.remote_children_named(parent, name)
+    }
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         self.inner.synced_children(parent)
     }

@@ -78,6 +78,7 @@
 //! on the disk; an item the person put in it keeps the folder there (made
 //! again on Hearth, as any folder Hearth deleted that still holds one).
 
+mod echoes;
 pub mod table;
 
 use std::cell::{Cell, RefCell};
@@ -96,6 +97,7 @@ use crate::tree::{
     SwapMemberRow, SwapStep, SyncedRow,
 };
 use crate::view::{self, Place};
+pub use echoes::OwnEchoes;
 use table::{
     FileCell, FileChange, FileStep, FolderCell, FolderChange, file_cell, file_step, folder_cell,
 };
@@ -370,10 +372,10 @@ pub struct Planner<'a> {
     /// (`Engine::stays_unreadable`): they can still be moved, so they hold
     /// up nobody who wants their name (`Planner::cannot_sync`).
     pub only_unreadable: BTreeSet<NodeId>,
-    /// Nodes that may be this device's own creations, heard from Hearth
-    /// before their answer was, each with the creating node
+    /// Where an entry of Hearth's may be this device's own creation,
+    /// heard before its answer was, each with the creating node
     /// (`Engine::possible_own_echoes`). Empty where the caller gives none.
-    pub own_echoes: BTreeMap<NodeId, NodeId>,
+    pub own_echoes: OwnEchoes,
     /// Nodes with an operation in flight, and those given one in this
     /// pass.
     in_flight: RefCell<BTreeSet<NodeId>>,
@@ -403,6 +405,10 @@ pub struct Planner<'a> {
     /// (`remote_cycle`); unremembered, a chain of `k` folders cost `2^k`
     /// (the twelfth review's F2: 24.8 s for one pass at `k` = 24).
     sent: RefCell<BTreeMap<NodeId, bool>>,
+    /// Per pass: what Hearth holds in a folder, by each name's key under
+    /// the volume's rules (`entries_by_key`), so that a folder with many
+    /// new items is read once, not once for each of them (E151).
+    entries: RefCell<BTreeMap<RemoteId, BTreeMap<NameKey, Vec<NodeId>>>>,
     /// Per pass: each folder's exclusion and its path on Hearth, so a
     /// first sync of a million files reads each folder once, not once per
     /// file below it.
@@ -552,7 +558,7 @@ impl<'a> Planner<'a> {
             clash_not_decided: BTreeSet::new(),
             decided_again: BTreeSet::new(),
             only_unreadable: BTreeSet::new(),
-            own_echoes: BTreeMap::new(),
+            own_echoes: OwnEchoes::default(),
             in_flight: RefCell::new(in_flight),
             split_deletes,
             name_bytes_max,
@@ -563,6 +569,7 @@ impl<'a> Planner<'a> {
             deletable: RefCell::new(BTreeMap::new()),
             survives: RefCell::new(BTreeMap::new()),
             sent: RefCell::new(BTreeMap::new()),
+            entries: RefCell::new(BTreeMap::new()),
             excluded: RefCell::new(BTreeMap::new()),
             notes: RefCell::new(BTreeMap::new()),
             remote_paths: RefCell::new(BTreeMap::new()),
@@ -2963,6 +2970,30 @@ impl<'a> Planner<'a> {
         }
     }
 
+    /// The nodes of Hearth's entries in a folder whose name has this key
+    /// under the volume's rules, lowest first.
+    fn entries_by_key(&self, folder: &RemoteId, key: &NameKey) -> StoreResult<Vec<NodeId>> {
+        if !self.entries.borrow().contains_key(folder) {
+            let mut by_key: BTreeMap<NameKey, Vec<NodeId>> = BTreeMap::new();
+            for c in self.store.remote_children(folder)? {
+                if let Some(r) = self.store.node(c)?.and_then(|x| x.remote) {
+                    by_key
+                        .entry(key_of_str(&r.name, &self.cfg.volume))
+                        .or_default()
+                        .push(c);
+                }
+            }
+            self.entries.borrow_mut().insert(folder.clone(), by_key);
+        }
+        Ok(self
+            .entries
+            .borrow()
+            .get(folder)
+            .and_then(|by_key| by_key.get(key))
+            .cloned()
+            .unwrap_or_default())
+    }
+
     /// Whether anything Hearth holds in this folder stays when the device
     /// deleted the folder, or may stay: the folder is then not deleted on
     /// Hearth now.
@@ -3013,8 +3044,8 @@ impl<'a> Planner<'a> {
                 Stays::Yes
             });
         }
-        if let Some(creator) = self.own_echoes.get(&n) {
-            return Ok(Stays::InDoubt(*creator));
+        if let Some(creator) = self.own_echoes.creator_of(&rec) {
+            return Ok(Stays::InDoubt(creator));
         }
         if self.problems.get(&n) == Some(&ProblemKind::SwapInterrupted) && self.busy(n) {
             return Ok(Stays::InDoubt(n));
@@ -5325,7 +5356,10 @@ impl<'a> Planner<'a> {
         // Hearth's `D3` on a case-insensitive volume were made two folders
         // on Hearth, the second then a name clash on the device, and what
         // was inside it never came down (E10).
-        let kids = self.store.remote_children(&pr.id)?;
+        let my_key = key_of_str(&place.name, &self.cfg.volume);
+        // Of Hearth's entries there only those of this name under the
+        // volume's rules matter, one of exactly this name among them.
+        let kids = self.entries_by_key(&pr.id, &my_key)?;
         let mut exact = false;
         for o in &kids {
             if *o != rec.node
@@ -5334,7 +5368,6 @@ impl<'a> Planner<'a> {
                 exact |= or.name == place.name;
             }
         }
-        let my_key = key_of_str(&place.name, &self.cfg.volume);
         for o in kids {
             if o == rec.node {
                 continue;
@@ -5347,11 +5380,7 @@ impl<'a> Planner<'a> {
             };
             let o_remote_only = orec.local.is_none() && orec.synced.is_none();
             if or.name != place.name {
-                if !exact
-                    && me_local_only
-                    && o_remote_only
-                    && key_of_str(&or.name, &self.cfg.volume) == my_key
-                    && same_item_by_volume_rules(rec, &orec)
+                if !exact && me_local_only && o_remote_only && same_item_by_volume_rules(rec, &orec)
                 {
                     return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
                 }
@@ -5362,10 +5391,10 @@ impl<'a> Planner<'a> {
             // is that item, which the person may have moved on. Taken for
             // somebody else's, it kept the name and this item stepped
             // aside as a conflict copy (E121).
-            if let Some(creator) = self.own_echoes.get(&o)
-                && *creator != rec.node
+            if let Some(creator) = self.own_echoes.creator_of(&orec)
+                && creator != rec.node
             {
-                return Ok(Target::Wait(Some(*creator)));
+                return Ok(Target::Wait(Some(creator)));
             }
             // The holder is missing on the disk, not yet confirmed gone
             // (or in a folder that is): whether it leaves the name by a

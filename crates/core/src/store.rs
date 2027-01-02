@@ -423,6 +423,16 @@ pub trait Store {
     /// `Io` when the database cannot be read; `Corrupt` when a row read is
     /// not one this engine wrote.
     fn remote_children(&self, parent: &RemoteId) -> StoreResult<Vec<NodeId>>;
+    /// Those of `remote_children` whose name on Hearth is exactly `name`,
+    /// byte for byte (the caller gives it in NFC, as Hearth holds names).
+    /// The store looks through the folder itself, without reading each
+    /// node's record: for a question asked once per item.
+    ///
+    /// # Errors
+    ///
+    /// `Io` when the database cannot be read; `Corrupt` when a row read is
+    /// not one this engine wrote.
+    fn remote_children_named(&self, parent: &RemoteId, name: &str) -> StoreResult<Vec<NodeId>>;
     /// The nodes whose base names this folder as parent.
     ///
     /// # Errors

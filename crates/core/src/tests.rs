@@ -39,6 +39,7 @@ mod e144_shared_again_hearth_wins;
 mod e146_unsettled_writes;
 mod e149_two_true_refusals;
 mod e150_finish_answered_again;
+mod e151_many_new_in_a_large_folder;
 mod e30;
 mod e36;
 mod e40;
