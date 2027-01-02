@@ -49,6 +49,16 @@ hearth-sync-sim --features model --release --`.
   Hearth's. The folder is removed on the device, and Hearth refuses the
   removal for that file. The folder stays on Hearth and is listed on the
   device as refused, and the file is not seen there. Nothing is lost.
+- Known and left: the answer to an ordinary write (a create, a replace, a
+  move) names no mount, and the engine takes the one its folder is held in.
+  If the folder went to a share just before the write and comes back before
+  the feed is read, the entry is held with the share's number as home's. Home
+  counts lower, so its later news of that item counts as older and is passed
+  over. A change or removal made elsewhere could then stay unseen here, and
+  the item, once its folder is listed again, could leave this device while it
+  is still on Hearth. Read in the code after the same fault was mended for a
+  finish asked again (E150); not played, and not seen in a run. Hearth would
+  have to name the mount in those answers, as it does when an entry is read.
 - E150 (an engine fault; nothing lost, but what the person had done came
   undone; fixed). Found while E149 was mended, in the test kit. A large new
   file goes up and is made on Hearth, but the answer to its finish is lost,
