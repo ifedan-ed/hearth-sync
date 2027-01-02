@@ -78,7 +78,8 @@
 //! - `pending_nodes` holds every node a batch applied since the last
 //!   `sync` wrote rows of, `pending_places` every place (a folder and a
 //!   name, on the disk or on Hearth) one of them gave to or took from an
-//!   item, and `pending_wide` is true when one wrote more than single
+//!   item (a row that waits without a key of its own still counts at its
+//!   name: `disk_places`), and `pending_wide` is true when one wrote more than single
 //!   items or what it wrote is not known (a start). All are cleared only
 //!   by `sync`.
 //! - `step` is set only while `Engine::run_op` steps a file's transfer;
@@ -104,9 +105,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Engine, EngineResult};
 use crate::env::Env;
 use crate::ids::{Kind, NodeId, OpId, RemoteId};
-use crate::names::{NameKey, key_of_str, to_nfc};
+use crate::names::{NameKey, key_of_str, name_key, to_nfc};
 use crate::store::{Batch, Store, Write, WriteAbout};
-use crate::tree::{NodeRecord, OpKind, OpRow, OpState};
+use crate::tree::{LocalRow, NodeRecord, OpKind, OpRow, OpState};
 
 /// A place an item can hold: a folder and a name, on the disk (the
 /// folder's node and the name's key on the volume) or on Hearth (the
@@ -315,7 +316,11 @@ impl<S: Store> Engine<S> {
         }
         for w in batch {
             let new = match w {
-                Write::PutLocal(l) => l.parent.map(|p| Place::Disk(p, l.key.clone())),
+                Write::PutLocal(l) => {
+                    let places = self.disk_places(l);
+                    self.durability.pending_places.extend(places);
+                    continue;
+                }
                 Write::PutRemote(r) => r.parent.clone().map(|p| Place::Hearth(p, r.name.clone())),
                 Write::PutSynced(s) => s
                     .parent
@@ -630,14 +635,29 @@ impl<S: Store> Engine<S> {
 }
 
 impl<S: Store> Engine<S> {
+    /// The places a local picture names on the disk. A row whose place
+    /// another item took waits under a key no name has (`scan`'s `gone`
+    /// keys, `startup::parking_key`) and keeps its name until it is found
+    /// again. The place of that name counts as well: a batch that moves the
+    /// row on took it from there, as the disk and the witness name it.
+    fn disk_places(&self, l: &LocalRow) -> Vec<Place> {
+        let Some(p) = l.parent else {
+            return Vec::new();
+        };
+        let mut places = vec![Place::Disk(p, l.key.clone())];
+        if l.key.0.starts_with('\0')
+            && let Some(key) = name_key(&l.name, &self.cfg.volume)
+        {
+            places.push(Place::Disk(p, key));
+        }
+        places
+    }
+
     /// The places a node's pictures and base hold now: its local picture's
     /// and its base's on the disk (by the folder's node and the volume's
     /// key of the name), its remote picture's on Hearth.
     fn places_of(&self, rec: &NodeRecord) -> Vec<Place> {
-        let disk = rec
-            .local
-            .as_ref()
-            .and_then(|l| l.parent.map(|p| Place::Disk(p, l.key.clone())));
+        let disk = rec.local.as_ref().map_or_default(|l| self.disk_places(l));
         let base = rec.synced.as_ref().and_then(|s| {
             s.parent
                 .map(|p| Place::Disk(p, key_of_str(&s.name, &self.cfg.volume)))

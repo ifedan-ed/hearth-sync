@@ -3,6 +3,17 @@
 The work log, for developers, newest first. An entry says what was true on its
 day: "not merged" or "not built" in an older one is no statement about today.
 
+## 2027-01-02: a look at a place a file had just left (branch stat-order)
+
+Found by a random test on the Mac, and older than today's work. A new file
+moves away and another takes its place while the sync runs: the scanner looked
+at that place to hash the second file while the row of the first one's move was
+not yet durable. The engine went by the key under which the first one waited,
+the test kit's check by its name. The engine counts the name too now, so the
+row is made durable first. Nothing could be lost before: the place was given to
+the second file by an earlier, durable batch, and a start finds the first one
+by its file number (`tests/props.rs`, with the power cut at each step).
+
 ## 2027-01-02: locked items are tried again sooner (branch locked-sooner)
 
 Every two minutes, twenty at a time, and at the lock's end, over a start too
