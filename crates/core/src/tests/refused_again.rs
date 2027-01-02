@@ -398,6 +398,41 @@ fn of_many_refused_items_twenty_are_tried_at_a_time() {
     assert!((60..=100).contains(&n), "{n} in ten minutes");
 }
 
+/// A refusal carries the item's entry from a share that counts higher, in a
+/// folder the device does not know; then the item is moved back, and home
+/// counts lower. That is no entry older than it is held.
+#[test]
+fn a_number_of_another_storage_in_a_refusal_is_not_held() {
+    for restarted in [false, true] {
+        let (mut w, mut e, _) = start(1612);
+        w.remote
+            .add_mount("team:1", "share", "team:1", "Team", "ada");
+        for i in 0..60u8 {
+            w.remote.client_write(&["Team", "busy.txt"], &[i]);
+        }
+        e.notify(Event::RemoteHint);
+        settle(&mut w, &mut e);
+        let from = w.remote.log.len();
+        w.remote.before = Some(("replace_content".into(), |r| {
+            r.client_mkdir(&["Team", "q"]);
+            r.client_move(F.0, &["Team", "q", "f.txt"]);
+            r.client_write(&["Team", "q", "f.txt"], b"web");
+        }));
+        w.fs.write(F.0, b"mine");
+        e.notify(Event::WatcherOverflow);
+        until_sent(&mut w, &mut e, from, "replace_content", 1);
+        w.remote.client_move(&["Team", "q", "f.txt"], F.0);
+        e.notify(Event::RemoteHint);
+        if restarted {
+            e = restart(e);
+        }
+        let end = ends_well("share", &mut w, &mut e, from);
+        for b in [&b"mine"[..], b"web"] {
+            assert!(end.values().any(|v| v == b), "{restarted}: {end:?}");
+        }
+    }
+}
+
 /// Hearth was restored from a backup in the same epoch and has counted past
 /// the device's cursor: an entry read by its id is older than it is held,
 /// and still so after the mounts and the feed were read. The mount is

@@ -2142,6 +2142,16 @@ impl<S: Store> Engine<S> {
         if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
         }
+        // Nor one in a folder the device does not hold: an entry names no
+        // mount, and its number is of the storage it is in (6.2). Held as
+        // the old mount's, the number of a share stood above every later
+        // one of home, and the entry, back in home, read older than held.
+        // The feed brings the folder, and the entry with it.
+        if let Some(p) = &e.parent
+            && self.store.node_by_remote(p)?.is_none()
+        {
+            return Ok(());
+        }
         let mount_id = match self.store.node(n)? {
             Some(rec) => self.mount_of_answer(&rec, e)?,
             None => return Ok(()),
