@@ -2998,10 +2998,17 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             .flatten()
             .filter_map(|path| w.refusal_last_received(path, kinds))
             .max();
-        // A lock's retry comes sooner (`Config::lock_retry_s`).
+        // A lock's retry comes sooner (`Config::lock_retry_s`), for a large
+        // file five times as late.
         let (period_s, bound_ns) = if p.kind == ProblemKind::Locked {
-            let period = i64::try_from(f.cfg.lock_retry_s).unwrap_or(i64::MAX);
-            (f.cfg.lock_retry_s, period.saturating_mul(2_000_000_000))
+            let large = p
+                .node
+                .and_then(|n| f.obs.node(n))
+                .and_then(|n| n.local.as_ref())
+                .is_some_and(|l| l.size > f.cfg.small_file_max);
+            let period_s = f.cfg.lock_retry_s * if large { 5 } else { 1 };
+            let period = i64::try_from(period_s).unwrap_or(i64::MAX);
+            (period_s, period.saturating_mul(2_000_000_000))
         } else {
             (f.cfg.problem_retry_s, bound_ns)
         };

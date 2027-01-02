@@ -167,11 +167,12 @@ fn renames_and_removals_are_tried_every_two_minutes() {
 }
 
 /// A locked file sends its content once at most: a large one is refused at
-/// the start of its upload each time, and one that first went with its
+/// the start of its upload each time, every ten minutes as it is read whole
+/// for that where it goes by blocks, and one that first went with its
 /// content asks with such a start from then on.
 #[test]
 fn the_tries_of_a_locked_file_send_no_content() {
-    for size in [1_000_000, 9 << 20] {
+    for (size, wait) in [(1_000_000, 120), (9 << 20, 600)] {
         let (mut w, mut e) = as_a_client(7_309, &[(&["a.bin"], b"a")]);
         w.remote.lock(&["a.bin"]);
         let edited = vec![7; size];
@@ -180,10 +181,11 @@ fn the_tries_of_a_locked_file_send_no_content() {
         in_place(&mut w, &mut e);
         assert_eq!(locked(&e), 1);
         for _ in 0..3 {
-            assert_eq!(after(&mut w, &mut e, 120), ["upload_start"], "{size}");
+            assert_empty(&after(&mut w, &mut e, wait - 1));
+            assert_eq!(after(&mut w, &mut e, 1), ["upload_start"], "{size}");
         }
         w.remote.unlock(&["a.bin"]);
-        after(&mut w, &mut e, 120);
+        after(&mut w, &mut e, wait);
         assert_eq!(locked(&e), 0, "{size}");
         assert_eq!(w.remote.read_path(&["a.bin"]), Some(edited), "{size}");
         assert_empty(&w.remote.repeated);
@@ -303,6 +305,28 @@ fn a_released_file_behind_many_locked_ones_has_its_turn_over_restarts() {
     let o = e.observe().expect("ok");
     assert!(o.problems.iter().all(|p| p.count >= 2), "each had a turn");
     assert_empty(&w.remote.repeated);
+}
+
+/// The clock is set back a day, and the client started again: the listings
+/// are later than now. Each of fifty has its turn in the time promised.
+#[test]
+fn listings_of_a_clock_set_back_have_their_turns() {
+    let (mut w, mut e) = as_a_client(7_310, &[(&["d", "a.txt"], b"a")]);
+    refuse_new_files(&mut w);
+    for i in 0..50 {
+        w.fs.write(&["d", &format!("n{i}.txt")], format!("new {i}").as_bytes());
+    }
+    e.notify(Event::FolderChanged(LocalPath::from_strs(&["d"])));
+    in_place(&mut w, &mut e);
+    assert_eq!(locked(&e), 50);
+    w.clock.set(w.clock.now_ns() - 86_400 * SECOND);
+    e = started_again(e);
+    in_place(&mut w, &mut e);
+    for _ in 0..3 {
+        after(&mut w, &mut e, 120);
+    }
+    let o = e.observe().expect("ok");
+    assert!(o.problems.iter().all(|p| p.count >= 2), "each had a turn");
 }
 
 /// A full quota keeps the slow timer's hour.
