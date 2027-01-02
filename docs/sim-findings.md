@@ -171,6 +171,26 @@ hearth-sync-sim --features model --release --`.
   probably the same. Seen with and without the mend of E153. What a power cut at
   that moment would do was not looked into.
 
+## Found while E153 was mended (2027-01-02): M59
+
+- M59, 218089 (the model alone; open, no loss): in a share where the person
+  may not rename, they swap two files while the device is offline. The device
+  puts both back under Hearth's names, as R18 asks, and both devices and
+  Hearth end equal. The model wants the files to stay as the person named
+  them, listed `read_only_move`: it counts an old name as taken also when the
+  file that holds it goes back itself. It shows only when the second rename
+  comes before the device has undone the first, and only offline, because the
+  model does not judge such a window exactly online. The seed passed before
+  E153 was mended: the wait for another file's upload moved the later steps.
+  The swap alone, played with 200 seeds, fails in the same 59 on the engine
+  before that mend and after it, and in none where the person may rename. To
+  be mended in the model in the next version.
+- Left for the next version, a change of the simulator: a request of a device
+  that is offline is answered as one whose answer was lost
+  (`RemoteError::Lost`). The client says `NotSent` where no connection was
+  made, and then nothing waits for a late write. With that changed seed 218089
+  passes, though M59 stays. Every set has to be run again with it.
+
 ## Found by the end-to-end stage of kills on 2027-01-02, the time it took: E151
 
 - E151 (an engine fault of speed; no loss; fixed). A device stopped with many
