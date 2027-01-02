@@ -171,6 +171,9 @@ pub struct CheckConfig {
     /// listed item at most once in it (3.17, R46: "one setting, an hour
     /// by default, never under 5 minutes").
     pub slow_period_us: i64,
+    /// The same for an item listed for a lock, which is tried again sooner
+    /// (docs/decisions.md, 2027-01-02).
+    pub lock_period_us: i64,
 }
 
 impl CheckConfig {
@@ -184,6 +187,7 @@ impl CheckConfig {
             mass_files: 50,
             mass_fraction: (1, 4),
             slow_period_us: 3_600_000_000,
+            lock_period_us: 120_000_000,
         }
     }
 }
@@ -5916,12 +5920,13 @@ impl Quiet {
                 .attempts
                 .entry((device.to_string(), item.to_string()))
                 .or_default();
-            let recent = starts
-                .iter()
-                .filter(|t| time - **t < cfg.slow_period_us)
-                .count();
+            let (period, allowed) = if code == "refused:locked" {
+                (cfg.lock_period_us, 2)
+            } else {
+                (cfg.slow_period_us, 1)
+            };
+            let recent = starts.iter().filter(|t| time - **t < period).count();
             starts.push(time);
-            let allowed = if code == "refused:locked" { 2 } else { 1 };
             if recent >= allowed {
                 return Some(
                     "each listed item retried at most once per period of the slow timer (3.17, R46)",

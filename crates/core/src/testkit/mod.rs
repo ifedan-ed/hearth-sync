@@ -173,7 +173,13 @@ impl World {
     /// Settings for tests: the plan's values, a short device name.
     #[must_use]
     pub fn config(rules: VolumeRules) -> Config {
-        Config::recommended("Laptop", probe::kit_volume(rules))
+        Config {
+            // As far away as the slow timer, so that `run_to_idle` does not
+            // wait for a lock's retry; tests/locked_sooner.rs has the
+            // shorter time a client runs with.
+            lock_retry_s: 3600,
+            ..Config::recommended("Laptop", probe::kit_volume(rules))
+        }
     }
 }
 

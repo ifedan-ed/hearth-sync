@@ -20,11 +20,10 @@
 //!
 //! R46's slow retry is the one exception the plan makes: a write refused
 //! 423 `locked` may go out again unchanged, with no news, once a whole
-//! slow period has passed since it was refused, and once more at the
-//! lock's `until` where the refusal gave one ("each listed item at most
-//! once per period of the slow timer, and once more at a lock's until").
+//! period (`Config::lock_retry_s`) has passed since it was refused, and
+//! once more at the lock's `until` where the refusal gave one.
 //! The watch is told the time by the world at each step (`World::env`)
-//! and holds the engine's period (`slow_period_ns`); a repeat of a locked
+//! and holds the engine's period (`lock_period_ns`); a repeat of a locked
 //! write sooner than that is a repeat. The other codes of R46's slow
 //! retry, 507 `quota` and 503 `scan_unavailable`, assume nothing of the
 //! state, so they are not watched here; their once a period is tested by
@@ -82,10 +81,10 @@ pub struct Watched<R> {
     pub repeated: Vec<String>,
     /// The wall clock at the present step (ns), as `World::env` gives it.
     now_ns: i64,
-    /// The engine's slow period (ns), `Config::problem_retry_s` of the
+    /// The engine's period for a lock (ns), `Config::lock_retry_s` of the
     /// test kit's settings (`World::config`); a test that runs its engine
     /// with another sets this to match.
-    pub slow_period_ns: i64,
+    pub lock_period_ns: i64,
     /// Every request the engine grouped several files or chunks into, or
     /// sent at once with others: what it was (`upload`, `read`: one
     /// request of that many files; `chunks`: that many requests at once)
@@ -116,15 +115,15 @@ impl<R> Watched<R> {
     /// Watches a remote.
     pub fn new(inner: R) -> Watched<R> {
         // The period of the test kit's settings, which its engines run
-        // with (the slow timer's does not depend on the volume's rules).
-        let period_s = super::World::config(crate::names::VolumeRules::LINUX).problem_retry_s;
+        // with (it does not depend on the volume's rules).
+        let period_s = super::World::config(crate::names::VolumeRules::LINUX).lock_retry_s;
         Watched {
             inner,
             refused: BTreeMap::new(),
             repeated: Vec::new(),
             grouped: Vec::new(),
             now_ns: 0,
-            slow_period_ns: i64::try_from(period_s)
+            lock_period_ns: i64::try_from(period_s)
                 .unwrap_or(i64::MAX)
                 .saturating_mul(1_000_000_000),
         }
@@ -145,7 +144,7 @@ impl<R> Watched<R> {
             return false;
         };
         let now = self.now_ns;
-        now < at || now >= at.saturating_add(self.slow_period_ns) || until.is_some_and(|u| now >= u)
+        now < at || now >= at.saturating_add(self.lock_period_ns) || until.is_some_and(|u| now >= u)
     }
 
     /// Sends one conditioned request, named by `key` (its kind, target,

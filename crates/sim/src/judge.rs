@@ -2998,6 +2998,13 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
             .flatten()
             .filter_map(|path| w.refusal_last_received(path, kinds))
             .max();
+        // A lock's retry comes sooner (`Config::lock_retry_s`).
+        let (period_s, bound_ns) = if p.kind == ProblemKind::Locked {
+            let period = i64::try_from(f.cfg.lock_retry_s).unwrap_or(i64::MAX);
+            (f.cfg.lock_retry_s, period.saturating_mul(2_000_000_000))
+        } else {
+            (f.cfg.problem_retry_s, bound_ns)
+        };
         if let Some(at) = last
             && w.now_ns.saturating_sub(at) > bound_ns
         {
@@ -3008,7 +3015,7 @@ fn refused_items_are_retried(w: &Witness, f: &SettledFacts<'_>) -> Vec<Found> {
                     "listed {:?} for a refusal received {} s ago and not tried again since (R46: the slow timer's retry, every {} s)",
                     p.kind,
                     (w.now_ns - at) / 1_000_000_000,
-                    f.cfg.problem_retry_s
+                    period_s
                 ),
             ));
         }

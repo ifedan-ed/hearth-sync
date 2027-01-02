@@ -133,7 +133,8 @@ impl<S: Store> Engine<S> {
             mass_answered: _,
             next_rescan_ns: _,
             next_problem_retry_ns: _,
-            next_slow_retry_ns: _,
+            next_slow_retry_ns,
+            turns: _,
             next_space_check_ns: _,
             old_copy_retry_ns: _,
             old_copy_look_ns: _,
@@ -175,7 +176,6 @@ impl<S: Store> Engine<S> {
             stray_moving,
             // By node, what Hearth answered about it.
             lock_ends,
-            lock_ended,
             mismatches,
             refused,
             refused_moves,
@@ -226,9 +226,8 @@ impl<S: Store> Engine<S> {
             ignored_names,
             old_copy_tries,
         ];
-        let of_hearth: [&mut dyn Keyed<NodeId>; 9] = [
+        let of_hearth: [&mut dyn Keyed<NodeId>; 8] = [
             lock_ends,
-            lock_ended,
             mismatches,
             refused,
             refused_moves,
@@ -272,6 +271,8 @@ impl<S: Store> Engine<S> {
                     }
                 }
                 circle_refused_first.retain(|(m, _)| !nodes.contains(m));
+                // Read again from the listings that are left.
+                *next_slow_retry_ns = next_slow_retry_ns.map(|_| i64::MIN);
                 if let Some(m) = mount {
                     // A 404 naming an entry of the mount needs no
                     // explanation any more, and the cursor last told of it
@@ -337,7 +338,6 @@ mod tests {
             e.ignored.insert(n, 1);
             e.ignored_names.insert(n, std::collections::BTreeMap::new());
             e.lock_ends.insert(n, 1);
-            e.lock_ended.insert(n);
             e.refused_moves.insert(n, change.clone());
             e.refused_against_held_rights.insert(n, change.clone());
             e.swap_refused.insert(n);
@@ -387,7 +387,6 @@ mod tests {
         note(e.ignored.contains_key(&n), "ignored");
         note(e.ignored_names.contains_key(&n), "ignored_names");
         note(e.lock_ends.contains_key(&n), "lock_ends");
-        note(e.lock_ended.contains(&n), "lock_ended");
         note(e.refused_moves.contains_key(&n), "refused_moves");
         note(
             e.refused_against_held_rights.contains_key(&n),
@@ -422,7 +421,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 27, "{kept:?}");
+        assert_eq!(kept.len(), 26, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -467,7 +466,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 28);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 27);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.settled_ops.contains(&OpId(3)));
@@ -501,7 +500,6 @@ mod tests {
                 "clash_not_decided",
                 "decided_again",
                 "end_woken",
-                "lock_ended",
                 "lock_ends",
                 "mass_agreed",
                 "plan_listed",

@@ -369,17 +369,12 @@ pub struct Engine<S: Store> {
     /// for equality only.
     quota_full: BTreeSet<String>,
     /// Items refused for a lock whose end Hearth gave (`details.lock.
-    /// until`), with that end on the clock: each is planned once more then
-    /// (R46: "once more at a lock's until"), and forgotten. In memory: the
-    /// end is also kept in the listing's time (`problem_write`), so a start
-    /// finds its retry there.
+    /// until`), with that end on the clock: `problem_write` keeps it in the
+    /// listing's time, so that the item is tried then (R46: "once more at a
+    /// lock's until").
     lock_ends: BTreeMap<NodeId, i64>,
-    /// Items whose lock Hearth said ends at a time now reached
-    /// (`lock_ends`): their next write goes once, though the slow period
-    /// since the listing has not passed (R46: "once more at a lock's
-    /// until"; `exec::slow_retry_due`). In memory: after a start the slow
-    /// timer tries them.
-    pub(super) lock_ended: BTreeSet<NodeId>,
+    /// The listed items tried lately, by kind of problem (`whose_turn`).
+    turns: BTreeMap<ProblemKind, Turns>,
     /// 404s for held entries that the feed has not explained yet (R22).
     unexplained: Vec<Unexplained>,
     // The disk's side.
@@ -768,7 +763,7 @@ impl<S: Store> Engine<S> {
             mount_holds: BTreeMap::new(),
             quota_full: BTreeSet::new(),
             lock_ends: BTreeMap::new(),
-            lock_ended: BTreeSet::new(),
+            turns: BTreeMap::new(),
             unexplained: Vec::new(),
             scan_queue: BTreeMap::new(),
             full_scan_wanted: false,
@@ -1623,6 +1618,7 @@ impl<S: Store> Engine<S> {
         self.locks_gone_with_their_entries(&mut batch)?;
         self.names_of_items_on_their_way(&mut batch)?;
         self.path_listings_follow_a_policy_listing(&mut batch)?;
+        self.one_went_through(&batch)?;
         let removed: BTreeSet<NodeId> = batch
             .iter()
             .filter_map(|w| match w {
@@ -1879,18 +1875,21 @@ impl<S: Store> Engine<S> {
             // Listed by whoever calls: a planning pass says so afterwards
             // (`write_listings`).
             self.plan_listed.remove(n);
-            // R46, "once more at a lock's until", across a stop (the
-            // fifteenth review's F3): a lock whose end Hearth named within
-            // a slow period is listed as refused one period before that
-            // end, so its retry, read from the listing (`exec::
-            // slow_retry_due`, `slow_retries_due`), falls due at the end.
-            // A start then wakes for it as the running engine does
-            // (`lock_ends`, memory). An end further off than a period
-            // leaves the slow timer's own retry, which comes first.
+            // R46, "once more at a lock's until": a lock whose end Hearth
+            // named within a period is listed as refused one period before
+            // that end, so its retry, read from the listing (`exec::
+            // slow_retry_due`, `slow_retries_due`), falls due at the end,
+            // after a start too (the fifteenth review's F3). An end
+            // further off leaves the retry a period on, which comes first
+            // and is told the end again.
             if kind == ProblemKind::Locked
                 && let Some(until) = self.lock_ends.get(n).filter(|u| **u > now)
             {
-                last_ns = now.min(until.saturating_sub(secs(self.cfg.problem_retry_s)));
+                last_ns = now.min(until.saturating_sub(self.retry_period(kind)));
+            }
+            if self.tries_a_period(kind).is_some() {
+                let due = last_ns.saturating_add(self.retry_period(kind));
+                self.next_slow_retry_ns = Some(self.next_slow_retry_ns.map_or(due, |x| x.min(due)));
             }
         }
         Ok(Write::PutProblem(ProblemRow {
@@ -2025,7 +2024,6 @@ impl<S: Store> Engine<S> {
                 .filter(|t| *t < i64::MAX),
         );
         take(self.remote_retry_at);
-        take(self.lock_ends.values().min().copied());
         if self.orphan_temps_pending {
             take(self.orphan_retry_ns);
         }
@@ -2062,24 +2060,6 @@ impl<S: Store> Engine<S> {
             self.old_copy_retry_ns = None;
             self.mounts_stale = true;
         }
-        // R46: the items whose lock was to end by now are tried once more.
-        let ended: Vec<NodeId> = self
-            .lock_ends
-            .iter()
-            .filter(|(_, at)| **at <= now)
-            .map(|(n, _)| *n)
-            .collect();
-        if !ended.is_empty() {
-            let mut b = Vec::new();
-            for n in ended {
-                self.lock_ends.remove(&n);
-                self.lock_ended.insert(n);
-                if self.store.node(n)?.is_some() {
-                    b.push(Write::MarkDirty(n));
-                }
-            }
-            self.commit(b)?;
-        }
         let tick = self.next_problem_retry_ns.is_some_and(|t| t <= now);
         let item_due = self.next_slow_retry_ns.is_some_and(|t| t <= now);
         if tick {
@@ -2107,16 +2087,17 @@ impl<S: Store> Engine<S> {
     /// listed item it tries again; an item listed for a lock, a full quota
     /// or a scan only once a whole period has passed since its last
     /// refusal ("each listed item at most once per period of the slow
-    /// timer", counting the write that was refused), the others' due time
-    /// kept in `next_slow_retry_ns`. Between ticks (`tick` false), only
+    /// timer", counting the write that was refused; a lock's period is the
+    /// shorter `lock_retry_s`, `retry_period`), the others' due time kept
+    /// in `next_slow_retry_ns`. Between ticks (`tick` false), only
     /// those that came due. A listing written later than `now` (by an
     /// earlier run, whose timeline began at a wall clock since set back)
     /// is due: an early retry costs one request, a late one leaves the
     /// item waiting.
     fn slow_retries_due(&mut self, now: i64, tick: bool) -> EngineResult<Batch> {
-        let period = secs(self.cfg.problem_retry_s);
         let mut next: Option<i64> = None;
         let mut b = Vec::new();
+        let mut in_turn: BTreeMap<ProblemKind, Vec<(i64, NodeId)>> = BTreeMap::new();
         for p in self.store.problems()? {
             let Subject::Node(n) = p.subject else {
                 continue;
@@ -2125,9 +2106,13 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             if p.kind.waits_for_the_slow_retry() {
-                let due = p.last_ns.saturating_add(period);
+                let due = p.last_ns.saturating_add(self.retry_period(p.kind));
                 if due > now && p.last_ns <= now {
                     next = Some(next.map_or(due, |x| x.min(due)));
+                    continue;
+                }
+                if self.tries_a_period(p.kind).is_some() {
+                    in_turn.entry(p.kind).or_default().push((p.last_ns, n));
                     continue;
                 }
             } else if !tick {
@@ -2135,8 +2120,94 @@ impl<S: Store> Engine<S> {
             }
             b.push(Write::MarkDirty(n));
         }
+        for (kind, due) in in_turn {
+            let (tried, more_at) = self.whose_turn(kind, due, now);
+            b.extend(tried.into_iter().map(Write::MarkDirty));
+            if let Some(at) = more_at {
+                next = Some(next.map_or(at, |x| x.min(at)));
+            }
+        }
         self.next_slow_retry_ns = next;
         Ok(b)
+    }
+
+    /// How long after its refusal an item listed for `kind` is tried again.
+    pub(super) fn retry_period(&self, kind: ProblemKind) -> i64 {
+        secs(if kind == ProblemKind::Locked {
+            self.cfg.lock_retry_s
+        } else {
+            self.cfg.problem_retry_s
+        })
+    }
+
+    /// How many items listed for `kind` are tried in one `retry_period`;
+    /// `None`: each one that is due.
+    fn tries_a_period(&self, kind: ProblemKind) -> Option<usize> {
+        (kind == ProblemKind::Locked).then_some(self.cfg.locks_a_period)
+    }
+
+    /// Which of the items `due`, listed for `kind` (each with the time of
+    /// its listing), are tried now, and when the rest may be:
+    /// `tries_a_period` in one period, those refused longest ago first. The
+    /// listing is durable, so a start goes on with the turn. A refusal does
+    /// not say where its lock stands, so nothing tells a thousand files
+    /// below one locked folder from a thousand locks: a few are tried, and
+    /// the first that goes through frees the next (`one_went_through`).
+    fn whose_turn(
+        &mut self,
+        kind: ProblemKind,
+        mut due: Vec<(i64, NodeId)>,
+        now: i64,
+    ) -> (Vec<NodeId>, Option<i64>) {
+        let period = self.retry_period(kind);
+        let most = self.tries_a_period(kind).unwrap_or(usize::MAX);
+        let t = self.turns.entry(kind).or_default();
+        if now >= t.since.saturating_add(period) {
+            t.since = now;
+            t.count = 0;
+        }
+        // One tried and not refused again (it waits for something else)
+        // keeps its old listing: it goes behind the others all the same.
+        let before = std::mem::take(&mut t.tried);
+        for (at, n) in &mut due {
+            if let Some(x) = before.get(n) {
+                *at = (*at).max(*x);
+                t.tried.insert(*n, *x);
+            }
+        }
+        due.sort_unstable();
+        let room = most.saturating_sub(t.count);
+        let more_at = (due.len() > room).then(|| t.since.saturating_add(period));
+        due.truncate(room);
+        t.count += due.len();
+        let turn: Vec<NodeId> = due.into_iter().map(|(_, n)| n).collect();
+        t.tried.extend(turn.iter().map(|n| (*n, now)));
+        (turn, more_at)
+    }
+
+    /// The listing of an item that waited ends in this batch while others
+    /// of its kind wait for their turn: the next ones are tried now.
+    fn one_went_through(&mut self, batch: &Batch) -> EngineResult<()> {
+        let full: Vec<ProblemKind> = self
+            .turns
+            .iter()
+            .filter(|(k, t)| self.tries_a_period(**k).is_some_and(|most| t.count >= most))
+            .map(|(k, _)| *k)
+            .collect();
+        if full.is_empty() {
+            return Ok(());
+        }
+        for w in batch {
+            if let Write::DelProblem(s) = w
+                && let Some(p) = self.store.problem(s)?
+                && full.contains(&p.kind)
+                && let Some(t) = self.turns.get_mut(&p.kind)
+            {
+                t.count = 0;
+                self.next_slow_retry_ns = Some(i64::MIN);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -2220,6 +2291,18 @@ impl<S: Store> Engine<S> {
         }
         Ok(placed)
     }
+}
+
+/// The items listed for one kind of problem that were tried in the present
+/// period (`Engine::whose_turn`). In memory: a start begins a new one.
+#[derive(Debug, Default)]
+struct Turns {
+    /// When the period began.
+    since: i64,
+    /// How many were tried in it.
+    count: usize,
+    /// When each of those still due was last tried.
+    tried: BTreeMap<NodeId, i64>,
 }
 
 /// Seconds to nanoseconds, saturating.

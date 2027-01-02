@@ -3,6 +3,25 @@
 A working record for developers: choices with lasting effect, and why. Newest
 first. An entry says what was true on its day; a later one may replace it.
 
+## 2027-01-02: what waits for a lock is tried every two minutes
+
+R46 gave a lock the slow timer's hour and one more try at the end Hearth
+names. In use that was too late: a lock released early is told to nobody, and
+for a new file in a locked folder Hearth's refusal names no lock, so no end
+either (`details.lock` is filled only where the refused entry exists). So an
+item listed for a lock is tried every two minutes (`lock_retry_s`), and at the
+end where one is named. Quota and scanner keep the hour.
+
+A refusal does not say where its lock stands. A thousand files below one
+locked folder look like a thousand locks, so twenty are tried in two minutes,
+in turn, and one that goes through lets the next twenty follow at once. The
+model and the test kit's watch hold a lock to two minutes as well.
+
+A file up to 8 MiB goes with its content in one request, and Hearth's refusal
+can come after the content: an open document of 8 MiB would have sent 240 MiB
+an hour. So a file over 64 KiB that is listed for a lock goes by an upload
+session, whose start Hearth refuses for the lock before any content.
+
 ## 2027-01-01: something that never syncs in a synced item's place deletes nothing on Hearth
 
 The plan (3.9) says links, special files and mount points are skipped and
