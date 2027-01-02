@@ -1459,24 +1459,20 @@ at the place it was sent to, is the base; the entry as read is Hearth's
 picture; the planner then decides as for any synced file.
 
 - The feed brought the entry first, as a node of its own: a mere picture joins
-  the file's node. One on its way to the disk is waited for. One that is on
-  the disk with the content sent stays an item of its own: the file was
-  renamed elsewhere, and the file sent is its former name. It keeps the base
-  alone, which names that entry (`trashed`) and no etag, and goes as any file
-  gone from Hearth does.
-- Just before such a former name leaves the disk, and once more with the file
-  under its temporary name, the renamed file is read: it must stand on this
-  disk with the same content (`former_name_of_none`). The person may have
-  removed or edited it in the time since, and so taken the content from
-  Hearth, where a mount may keep no trash. Then the former name stays.
+  the file's node.
 - In every other case the file stays and is planned again without a base, as a
-  new one: the entry is not found, is in a folder this device does not sync,
-  reads older than it was, or the other item holds another content. A 404 does
-  not say who removed the entry, and it may have been this device's person, by
-  the other name.
+  new one: the entry is on this disk already, or on its way, as an item of its
+  own; it is not found; it is in a folder this device does not sync; or it
+  reads older than it was.
 
-The price: a file removed or changed elsewhere in the time between the finish
-and its repeat comes back once, or stands beside its newer version.
+Nothing is taken off the disk for what is found here. So a file renamed
+elsewhere between its finish and the repeat can keep its old name beside the
+new one, on the device and on Hearth, and a file deleted or changed elsewhere
+in that time comes back once, or stands beside its newer version. Removing the
+old name would be right only while the new one still holds the content. The
+person may delete or edit it, or it may move to a share without trash, between
+any look and the removal. A person can delete one file too many; a lost one
+nobody brings back.
 
 ## The store
 

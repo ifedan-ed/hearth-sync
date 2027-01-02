@@ -8,9 +8,8 @@
 
 use super::*;
 use crate::engine::{Event, StepOutcome};
-use crate::store::Store;
+use crate::names::LocalPath;
 use crate::testkit::{FakeRemote, Fault};
-use crate::tree::OpKind;
 
 /// The large file as the device sends it.
 const SENT: [u8; 5_000] = [b'x'; 5_000];
@@ -170,6 +169,7 @@ fn ended(
     e: &mut Engine<MemStore>,
     from: usize,
     end: Option<&Files>,
+    heard_first: bool,
     kept: &[&[u8]],
 ) -> Vec<String> {
     settle(w, e);
@@ -197,6 +197,13 @@ fn ended(
     ]);
     if let Some(end) = end {
         all.extend(end.clone());
+        // Where the feed brought the file's new place first, its old name
+        // may stay beside it (or as a conflict copy, the name taken).
+        let mut there = there.clone();
+        there.retain(|n, b| {
+            let old_name = n.starts_with("d/big") && b[..] == SENT;
+            !(old_name && heard_first) || all.contains_key(n)
+        });
         if there != all {
             wrong.push(format!("{:?}, not {:?}", show(&there), show(&all)));
         }
@@ -250,7 +257,14 @@ fn what_was_done_elsewhere_to_a_file_just_sent_comes_down() {
                 let mut e = change(&mut w, e, c, when);
                 rename_another(&mut w, &mut e);
                 let end = files(c.end);
-                for x in ended(&mut w, &mut e, from, Some(&end), &[]) {
+                for x in ended(
+                    &mut w,
+                    &mut e,
+                    from,
+                    Some(&end),
+                    matches!(when, When::FeedFirst | When::OnTheDisk | When::Restarted),
+                    &[],
+                ) {
                     wrong.push(format!("replace {replace}, {}, {when:?}: {x}", c.name));
                 }
                 assert_nothing_lost(&w, &[&SENT, b"other"]);
@@ -274,7 +288,7 @@ fn an_edit_made_since_is_kept_beside_what_was_done_elsewhere() {
                 rename_another(&mut w, &mut e);
                 let mut kept: Vec<&[u8]> = vec![&EDIT];
                 kept.extend(c.end.iter().map(|(_, b)| *b).filter(|b| *b != SENT));
-                for x in ended(&mut w, &mut e, from, None, &kept) {
+                for x in ended(&mut w, &mut e, from, None, false, &kept) {
                     wrong.push(format!("replace {replace}, {}, {when:?}: {x}", c.name));
                 }
             }
@@ -320,7 +334,7 @@ fn the_file_stays_while_its_other_place_is_not_settled() {
                 "edited" => &[&EDIT],
                 _ => &[&SENT],
             };
-            for x in ended(&mut w, &mut e, from, None, kept) {
+            for x in ended(&mut w, &mut e, from, None, false, kept) {
                 wrong.push(format!("{name}, told {told}: {x}"));
             }
             assert_nothing_lost(&w, &[&SENT]);
@@ -352,7 +366,7 @@ fn a_stop_at_any_step_comes_to_the_same_end() {
                     }
                     let mut e = engine(store);
                     let end = files(c.end);
-                    for x in ended(&mut w, &mut e, from, Some(&end), &[]) {
+                    for x in ended(&mut w, &mut e, from, Some(&end), true, &[]) {
                         wrong.push(format!(
                             "{}, {when:?}, cut {cut}, step {steps}: {x}",
                             c.name
@@ -407,7 +421,7 @@ fn an_entry_older_than_its_first_answer_takes_nothing_away() {
     w.remote.numbered(&["d", "big.bin"], 1);
     rename_another(&mut w, &mut e);
     let end = files(&[("d/big.bin", &SENT)]);
-    let wrong = ended(&mut w, &mut e, from, Some(&end), &[]);
+    let wrong = ended(&mut w, &mut e, from, Some(&end), false, &[]);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -442,7 +456,7 @@ fn what_was_done_after_a_finish_answered_202_comes_down() {
             }
             rename_another(&mut w, &mut e);
             let end = files(c.end);
-            for x in ended(&mut w, &mut e, from, Some(&end), &[]) {
+            for x in ended(&mut w, &mut e, from, Some(&end), true, &[]) {
                 wrong.push(format!("{}, restarted {restarted}: {x}", c.name));
             }
         }
@@ -483,28 +497,11 @@ fn a_file_sent_by_blocks_is_settled_the_same_way() {
             }
             rename_another(&mut w, &mut e);
             let end = files(c.end);
-            for x in ended(&mut w, &mut e, from, Some(&end), &[]) {
+            for x in ended(&mut w, &mut e, from, Some(&end), true, &[]) {
                 wrong.push(format!("{}, restarted {restarted}: {x}", c.name));
             }
         }
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// The removal is the ordinary one: the content is compared once more just
-/// before it, so a save no watcher told of is kept and goes up.
-#[test]
-fn a_save_just_before_the_removal_is_kept() {
-    let (mut w, e, from) = made_unheard(1565, false);
-    let mut e = change(&mut w, e, &CHANGES[1], When::OnTheDisk);
-    let planned = |_: &World, e: &Engine<MemStore>| {
-        let ops = e.store().ops().expect("ok");
-        ops.iter().any(|o| o.kind == OpKind::DeleteLocal)
-    };
-    assert!(until(&mut w, &mut e, planned), "no removal was planned");
-    w.fs.write(&["d", "big.bin"], &EDIT);
-    rename_another(&mut w, &mut e);
-    let wrong = ended(&mut w, &mut e, from, None, &[&EDIT]);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
@@ -582,6 +579,132 @@ fn the_first_name_is_kept_when_the_person_takes_the_second() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert!(played.iter().all(|n| *n > 8), "{played:?}");
+}
+
+/// A large new file in a share with no trash and no versions, its finish
+/// unheard, renamed elsewhere, and both names on this disk.
+fn both_names(seed: u64, pieces: u64) -> (World, Engine<MemStore>, usize) {
+    let (mut w, e) = setup(seed, VolumeRules::LINUX);
+    for (id, name) in [("a:1", "Aaa"), ("team:1", "Team")] {
+        w.remote.add_mount(id, "share", id, name, "ada");
+        w.remote.mount_mut(id).trash = false;
+        w.remote.mount_mut(id).versions = false;
+        w.remote.client_write(&[name, "t.txt"], b"t");
+    }
+    let mut cfg = World::config(VolumeRules::LINUX);
+    cfg.small_file_max = 1_000;
+    cfg.range_size = pieces;
+    let mut e = Engine::new(e.into_store(), cfg).expect("ok");
+    settle(&mut w, &mut e);
+    let from = w.remote.log.len();
+    w.remote
+        .faults
+        .push_back(Fault::LoseAnswerTo("upload_finish".into()));
+    w.fs.write(&["Team", "big.bin"], &SENT);
+    e.notify(Event::WatcherOverflow);
+    assert!(until(&mut w, &mut e, |w, _| sent(w, from, "upload_finish") == 1));
+    w.remote
+        .client_move(&["Team", "big.bin"], &["Team", "new.bin"]);
+    e.notify(Event::RemoteHint);
+    let second = |w: &World, _: &Engine<MemStore>| w.fs.exists(&["Team", "new.bin"]);
+    assert!(until(&mut w, &mut e, second));
+    assert!(w.fs.exists(&["Team", "big.bin"]));
+    (w, e, from)
+}
+
+/// At rest, the first name stands on the disk and on Hearth with the
+/// content sent, and both sides are alike.
+fn first_name_kept(w: &mut World, e: &mut Engine<MemStore>, at: &str) {
+    for _ in 0..2 {
+        settle(w, e);
+        e.notify(Event::RemoteHint);
+        e.notify(Event::WatcherOverflow);
+    }
+    settle(w, e);
+    let (here, there) = (w.fs.user_files(), w.remote.files());
+    assert_eq!(
+        here.get("Team/big.bin").map(Vec::as_slice),
+        Some(&SENT[..]),
+        "{at}"
+    );
+    assert!(here == there, "{at}: {:?}, {:?}", here.keys(), there.keys());
+    let listed = e.observe().expect("ok").problems;
+    assert!(listed.is_empty(), "{at}: {listed:?}");
+}
+
+/// Renamed elsewhere and nothing more: both names stay, here and on
+/// Hearth, and that is the end: nothing is sent or fetched again, in the
+/// next rounds or after a start.
+#[test]
+fn a_file_renamed_elsewhere_stands_under_both_names_and_rests() {
+    let (mut w, mut e, from) = both_names(1596, 1 << 20);
+    first_name_kept(&mut w, &mut e, "renamed");
+    assert_eq!(w.fs.user_files()["Team/new.bin"], SENT);
+    assert_eq!(sent(&w, from, "tree"), 0);
+    let rest = w.remote.log.len();
+    first_name_kept(&mut w, &mut e, "the next rounds");
+    let mut e = engine(e.into_store());
+    first_name_kept(&mut w, &mut e, "after a start");
+    for request in ["upload_start", "create_file", "read", "move", "delete_file"] {
+        assert_eq!(sent(&w, rest, request), 0, "{request}");
+    }
+    assert_eq!(w.fs.user_files().len(), 4);
+}
+
+/// The second name moves on to another share, and the person removes it
+/// there, while a program holds the first one open.
+#[test]
+fn the_first_name_is_kept_when_the_second_moves_on_and_goes() {
+    for restarted in [false, true] {
+        let (mut w, mut e, _) = both_names(1597, 1 << 20);
+        w.fs.in_use.push(LocalPath::from_strs(&["Team", "big.bin"]));
+        let some_steps = |w: &mut World, e: &mut Engine<MemStore>| {
+            for _ in 0..80 {
+                if step_or_wake(w, e) != StepOutcome::Worked {
+                    e.wait_remote(&mut w.env(), 0).expect("ok");
+                }
+            }
+        };
+        some_steps(&mut w, &mut e);
+        w.remote
+            .client_move(&["Team", "new.bin"], &["Aaa", "new.bin"]);
+        e.notify(Event::RemoteHint);
+        some_steps(&mut w, &mut e);
+        assert!(w.fs.exists(&["Aaa", "new.bin"]));
+        w.fs.remove(&["Aaa", "new.bin"]);
+        e.notify(Event::WatcherOverflow);
+        some_steps(&mut w, &mut e);
+        w.fs.in_use.clear();
+        if restarted {
+            e = engine(e.into_store());
+        }
+        first_name_kept(&mut w, &mut e, "moved on");
+    }
+}
+
+/// The person edits the second name, whole or its first piece alone, just
+/// before any call the engine makes on the disk.
+#[test]
+fn the_first_name_is_kept_when_the_second_is_edited_at_any_call() {
+    let edits: [fn(&mut crate::testkit::FakeFs); 2] = [
+        |f| f.write(&["Team", "new.bin"], &EDIT),
+        |f| {
+            let mut b = SENT.to_vec();
+            b[..1_000].fill(b'E');
+            f.write(&["Team", "new.bin"], &b);
+        },
+    ];
+    for (i, edit) in edits.into_iter().enumerate() {
+        for k in 0..60 {
+            let (mut w, mut e, _) = both_names(1598, 1_000);
+            w.fs.person_acts_at = Some((w.fs.calls.len() + k, edit));
+            first_name_kept(&mut w, &mut e, &format!("edit {i}, call {k}"));
+            if w.fs.person_acts_at.is_some() {
+                assert!(k > 10, "only {k} calls");
+                break;
+            }
+        }
+    }
 }
 
 /// Moved on Hearth to where this device does not sync: the file stays, and

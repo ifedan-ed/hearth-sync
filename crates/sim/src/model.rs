@@ -1362,13 +1362,9 @@ fn from_observation(
         .collect();
     // Every node that shows Hearth's entry now is remembered with it
     // first, so a base row whose node lost its remote picture in this
-    // very observation still names its entry. A base may come with its
-    // entry gone already (an upload whose answer was lost, its file removed
-    // on Hearth meanwhile: E148): it names the entry itself.
+    // very observation still names its entry.
     for n in &obs.nodes {
-        let shown = n.remote.as_ref().map(|r| &r.id);
-        let left = n.synced.as_ref().and_then(|s| s.trashed.as_ref());
-        if let Some(id) = shown.or(left).and_then(|id| entry_id(&id.0)) {
+        if let Some(id) = n.remote.as_ref().and_then(|r| entry_id(&r.id.0)) {
             memory.insert(n.node, id);
         }
     }

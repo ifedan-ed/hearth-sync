@@ -165,8 +165,6 @@ pub struct SyncedView {
     /// by (R19); `None` for a folder, or a file Hearth's picture no longer
     /// has.
     pub checked: Option<Checked>,
-    /// The id of the entry that left Hearth for its trash, if it did.
-    pub trashed: Option<crate::ids::RemoteId>,
 }
 
 /// One node as observed.
@@ -440,7 +438,6 @@ pub fn observe(
                     }
                     _ => None,
                 },
-                trashed: s.trashed.clone(),
             }),
             local_path: if rec.local.is_some() {
                 view::local_path(store, n)?
