@@ -97,12 +97,7 @@ fn sent(seed: u64, trash: bool, fault: Fault) -> (World, Engine<MemStore>) {
 
 /// As `sent`, Hearth still at work on it; then `act`, with a stop and a
 /// start or without, and the feed is read with nothing of it.
-fn sent_and_then(
-    seed: u64,
-    trash: bool,
-    start: bool,
-    act: Act,
-) -> (World, Engine<MemStore>) {
+fn sent_and_then(seed: u64, trash: bool, start: bool, act: Act) -> (World, Engine<MemStore>) {
     let (mut w, mut e) = sent(seed, trash, Fault::DoneLater);
     act(&mut w);
     if start {
