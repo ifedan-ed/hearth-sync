@@ -397,6 +397,25 @@ fn a_not_found_of_a_share_or_a_restore_removes_nothing() {
     }
 }
 
+/// The entry, read by its id, is older than the first answer says: nothing
+/// tells what became of the file, so it stays, and the mount is not listed
+/// anew. Once the entry is as it should be, the file is settled by itself.
+#[test]
+fn an_entry_older_than_its_first_answer_leaves_the_file_waiting() {
+    let (mut w, mut e, from) = made_unheard(1590, false);
+    w.remote.numbered(&["d", "big.bin"], 1);
+    let listed = |_: &World, e: &Engine<MemStore>| !e.observe().expect("ok").problems.is_empty();
+    assert!(until(&mut w, &mut e, listed), "{:?}", &w.remote.log[from..]);
+    assert!(w.fs.exists(&["d", "big.bin"]));
+    assert_eq!(sent(&w, from, "tree"), 0);
+    w.remote.client_write(&["d", "big.bin"], &SENT);
+    e.notify(Event::RemoteHint);
+    rename_another(&mut w, &mut e);
+    let end = files(&[("d/big.bin", &SENT)]);
+    let wrong = ended(&mut w, &mut e, from, Some(&end), &[]);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// E148 (the simulator's seed 232167): the finish is answered 202, the file
 /// is there a moment later, and the change comes before the device asks
 /// again. Removed elsewhere, it goes here too, and does not stay as a file

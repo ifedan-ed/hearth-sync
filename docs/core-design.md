@@ -1418,25 +1418,36 @@ a node the store no longer has, and the store refuses that (the
 simulator's E20: a clash's listed node, gone with a folder deleted on
 Hearth, woken by its holder's change as `MarkDirty`).
 
-### A request refused twice (E23, E149)
+### A request refused again (E23, E149)
 
 A request Hearth refused for the state it assumed goes again unchanged only
-after the feed and the item's entry were read and changed nothing. Refused
-once more, the answer cannot be true (6.6 rule 9), and the mount is resynced
-without its bases, but only if Hearth did not change after that read. It did
-when
+after the feed and the item's entry were read. Refused five times in a row,
+none of its requests having gone through between, the item is listed as
+refused and left alone for two minutes, whatever marks it to be planned
+meanwhile; then it is tried once more by itself, and so on. Of many such items
+twenty are tried in that time (`refused_too_often`, `refused_tried_again`). The
+count is in memory: a start tries the listed ones and counts anew.
 
-- the feed has since brought news of the item or of the folder the request
-  names (`Refused::seen`, each by id and number), or
-- the refusal's own entry is newer than the one held, or not held at all
-  (an item now at the name asked for), or
-- the answer is 404: what it means is the feed's to say (rule 8).
+No number of refusals has the mount listed again. A refusal may be true each
+time, for Hearth may change between every read and the next request, and no
+look at what changed tells all such cases apart. Taken for an answer that
+cannot be true, two of them made the device forget every move and removal of
+the mount not yet sent. The worst a wait costs is one item that waits.
 
-Then the refusal counts as a first one: its entry is taken in and the item is
-planned again. The resync forgets every move and removal of the mount not yet
-sent, so it must not follow from answers that are true. A removal of a folder
-is refused for what is below it, which its entry does not show; there the
-feed alone tells, by moving the cursor the next request names.
+One thing read on this way does have the mount resynced without its bases (6.6
+rule 9, 6.8): the entry, read by its id, has a lower number than it is held
+with, in the same mount. Numbers only rise, and the read was sent after the
+higher one was stored, since the engine makes this request with no other under
+way. So Hearth was restored from a backup without a new epoch, and has counted
+past the cursor since: nothing else tells. It is not believed at once. The
+mounts and the feed are read, then the entry once more: a mount that came to
+another storage has other numbers (6.2), and the mounts answer makes it a new
+mount. An entry inside a refusal, or a first answer given again, never counts.
+
+What the person sees then: files deleted or renamed here after the backup was
+made, or not sent yet, may come back under their old names, and a file that
+differs is kept twice. That is right after a restore. Neither side's past can
+be trusted to say what was deleted, so nothing is.
 
 ### A finish answered again (E150, E148)
 
@@ -1460,8 +1471,10 @@ picture; the planner then decides as for any synced file.
   once more just before, counted for the question before many removals, kept
   and sent up again when it was edited since.
 - Moved to a folder this device does not sync: the file stays and is listed.
-- Rule 9 holds where the entry read is older than what the feed told, or the
-  id was held before the upload made it.
+- The entry read is older than what the feed told, or its id was held before
+  the upload made it: nothing says for certain what became of the file. It
+  stays, is listed, and is planned anew after two minutes. The mount is not
+  listed again for it.
 
 ## The store
 
@@ -1567,8 +1580,7 @@ recovery reads, durable. In practice:
    sooner than R46's period.
    What holds the request across a start is durable too: the E23 hold on
    a node with an entry (`MetaKey::RefusedEntries`, read back as a hold
-   on every write of the node until its entry is read; the request that
-   follows is a first one, for it may never have been sent: E149), and the
+   on every write of the node until its entry is read), and the
    listing
    of an item refused for a lock, a full quota or a scan, which a start
    does not plan again (it waits for R46's slow retry, a whole period

@@ -178,6 +178,7 @@ impl<S: Store> Engine<S> {
             lock_ended,
             mismatches,
             refused,
+            refused_in_a_row,
             refused_moves,
             refused_against_held_rights,
             swap_refused,
@@ -226,11 +227,12 @@ impl<S: Store> Engine<S> {
             ignored_names,
             old_copy_tries,
         ];
-        let of_hearth: [&mut dyn Keyed<NodeId>; 9] = [
+        let of_hearth: [&mut dyn Keyed<NodeId>; 10] = [
             lock_ends,
             lock_ended,
             mismatches,
             refused,
+            refused_in_a_row,
             refused_moves,
             refused_against_held_rights,
             swap_refused,
@@ -338,6 +340,8 @@ mod tests {
             e.ignored_names.insert(n, std::collections::BTreeMap::new());
             e.lock_ends.insert(n, 1);
             e.lock_ended.insert(n);
+            e.refused_in_a_row
+                .insert(n, super::super::exec::InARow::default());
             e.refused_moves.insert(n, change.clone());
             e.refused_against_held_rights.insert(n, change.clone());
             e.swap_refused.insert(n);
@@ -388,6 +392,7 @@ mod tests {
         note(e.ignored_names.contains_key(&n), "ignored_names");
         note(e.lock_ends.contains_key(&n), "lock_ends");
         note(e.lock_ended.contains(&n), "lock_ended");
+        note(e.refused_in_a_row.contains_key(&n), "refused_in_a_row");
         note(e.refused_moves.contains_key(&n), "refused_moves");
         note(
             e.refused_against_held_rights.contains_key(&n),
@@ -422,7 +427,7 @@ mod tests {
         // Node 8 was listed against node 7, which is gone.
         let mut kept = remembers(&e, NodeId(8));
         kept.sort_unstable();
-        assert_eq!(kept.len(), 27, "{kept:?}");
+        assert_eq!(kept.len(), 28, "{kept:?}");
         assert!(!kept.contains(&"blocked_on"));
     }
 
@@ -467,7 +472,7 @@ mod tests {
                 "unread",
             ]
         );
-        assert_eq!(remembers(&e, NodeId(8)).len(), 28);
+        assert_eq!(remembers(&e, NodeId(8)).len(), 29);
         assert!(!e.aborts_answered.contains(&OpId(3)));
         assert!(!e.awaiting_echo.contains_key(&OpId(3)));
         assert!(!e.settled_ops.contains(&OpId(3)));
@@ -506,6 +511,7 @@ mod tests {
                 "mass_agreed",
                 "plan_listed",
                 "refused_against_held_rights",
+                "refused_in_a_row",
                 "refused_moves",
                 "rest_woken",
                 "split_deletes",

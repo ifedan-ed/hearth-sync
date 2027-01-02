@@ -1174,6 +1174,18 @@ impl FakeRemote {
         self.locate(path).map(Self::rid)
     }
 
+    /// The number of the entry at `path`, set to what it was in a backup,
+    /// with no word in the feed: what the device meets after a restore in
+    /// the same epoch, once Hearth has counted past the device's cursor.
+    ///
+    /// # Panics
+    ///
+    /// When nothing is at `path`.
+    pub fn numbered(&mut self, path: &[&str], seq: u64) {
+        let i = self.locate(path).expect("an entry");
+        self.entries.get_mut(&i).expect("an entry").seq = seq;
+    }
+
     /// Locks the entry at `path` for the device's writes (`locked`).
     ///
     /// # Panics

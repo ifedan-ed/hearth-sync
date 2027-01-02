@@ -492,6 +492,9 @@ pub struct Engine<S: Store> {
     /// entry (an answer that cannot be true) must not let a restart send
     /// the request again unread (review 2026-11-29 delta, F3).
     refused: BTreeMap<NodeId, exec::Refused>,
+    /// How often in a row Hearth refused a node's requests so, and when one
+    /// listed for it is tried again (`exec::InARow`). In memory.
+    refused_in_a_row: BTreeMap<NodeId, exec::InARow>,
     /// `MetaKey::RefusedEntries` as the store holds it (or will, once the
     /// batches applied are durable).
     refused_stored: String,
@@ -746,6 +749,7 @@ impl<S: Store> Engine<S> {
     /// # Errors
     ///
     /// `Config` when the settings are refused (`Config::validate`).
+    #[allow(clippy::too_many_lines)]
     pub fn new(store: S, cfg: Config) -> EngineResult<Engine<S>> {
         cfg.validate().map_err(EngineError::Config)?;
         let device = device_label(&cfg.device_name);
@@ -798,6 +802,7 @@ impl<S: Store> Engine<S> {
             absent_roots: BTreeSet::new(),
             mismatches: BTreeMap::new(),
             refused: BTreeMap::new(),
+            refused_in_a_row: BTreeMap::new(),
             refused_stored: String::new(),
             ignored: BTreeMap::new(),
             ignored_names: BTreeMap::new(),
@@ -2016,6 +2021,12 @@ impl<S: Store> Engine<S> {
         take(self.next_problem_retry_ns);
         take(self.next_slow_retry_ns);
         take(self.next_space_check_ns);
+        take(
+            self.refused_in_a_row
+                .values()
+                .filter_map(|r| r.try_at_ns)
+                .min(),
+        );
         take(self.old_copy_retry_ns);
         take(self.old_copy_look_ns);
         take(self.next_missing_confirm_ns(now));
@@ -2080,6 +2091,7 @@ impl<S: Store> Engine<S> {
             }
             self.commit(b)?;
         }
+        self.refused_tried_again(now)?;
         let tick = self.next_problem_retry_ns.is_some_and(|t| t <= now);
         let item_due = self.next_slow_retry_ns.is_some_and(|t| t <= now);
         if tick {
@@ -2101,6 +2113,32 @@ impl<S: Store> Engine<S> {
             self.wake_denied_writes(env)?;
         }
         Ok(())
+    }
+
+    /// The items refused again and again whose time came are planned once
+    /// more: `REFUSED_AT_ONCE` of them, the longest waiting first, and the
+    /// rest as many at a time, a period apart.
+    fn refused_tried_again(&mut self, now: i64) -> EngineResult<()> {
+        let mut due: Vec<(i64, NodeId)> = self
+            .refused_in_a_row
+            .iter()
+            .filter_map(|(n, r)| r.try_at_ns.filter(|t| *t <= now).map(|t| (t, *n)))
+            .collect();
+        due.sort_unstable();
+        let mut b = Vec::new();
+        let mut at = now;
+        for some in due.chunks(REFUSED_AT_ONCE) {
+            for (_, n) in some {
+                if let Some(r) = self.refused_in_a_row.get_mut(n) {
+                    r.try_at_ns = (at > now).then_some(at);
+                }
+                if at == now {
+                    b.push(Write::MarkDirty(*n));
+                }
+            }
+            at = at.saturating_add(secs(REFUSED_RETRY_S));
+        }
+        self.commit(b)
     }
 
     /// The dirty marks of the slow timer (R25, R46): at its tick, every
@@ -2221,6 +2259,11 @@ impl<S: Store> Engine<S> {
         Ok(placed)
     }
 }
+
+/// How long an item refused again and again waits before it is tried once
+/// more, in seconds, and how many are tried in that time.
+const REFUSED_RETRY_S: u64 = 120;
+const REFUSED_AT_ONCE: usize = 20;
 
 /// Seconds to nanoseconds, saturating.
 fn secs(s: u64) -> i64 {

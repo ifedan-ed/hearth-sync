@@ -33,14 +33,18 @@ hearth-sync-sim --features model --release --`.
   with a replace, a large upload, a move, a folder's move and a removal, and
   when the second answer was a true 404 or 409. Scenes:
   `tests::e149_two_true_refusals`.
-- Known and left: a folder's removal refused twice with no restart between,
-  when the first refusal was not explained by anything Hearth then says.
-  The second refusal, true because a file was put in the folder meanwhile,
-  still has the mount listed from the start. Hearth refuses such a removal
-  for what is below the folder, and the folder's own entry does not show
-  it. It takes a first refusal that was not true: a true one is followed in
-  the feed by the change it was for, and the next removal is then another
-  request. With a restart between, it is fixed with the others.
+  First mended by asking whether Hearth had changed between the two
+  refusals. A review found four more ways for both to be true: the name taken
+  again and told by the feed, the item moved into a share, a share placed at
+  the name, a folder moved into itself through one above it. Now no refusal
+  has the mount listed again: the one item waits, listed, and is tried again
+  every two minutes. That also mends a new file refused twice, which was not
+  sent again until something changed, and a request refused for good, which
+  went out up to 600 times a minute. Scenes: `tests::refused_again`.
+- Known and left: the feed leaves out a file put in a folder, a fault of
+  Hearth's. The folder is removed on the device, and Hearth refuses the
+  removal for that file. The folder stays on Hearth and is listed on the
+  device as refused, and the file is not seen there. Nothing is lost.
 - E150 (an engine fault; nothing lost, but what the person had done came
   undone; fixed). Found while E149 was mended, in the test kit. A large new
   file goes up and is made on Hearth, but the answer to its finish is lost,

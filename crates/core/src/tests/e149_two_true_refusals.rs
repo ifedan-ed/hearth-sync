@@ -217,13 +217,6 @@ fn two_true_refusals_of_one_item_keep_the_bases() {
     let mut wrong = Vec::new();
     for (i, s) in SCENES.iter().enumerate() {
         for restarted in [false, true] {
-            // A folder's removal is refused for what is below it, which its
-            // entry does not show: only the feed tells. A true first
-            // refusal moves the cursor its condition names, so the second
-            // is of another request, unless a start forgot the first.
-            if s.request == "delete_folder" && !restarted {
-                continue;
-            }
             let seed = 1490 + i as u64;
             for w in play(s, seed, restarted) {
                 wrong.push(format!("{}, restarted {restarted}: {w}", s.name));
