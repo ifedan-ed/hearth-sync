@@ -711,6 +711,10 @@ fn the_first_name_is_kept_when_the_second_is_edited_at_any_call() {
     }
 }
 
+/// Something done on Hearth, and that with a number for a new name.
+type Web = fn(&mut FakeRemote);
+type Taken = fn(&mut FakeRemote, usize);
+
 /// A share whose numbers are far above home's.
 fn a_busy_share(w: &mut World, e: Engine<MemStore>) -> Engine<MemStore> {
     for i in 0..60u8 {
@@ -748,7 +752,7 @@ fn a_number_read_while_it_was_in_a_share_is_not_held() {
             w.fs.write(&["d", "big.bin"], &SENT);
             e.notify(Event::WatcherOverflow);
             assert!(until(&mut w, &mut e, |w, _| sent(w, from, "upload_finish") == 1));
-            let (there, back): (fn(&mut FakeRemote), fn(&mut FakeRemote)) = if alone {
+            let (there, back): (Web, Web) = if alone {
                 (
                     |r| r.client_move(&["d", "big.bin"], &["Team", "big.bin"]),
                     |r| r.client_move(&["Team", "big.bin"], &["d", "big.bin"]),
@@ -796,7 +800,7 @@ fn a_number_read_while_it_was_in_a_share_is_not_held() {
 /// one before. Once the files are left alone it goes up and rests.
 #[test]
 fn a_file_taken_away_each_time_is_not_sent_without_end() {
-    let acts: [(&str, fn(&mut FakeRemote, usize)); 3] = [
+    let acts: [(&str, Taken); 3] = [
         ("moved where it is not synced", |r, k| {
             r.client_move(&["d", "big.bin"], &["Far", &format!("{k}.bin")]);
         }),
@@ -847,7 +851,6 @@ fn a_file_taken_away_each_time_is_not_sent_without_end() {
         assert_eq!(listed_at, Some(5), "{name}");
         w.remote.slow_finishes = 0;
         w.clock.advance(3 * 3_600_000_000_000);
-        let none: &[&[u8]] = &[];
         settle(&mut w, &mut e);
         // What went where it is not synced is on Hearth only.
         let mut there = w.remote.files();
@@ -863,16 +866,16 @@ fn a_file_taken_away_each_time_is_not_sent_without_end() {
 /// file sent at most once more, and no start after that sends anything.
 #[test]
 fn it_comes_to_rest_whatever_was_done_and_wherever_it_stops() {
-    let acts: [(&str, fn(&mut FakeRemote)); 4] = [
+    let acts: [(&str, Web); 4] = [
         ("renamed", |r| {
-            r.client_move(&["d", "big.bin"], &["d", "new.bin"])
+            r.client_move(&["d", "big.bin"], &["d", "new.bin"]);
         }),
         ("removed", |r| r.client_delete(&["d", "big.bin"])),
         ("moved to a share", |r| {
             r.client_move(&["d", "big.bin"], &["Team", "big.bin"]);
         }),
         ("folder moved to a share", |r| {
-            r.client_move(&["d"], &["Team", "d"])
+            r.client_move(&["d"], &["Team", "d"]);
         }),
     ];
     for (name, act) in acts {
