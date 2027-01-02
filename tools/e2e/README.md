@@ -37,6 +37,18 @@ present HEAD). `--relay` (plain-HTTP servers only) puts the first
 device behind the script's own relay, which the `network` stage cuts
 and which lets the `large` stage count the bytes sent.
 
+`together.py` runs two devices and Hearth's web interface side by side,
+with a second person and WebDAV: editing and renaming on both sides,
+names that differ only in their form, trash, sharing and taking back
+rights, locks, large and many files. It needs two empty temporary
+accounts on a throwaway Hearth:
+
+    tools/e2e/together.py --e2e tools/e2e --url http://localhost:PORT \
+        --user NAME --password-file FILE --user2 NAME2 --password-file2 FILE2 \
+        --bin target/release/hearth-sync --work /path/on/disk [--case dav]
+
+`together_test.py` tests its comparing code without a Hearth.
+
 `mac-run.sh SERVER_FOLDER WORK` is the run on a Mac, which has no
 containers: Hearth's server program built for macOS, on a PostgreSQL 18
 and a Valkey from Homebrew that run in WORK

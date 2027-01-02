@@ -461,6 +461,14 @@ class Relay:
         except OSError:
             pass
         finally:
+            # Shut down first: a close alone does not end the other thread's
+            # read of the same socket, and the far end then waits for an
+            # answer on a connection nobody serves.
+            for s in pair:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
             for s in pair:
                 try:
                     s.close()
@@ -1903,7 +1911,7 @@ class Run:
         t0 = time.time()
         for i in range(n):
             rel = os.path.join("slow", "f%03d" % (i // 100), "s%05d.dat" % i)
-            self.write(a, rel, size=self.rng.randrange(512, 2048), in_place=True)
+            self.write(a, rel, size=self.rng.randrange(self.args.slow_min, self.args.slow_max), in_place=True)
         for i in range(self.args.slow_large):
             self.write(a, os.path.join("slow", "large%d.bin" % i), size=3 << 20, in_place=False)
         snap = self.settle([a, b], timeout=self.args.bulk_settle_timeout)
@@ -2333,7 +2341,9 @@ class Run:
             # Up to date with nothing listed is a fault only once a has sent
             # everything: before that, Hearth does not hold the files yet.
             sa = a.status()
-            a_done = sa and sa["state"] == "up_to_date" and sa["in_flight"] == 0
+            # A device that has not noticed the new files yet says the same.
+            a_done = (sa and sa["state"] == "up_to_date" and sa["in_flight"] == 0
+                      and sa["files"] >= count)
             if a_done and s and s["state"] == "up_to_date" and s["in_flight"] == 0:
                 raise Failure("c says it is up to date with more than fits on its volume")
             time.sleep(2)
@@ -2545,6 +2555,8 @@ def main():
     p.add_argument("--line-kib", type=int, default=16,
                    help="the slowline stage's line in KiB a second, each way, for both devices")
     p.add_argument("--slow-files", type=int, default=1200, help="small files in the slowline stage")
+    p.add_argument("--slow-min", type=int, default=512, help="least bytes of a small file in the slowline stage")
+    p.add_argument("--slow-max", type=int, default=2048, help="bytes a small file there stays below")
     p.add_argument("--slow-large", type=int, default=1, help="files of 3 MiB in the slowline stage")
     p.add_argument("--big-gib", type=int, default=50, help="the big stage's size in GiB")
     p.add_argument("--soak-hours", type=float, default=168, help="the soak's length")
