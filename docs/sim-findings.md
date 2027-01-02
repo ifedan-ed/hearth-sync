@@ -41,16 +41,22 @@ hearth-sync-sim --features model --release --`.
   it. It takes a first refusal that was not true: a true one is followed in
   the feed by the change it was for, and the next removal is then another
   request. With a restart between, it is fixed with the others.
-- E150 (an engine fault; nothing lost, but what the person had done comes
-  undone; open). Found while E149 was mended, in the test kit. A large new
+- E150 (an engine fault; nothing lost, but what the person had done came
+  undone; fixed). Found while E149 was mended, in the test kit. A large new
   file goes up and is made on Hearth, but the answer to its finish is lost,
   or the device stops before it. Another device renames the new file or saves
   it again. The device hears of that, asks to finish once more and gets the
-  first answer again, as the contract says (10.5). It takes that for an
-  answer that cannot be true, because the entry no longer looks so, and has
+  first answer again, as the contract says (10.5). It took that for an
+  answer that cannot be true, because the entry no longer looked so, and had
   the whole mount listed again without what was agreed, as in E149. The file
-  then stands twice: under both names, or as a conflict copy. (If the other
-  device deletes the new file instead, it is E148.)
+  then stood twice: under both names, or as a conflict copy. Now the entry is
+  read as it is, and what was done to it elsewhere comes down as for any
+  synced file. Scenes: `tests::e150_finish_answered_again`.
+- E151 (an engine fault; nothing lost; open, read in the code and not
+  played). A small new file, or a folder, is made on Hearth and the answer is
+  lost. Another device renames it before the device asks again. The device
+  finds nothing under the name it sent and makes it once more, so it stands
+  on Hearth under both names.
 
 ## The range 232000 to 232399 (2027-01-01)
 
@@ -65,7 +71,8 @@ any of them. All are open:
   new folder waits for the name and is listed nowhere. The person sees
   "d2: infected" and is not told that Hearth has a folder there, which the
   other devices have.
-- E148, 232167 (an engine fault; no loss). A large new file goes up. Hearth
+- E148, 232167 (an engine fault; no loss; fixed on 2027-01-02 with E150,
+  `tests::e150_finish_answered_again`). A large new file goes up. Hearth
   answers that it is still putting it together (202) and is done a moment
   later. The web deletes the file before the device asks again. The device
   reads of both in the feed, then asks again and gets the first answer once

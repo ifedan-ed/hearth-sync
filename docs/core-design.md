@@ -1438,6 +1438,31 @@ sent, so it must not follow from answers that are true. A removal of a folder
 is refused for what is below it, which its entry does not show; there the
 feed alone tells, by moving the cursor the next request names.
 
+### A finish answered again (E150, E148)
+
+A large file's finish that had succeeded and is asked again (its answer was
+lost, it was answered 202, or the device stopped) gets its first answer once
+more (8.5, 10.5), as does the status of its session: the entry as it was when
+it was made. `upload_answered_again` reads the entry by its id. What was sent,
+at the place it was sent to, is the base; the entry as read is Hearth's
+picture; the planner then decides as for any synced file.
+
+- The feed brought the entry first, as a node of its own: a mere picture joins
+  the file's node. One with a step under way is waited for. One that stands on
+  the disk as Hearth has it stays an item of its own, and the file sent keeps
+  the base alone, as a file Hearth no longer has; while it does not stand so
+  (renamed, edited or removed here, not yet settled), the file sent waits.
+- The entry is not found: the feed is read in a round begun after that, with
+  the mounts as they are now, and must no longer hold it. Then too the file
+  keeps the base alone. A share withdrawn or a restore ends the operation by
+  its own rules before that, and storage that is down answers 503, not 404.
+- A file with a base and no entry goes as any file deleted on Hearth: compared
+  once more just before, counted for the question before many removals, kept
+  and sent up again when it was edited since.
+- Moved to a folder this device does not sync: the file stays and is listed.
+- Rule 9 holds where the entry read is older than what the feed told, or the
+  id was held before the upload made it.
+
 ## The store
 
 One batch, all or nothing. The SQLite store runs a batch as one

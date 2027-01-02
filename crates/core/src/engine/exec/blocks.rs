@@ -234,7 +234,7 @@ impl<S: Store> Engine<S> {
             OpState::Transferring => {
                 self.blocks_upload_send(env, op, rec, l, path, expect, session)
             }
-            OpState::Finishing => self.blocks_upload_finish(env, op, rec, l, expect, session),
+            OpState::Finishing => self.blocks_upload_finish(env, op, rec, l, expect, session, true),
             _ => fail(Fail::replan()),
         }
     }
@@ -332,7 +332,7 @@ impl<S: Store> Engine<S> {
             match self.outside(env)?.remote.blocks_status(session) {
                 Ok(s) => match s.state {
                     UploadState::Finished(entry) => {
-                        return self.upload_answered(&op, rec, Some(l), &entry, expect, true);
+                        return self.upload_answered_again(env, &op, rec, Some(l), &entry, expect);
                     }
                     UploadState::Finishing => {
                         op.state = OpState::Finishing;
@@ -366,7 +366,7 @@ impl<S: Store> Engine<S> {
             // ours to send either: the finish says what is missing).
             op.state = OpState::Finishing;
             self.commit(vec![Write::PutOp(op.clone())])?;
-            return self.blocks_upload_finish(env, op, rec, l, expect, session);
+            return self.blocks_upload_finish(env, op, rec, l, expect, session, false);
         };
         // The step's second half: this chunk was sent with the group's
         // (`group`), and Hearth's answer is in hand.
@@ -430,6 +430,8 @@ impl<S: Store> Engine<S> {
     /// The finish (21.7). `blocks_missing` once sends what it names; a
     /// second time, or a whole that is not the manifest's hash, gives
     /// block transfer up: the session is aborted and the file goes whole.
+    // As `upload_finish`.
+    #[allow(clippy::too_many_arguments)]
     fn blocks_upload_finish(
         &mut self,
         env: &mut Env<'_>,
@@ -438,13 +440,17 @@ impl<S: Store> Engine<S> {
         l: &LocalRow,
         expect: Hash,
         session: &str,
+        again: bool,
     ) -> EngineResult<Outcome> {
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
         match self.outside(env)?.remote.blocks_finish(session, &epochs) {
+            Ok(FinishAnswer::Done(entry)) if again => {
+                self.upload_answered_again(env, &op, rec, Some(l), &entry, expect)
+            }
             Ok(FinishAnswer::Done(entry)) => {
-                self.upload_answered(&op, rec, Some(l), &entry, expect, true)
+                self.upload_answered(&op, rec, Some(l), &entry, expect)
             }
             Ok(FinishAnswer::Finishing(after)) => {
                 let wait = i64::try_from(after.max(1)).unwrap_or(60);
@@ -479,7 +485,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == crate::ids::Kind::File
                 {
-                    return self.upload_done(&op, rec, Some(l), &info.entry, expect);
+                    return self.upload_done(&op, rec, Some(l), &info.entry, &info.entry, expect);
                 }
                 Ok(self.blocks_session_gone(op))
             }

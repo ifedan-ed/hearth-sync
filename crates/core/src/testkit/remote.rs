@@ -1657,6 +1657,15 @@ impl FakeRemote {
         Ok(FinishAnswer::Done(entry))
     }
 
+    /// Every join a finish was answered 202 for is done now (10.5): the
+    /// files are there, and the device has not asked again yet.
+    pub fn joins_are_done(&mut self) {
+        let ids: Vec<String> = self.uploads.keys().cloned().collect();
+        for id in ids {
+            let _ = self.finish_session(&id, false);
+        }
+    }
+
     /// The one commit of an upload, whole or by blocks (8.2; 21.7 step
     /// 2): the target's conditions, rights, storage and quota, then the
     /// file made or its content replaced.

@@ -4797,6 +4797,7 @@ mod tests {
                     remote_etag: None,
                     local_file_id: FileId { volume: 9, id: 0 },
                     checked: Some(Checked::Hash),
+                    trashed: None,
                 }),
                 local_path: Some(p(path)),
                 remote_path: Some(path.split('/').map(str::to_owned).collect()),

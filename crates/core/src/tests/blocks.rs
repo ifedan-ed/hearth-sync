@@ -174,7 +174,7 @@ fn a_manifest_not_to_be_used_brings_the_file_whole() {
 
 /// Settings and limits for the crash test: every piece small, so a file
 /// of a few chunks crosses many durable points.
-fn small_blocks() -> (Config, BlocksLimits) {
+pub(super) fn small_blocks() -> (Config, BlocksLimits) {
     let mut c = World::config(VolumeRules::LINUX);
     c.small_file_max = 1 << 10;
     c.chunk_size = 256 << 10;

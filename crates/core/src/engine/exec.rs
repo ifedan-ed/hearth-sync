@@ -4172,13 +4172,13 @@ impl<S: Store> Engine<S> {
                 match status {
                     Ok(st) => {
                         if let UploadState::Finished(entry) = st {
-                            return self.upload_answered(
+                            return self.upload_answered_again(
+                                env,
                                 &op,
                                 &rec,
                                 rec.local.as_ref(),
                                 &entry,
                                 expect,
-                                true,
                             );
                         }
                     }
@@ -4310,13 +4310,13 @@ impl<S: Store> Engine<S> {
                     match self.outside(env)?.remote.upload_status(&session) {
                         Ok(s) => match s.state {
                             UploadState::Finished(entry) => {
-                                return self.upload_answered(
+                                return self.upload_answered_again(
+                                    env,
                                     &op,
                                     &rec,
                                     Some(&l),
                                     &entry,
                                     expect,
-                                    true,
                                 );
                             }
                             UploadState::Finishing => {
@@ -4438,9 +4438,9 @@ impl<S: Store> Engine<S> {
                 }
                 op.state = OpState::Finishing;
                 self.commit(vec![Write::PutOp(op.clone())])?;
-                self.upload_finish(env, op, &rec, &l, &session, expect)
+                self.upload_finish(env, op, &rec, &l, &session, expect, false)
             }
-            OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect),
+            OpState::Finishing => self.upload_finish(env, op, &rec, &l, &session, expect, true),
             _ => fail(Fail::replan()),
         }
     }
@@ -4752,7 +4752,7 @@ impl<S: Store> Engine<S> {
             self.make_durable()?;
             match self.try_copy(env, rec, &parent, &name, l, &epochs) {
                 Some(Ok(entry)) => {
-                    return self.upload_answered(op, rec, Some(l), &entry, expect, false);
+                    return self.upload_answered(op, rec, Some(l), &entry, expect);
                 }
                 Some(Err(e)) if !copy_refused_for_its_source(&e) => {
                     return self.upload_refused(env, op, rec, &e, expect);
@@ -4808,7 +4808,7 @@ impl<S: Store> Engine<S> {
             return fail(Fail::replan());
         };
         match answer {
-            Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect, false),
+            Ok(entry) => self.upload_answered(op, rec, Some(l), &entry, expect),
             Err(e) => self.upload_refused(env, op, rec, &e, expect),
         }
     }
@@ -4840,6 +4840,8 @@ impl<S: Store> Engine<S> {
     }
 
     /// The answer to a finish, or to a repeated one (10.5).
+    // The upload's rows, already read by the caller, and its session.
+    #[allow(clippy::too_many_arguments)]
     fn upload_finish(
         &mut self,
         env: &mut Env<'_>,
@@ -4848,16 +4850,19 @@ impl<S: Store> Engine<S> {
         l: &LocalRow,
         session: &str,
         expect: Hash,
+        again: bool,
     ) -> EngineResult<Outcome> {
         let Some(epochs) = self.write_epochs(&op)? else {
             return fail(Fail::replan());
         };
         match self.outside(env)?.remote.upload_finish(session, &epochs) {
-            // A finish may be the repeat of one that had succeeded (8.5:
-            // "the first answer again"), so the feed may already have
-            // brought the file it made.
+            // Asked again, a finish that had succeeded gets its first answer
+            // once more (8.5), however long ago that was.
+            Ok(FinishAnswer::Done(entry)) if again => {
+                self.upload_answered_again(env, &op, rec, Some(l), &entry, expect)
+            }
             Ok(FinishAnswer::Done(entry)) => {
-                self.upload_answered(&op, rec, Some(l), &entry, expect, true)
+                self.upload_answered(&op, rec, Some(l), &entry, expect)
             }
             Ok(FinishAnswer::Finishing(after)) => {
                 op.state = OpState::Finishing;
@@ -4883,7 +4888,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == Kind::File
                 {
-                    return self.upload_done(&op, rec, Some(l), &info.entry, expect);
+                    return self.upload_done(&op, rec, Some(l), &info.entry, &info.entry, expect);
                 }
                 self.runtime.remove(&op.id);
                 op.state = OpState::Planned;
@@ -4914,7 +4919,7 @@ impl<S: Store> Engine<S> {
                 {
                     // The repeat of a write that had succeeded (8.5),
                     // whatever the file on the device has become since.
-                    return self.upload_done(op, rec, rec.local.as_ref(), entry, expect);
+                    return self.upload_done(op, rec, rec.local.as_ref(), entry, entry, expect);
                 }
                 fail(Fail::remote(e))
             }
@@ -4942,17 +4947,161 @@ impl<S: Store> Engine<S> {
         l: Option<&LocalRow>,
         entry: &Entry,
         expect: Hash,
-        may_be_repeat: bool,
     ) -> EngineResult<Outcome> {
         let impossible = match op.kind {
-            OpKind::UploadNew => {
-                self.creation_cannot_be_true(rec, entry, Kind::File, may_be_repeat)?
-            }
+            OpKind::UploadNew => self.creation_cannot_be_true(rec, entry, Kind::File, false)?,
             _ => Self::answer_changed_kind(rec, entry),
         };
         match impossible {
             Some(out) => Ok(out),
-            None => self.upload_done(op, rec, l, entry, expect),
+            None => self.upload_done(op, rec, l, entry, entry, expect),
+        }
+    }
+
+    /// The first answer once more to an upload that was done (10.5, 8.5),
+    /// or its session's status: the entry as it was when it was made. What
+    /// it names may have been renamed, changed or removed since, and the
+    /// feed may have brought that already, to a node of its own. So the
+    /// entry is read as it is now: that is Hearth's picture, and what was
+    /// sent, at the place it was sent to, is the base. The plan then meets
+    /// what was done to it elsewhere as done to any synced file. Held to the
+    /// old answer, the feed's news counted as an answer that cannot be true,
+    /// and every base of the mount went (E150); a file removed elsewhere
+    /// counted as synced and stayed on this device alone (E148).
+    fn upload_answered_again(
+        &mut self,
+        env: &mut Env<'_>,
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        first: &Entry,
+        expect: Hash,
+    ) -> EngineResult<Outcome> {
+        // Asked again later. Nothing asked in this try is unheard.
+        let later = || fail(Fail::new(Failure::Retry { after_s: None }));
+        if first.kind != Kind::File {
+            return Ok(Outcome::Impossible(None));
+        }
+        // The entry may be another node's by now: nothing pending goes after
+        // its read.
+        let asked = self.outside_for_another(env)?.remote.entry(&first.id);
+        let now = match asked {
+            Ok(info) => Some(info),
+            Err(e) if e.code() == Some(&ErrorCode::NotFound) => None,
+            Err(e) => {
+                let mut f = Fail::remote(&e);
+                f.asked = false;
+                f.refusal = false;
+                return fail(f);
+            }
+        };
+        let holder = match self.store.node_by_remote(&first.id)? {
+            Some(n) => self.rec(n)?,
+            None => None,
+        };
+        let held = holder.as_ref().and_then(|h| h.remote.as_ref());
+        let Some(now) = now else {
+            // Rule 8: a 404 removes nothing by itself. The feed is read in
+            // a round begun after it (`awaiting_echo` holds the round of the
+            // first 404), with the mounts as they are now, and must have
+            // taken the entry from the picture. A mount that left, is listed
+            // anew or has another epoch ends the operation by its own rules.
+            let asked = self.awaiting_echo.contains_key(&op.id);
+            if let Some(h) = &holder {
+                if !asked {
+                    self.awaiting_echo.insert(op.id, self.ids.round);
+                    self.note_not_found(&[h.node])?;
+                }
+                return later();
+            }
+            if !self.feed_read_since_asked(op, rec)? || self.mounts_stale {
+                return later();
+            }
+            return Self::upload_done_and_gone(op, rec, l, first, expect);
+        };
+        self.awaiting_echo.remove(&op.id);
+        // Rule 9. An entry older now than the feed told, or an id the device
+        // held before this upload made it, is of a Hearth whose past is not
+        // this device's (numbers of two storages are never compared).
+        let made_in = self.mount_of_answer(rec, first)?;
+        let impossible = now.entry.kind != Kind::File
+            || (now.mount == made_in && now.entry.seq < first.seq)
+            || held.is_some_and(|r| {
+                (r.mount == now.mount && now.entry.seq < r.seq)
+                    || (op.kind == OpKind::UploadNew && r.mount == made_in && r.seq < first.seq)
+            });
+        if impossible {
+            return Ok(Outcome::Impossible(held.map(|r| r.mount.clone())));
+        }
+        let followed =
+            |m: &crate::tree::MountRow| m.id == now.mount && m.selected && m.cursor.is_some();
+        if !self.store.mounts()?.iter().any(followed) {
+            // Moved on Hearth to where this device does not sync: the file
+            // stays here, listed.
+            return fail(Fail::new(Failure::WaitForChange(
+                ProblemKind::Refused,
+                "uploaded, and then moved on Hearth to a folder this device does not sync".into(),
+            )));
+        }
+        if let Some(h) = holder.filter(|h| h.node != rec.node) {
+            if self.in_flight(h.node)? {
+                return later();
+            }
+            if h.local.is_some() || h.synced.is_some() {
+                // It is an item of its own here already. Once it stands on
+                // the disk as Hearth has it, this file is what it was
+                // before, which Hearth no longer has. Until then this file
+                // stays as it is.
+                return if self.stands_as_on_hearth(env, &h)? {
+                    Self::upload_done_and_gone(op, rec, l, first, expect)
+                } else {
+                    later()
+                };
+            }
+        }
+        self.upload_done(op, rec, l, first, &now.entry, expect)
+    }
+
+    /// Whether a synced file is on the disk now, at the place and with the
+    /// content Hearth's picture says.
+    fn stands_as_on_hearth(&mut self, env: &mut Env<'_>, item: &NodeRecord) -> EngineResult<bool> {
+        let (Some(here), Some(there), Some(base)) = (&item.local, &item.remote, &item.synced)
+        else {
+            return Ok(false);
+        };
+        let as_pictured = here.hash.is_some()
+            && here.hash == there.hash
+            && here.hash == base.hash
+            && here.name.as_str().map(to_nfc).as_deref() == Some(there.name.as_str())
+            && self.remote_id(here.parent)? == there.parent;
+        if !as_pictured {
+            return Ok(false);
+        }
+        let seen = self.pictured_still_at_its_name(env, here)?;
+        Ok(matches!(seen, Ok(Some(meta)) if here.same_metadata(&meta)))
+    }
+
+    /// An upload that was done, and Hearth's entry is no longer this
+    /// node's: the base says what was sent, and no picture of Hearth stands
+    /// beside it, as for any synced file that went from Hearth. The plan
+    /// decides: unchanged, the file goes as any file deleted on Hearth does
+    /// (its content compared once more, the trash, the question before many
+    /// removals); edited since, it goes up again.
+    fn upload_done_and_gone(
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        first: &Entry,
+        expect: Hash,
+    ) -> EngineResult<Outcome> {
+        match Self::upload_base(op, rec, l, first, expect) {
+            Some(mut base) => {
+                // The entry may come back from the trash, to this node
+                // (R37). Whether it was deleted by itself is not known.
+                base.trashed = Some(first.id.clone());
+                Ok(Outcome::Done(vec![Write::PutSynced(base)]))
+            }
+            None => fail(Fail::replan()),
         }
     }
 
@@ -4960,7 +5109,7 @@ impl<S: Store> Engine<S> {
     /// already holds, in any mount, or an entry of another kind than the
     /// one made, shows a server whose past is not this device's. One
     /// exception, where the request may be the repeat of one that had
-    /// succeeded (a session's finish, 8.5): the id is then held, by a node
+    /// succeeded (a circle's folder, 8.5): the id is then held, by a node
     /// with nothing but Hearth's picture, because the feed brought this
     /// very creation first; that is true, and the planner makes the two
     /// nodes one. It is this creation only when that picture is the entry
@@ -4969,6 +5118,7 @@ impl<S: Store> Engine<S> {
     /// downloaded, or ignored here) under that id is the answer that
     /// cannot be true (review note 24): taken for an echo, it would pair
     /// this file with an entry it never was.
+    /// A finish asked again is judged by itself (`upload_answered_again`).
     fn creation_cannot_be_true(
         &self,
         rec: &NodeRecord,
@@ -5021,49 +5171,68 @@ impl<S: Store> Engine<S> {
     /// next plan read Hearth's (older) place as a move made on Hearth and
     /// undo the person's rename. With the base at the sent place, the
     /// next plan sees the local move and sends it to Hearth.
+    ///
+    /// `made` is the entry the upload made, `now` the same entry as Hearth
+    /// has it now.
     fn upload_done(
         &mut self,
         op: &OpRow,
         rec: &NodeRecord,
         l: Option<&LocalRow>,
-        entry: &Entry,
+        made: &Entry,
+        now: &Entry,
         expect: Hash,
     ) -> EngineResult<Outcome> {
-        if entry.hash != Some(expect) {
+        let Some(base) = Self::upload_base(op, rec, l, made, expect) else {
             return fail(Fail::replan());
+        };
+        let mut b = Vec::new();
+        if !self.remote_answer_writes(rec, now, &mut b)? {
+            return fail(Fail::replan());
+        }
+        b.push(Write::PutSynced(base));
+        Ok(Outcome::Done(b))
+    }
+
+    /// The base an upload leaves (`upload_done`), or none when the plan no
+    /// longer says where it was sent, or Hearth made it with other content.
+    fn upload_base(
+        op: &OpRow,
+        rec: &NodeRecord,
+        l: Option<&LocalRow>,
+        made: &Entry,
+        expect: Hash,
+    ) -> Option<SyncedRow> {
+        if made.hash != Some(expect) {
+            return None;
         }
         // A new entry (also row B's upload again of an edit Hearth deleted,
         // whose old base is of the entry that went) is at the target sent.
         let (parent, name) = match (&rec.synced, op.kind) {
             (_, OpKind::UploadNew) => match &op.target_name {
                 Some(n) if op.target_parent.is_some() => (op.target_parent, to_nfc(n)),
-                _ => return fail(Fail::replan()),
+                _ => return None,
             },
             (Some(s), OpKind::Upload) => (s.parent, s.name.clone()),
-            _ => return fail(Fail::replan()),
+            _ => return None,
         };
-        let mut b = Vec::new();
-        if !self.remote_answer_writes(rec, entry, &mut b)? {
-            return fail(Fail::replan());
-        }
         // `l` is the local file the content was read from. Its metadata
         // tells the scan whether it changed since; a later edit has
         // another hash than the one sent, which the plan sees. A file the
         // person removed before the answer came has none.
-        b.push(Write::PutSynced(SyncedRow::of_hearth(
+        Some(SyncedRow::of_hearth(
             rec.node,
             parent,
             name,
             crate::tree::HearthHolds {
                 kind: Kind::File,
-                size: entry.size.unwrap_or(0),
+                size: made.size.unwrap_or(0),
                 hash: Some(expect),
-                etag: entry.etag.clone(),
-                exec: entry.exec,
+                etag: made.etag.clone(),
+                exec: made.exec,
             },
             l,
-        )));
-        Ok(Outcome::Done(b))
+        ))
     }
 
     /// The session id: the store's session tag and the operation's id, so
