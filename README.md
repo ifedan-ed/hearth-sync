@@ -40,7 +40,7 @@ The apps live in the tray or the menu bar and use each system's own look:
 This repository is the engine inside them, written in Rust, and the
 command-line client `hearth-sync` for Linux, Windows and macOS 14 or later.
 The apps themselves are in
-[hearth-native](https://github.com/ifedan-ed/hearth-native), and the page for
+[hearth-native](https://github.com/Hearthsuite/hearth-native), and the page for
 the people who use them is
 [Desktop sync](https://docs.hearthsuite.cloud/user/desktop-sync).
 
