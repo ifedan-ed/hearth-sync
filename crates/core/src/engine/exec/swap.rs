@@ -881,28 +881,27 @@ impl<S: Store> Engine<S> {
                 // finding 12). Only an entry moved or renamed away from
                 // the transient name is no longer the operation's.
                 (_, Some(ErrorCode::Precondition)) => {
-                    let present = match e.entry() {
-                        Some(x) => Some(x.clone()),
-                        None => match self.outside(env)?.remote.entry(&r.id) {
-                            Ok(info) => Some(info.entry),
-                            Err(e) => match classify_remote(&e) {
-                                Failure::Retry { .. } | Failure::Stop(_) => {
-                                    return fail(Fail::remote(&e));
-                                }
-                                _ => None,
-                            },
+                    // Read by its id, which names the mount; the refusal's
+                    // own entry does not.
+                    let present = match self.outside(env)?.remote.entry(&r.id) {
+                        Ok(info) => Some(info),
+                        Err(e) => match classify_remote(&e) {
+                            Failure::Retry { .. } | Failure::Stop(_) => {
+                                return fail(Fail::remote(&e));
+                            }
+                            _ => None,
                         },
                     };
                     match present {
                         Some(x)
-                            if x.id == r.id
-                                && x.parent == r.parent
-                                && x.name == r.name
-                                && x.kind == r.kind =>
+                            if x.entry.id == r.id
+                                && x.entry.parent == r.parent
+                                && x.entry.name == r.name
+                                && x.entry.kind == r.kind =>
                         {
                             self.take_in_entry(env, op.node, &x)?;
                             let mut updated = m.clone();
-                            updated.condition = condition_of(&x);
+                            updated.condition = condition_of(&x.entry);
                             Ok(Outcome::Continue(vec![Write::PutSwapMember(updated)]))
                         }
                         _ => {

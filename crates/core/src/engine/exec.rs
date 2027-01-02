@@ -73,8 +73,9 @@ use crate::fs::{FsError, FsResult, layout};
 use crate::ids::{Hash, Kind, MountId, NodeId, Perms, RemoteId};
 use crate::names::{LocalName, LocalPath, conflict_name, format_date, key_of_str, to_nfc};
 use crate::remote::{
-    ChunkSend, Entry, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition, MoveRequest,
-    ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget, WholeUpload,
+    ChunkSend, Entry, EntryInfo, Epochs, ErrorCode, FileCondition, FinishAnswer, MoveCondition,
+    MoveRequest, ReadAsk, RemoteError, RemoteResult, UploadStart, UploadState, UploadTarget,
+    WholeUpload,
 };
 use crate::store::{Batch, MetaKey, Store, Write};
 use crate::tree::{
@@ -153,8 +154,10 @@ fn possibly_made(op: &OpRow) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 struct Fail {
     failure: Failure,
-    /// The present entry Hearth sent with a refusal (8.4).
-    entry: Option<Entry>,
+    /// Hearth has the file sent, and its entry cannot be this file's any
+    /// more: it stays and is to be sent again as a new one, which counts
+    /// as a refusal does (`Engine::upload_answered_again`).
+    sent_again: bool,
     /// Folders to read again.
     rescan: Vec<NodeId>,
     /// The disk refused the step for its access rules.
@@ -206,7 +209,7 @@ impl Fail {
     fn new(failure: Failure) -> Fail {
         Fail {
             failure,
-            entry: None,
+            sent_again: false,
             rescan: Vec::new(),
             denied: false,
             rehash: false,
@@ -232,7 +235,6 @@ impl Fail {
         let mut f = Fail::new(classify_remote(e));
         f.asked = true;
         f.no_permission = e.code() == Some(&ErrorCode::NoPermission);
-        f.entry = e.entry().cloned();
         f.not_found = e.code() == Some(&ErrorCode::NotFound);
         f.refusal = e
             .code()
@@ -1598,7 +1600,7 @@ impl<S: Store> Engine<S> {
                     self.note_not_found(&named)?;
                 }
                 let mut b = Vec::new();
-                let mut listed = false;
+                let mut listed = f.sent_again && self.refused_too_often(op.node, now, true)?;
                 if f.refusal {
                     // E23: Hearth is not as the plan assumed. Its state is
                     // read again before anything is planned (a feed round
@@ -1609,7 +1611,7 @@ impl<S: Store> Engine<S> {
                     // again, the item is listed and tried later; nothing
                     // else of the mount pays for it (E149).
                     self.refused.remove(&op.node);
-                    listed = self.refused_too_often(op.node, now)?;
+                    listed = self.refused_too_often(op.node, now, false)?;
                     if !listed {
                         let rec = self.rec(op.node)?;
                         self.refused.insert(
@@ -1649,11 +1651,16 @@ impl<S: Store> Engine<S> {
                     self.hash_queue.insert(op.node);
                 }
                 self.commit(b)?;
-                if let Some(e) = f.entry {
-                    self.take_in_entry(env, op.node, &e)?;
-                }
+                // The entry a refusal carries is not taken in: it names no
+                // mount, and its folder may be in another than it is held
+                // in. The feed is read next, and the entry by its id.
                 if listed {
-                    let why = "Hearth refused this again and again; it is tried again later";
+                    let why = if f.sent_again {
+                        "sent again and again, and moved or removed on Hearth each time; \
+                         it is sent again later"
+                    } else {
+                        "Hearth refused this again and again; it is tried again later"
+                    };
                     if has_session(&op) || keeps_temp {
                         // Listed once R26's abort is answered, or the temp
                         // file's removal is durable (E29).
@@ -1771,7 +1778,7 @@ impl<S: Store> Engine<S> {
             return Ok(false);
         }
         self.refused.remove(&op.node);
-        self.take_in_entry(env, op.node, &info.entry)?;
+        self.take_in_entry(env, op.node, &info)?;
         let after = self.rec(op.node)?.and_then(|r| r.remote);
         if before == after {
             return Ok(true);
@@ -1786,7 +1793,10 @@ impl<S: Store> Engine<S> {
     /// later try is one request. A listing that ended since (nothing was
     /// left to send) ends the row too. In memory: a start tries every
     /// listed refusal again and counts anew.
-    fn refused_too_often(&mut self, n: NodeId, now: i64) -> EngineResult<bool> {
+    ///
+    /// `sent`: the file went up whole, and each later try makes one more
+    /// copy on Hearth, so each waits twice as long as the one before.
+    fn refused_too_often(&mut self, n: NodeId, now: i64, sent: bool) -> EngineResult<bool> {
         let listed = self.store.problem(&Subject::Node(n))?.is_some();
         let row = self.refused_in_a_row.entry(n).or_default();
         if row.count >= REFUSALS_BEFORE_LISTING && !listed {
@@ -1796,15 +1806,13 @@ impl<S: Store> Engine<S> {
         if row.count < REFUSALS_BEFORE_LISTING {
             return Ok(false);
         }
-        self.try_refused_later(n, now);
+        let twice = if sent {
+            (row.count - REFUSALS_BEFORE_LISTING).min(10)
+        } else {
+            0
+        };
+        row.try_at_ns = Some(now.saturating_add(super::secs(super::REFUSED_RETRY_S << twice)));
         Ok(true)
-    }
-
-    /// The node, about to be listed as refused, is tried again by itself
-    /// (`refused_tried_again`), and not before.
-    fn try_refused_later(&mut self, n: NodeId, now: i64) {
-        let at = now.saturating_add(super::secs(super::REFUSED_RETRY_S));
-        self.refused_in_a_row.entry(n).or_default().try_at_ns = Some(at);
     }
 
     /// Drops an operation still `Planned` (nothing of it was done on
@@ -2117,7 +2125,7 @@ impl<S: Store> Engine<S> {
         Ok(written.is_some() && at == written)
     }
 
-    /// A present entry from a refusal goes into the remote picture by the
+    /// An entry read by its id goes into the remote picture by the
     /// feed's own rules (8.4: "apply entry, plan again"). It is news like
     /// the feed's, so it is held to the same rule 9, and a folder it brings
     /// across mounts is listed in the same batch, as the feed's upsert
@@ -2137,26 +2145,23 @@ impl<S: Store> Engine<S> {
         &mut self,
         env: &mut Env<'_>,
         n: NodeId,
-        e: &Entry,
+        info: &EntryInfo,
     ) -> EngineResult<()> {
+        let e = &info.entry;
         if e.parent.is_none() && !self.store.mounts()?.iter().any(|m| m.root_remote == e.id) {
             return Ok(());
         }
-        // Nor one in a folder the device does not hold: an entry names no
-        // mount, and its number is of the storage it is in (6.2). Held as
-        // the old mount's, the number of a share stood above every later
-        // one of home, and the entry, back in home, read older than held.
-        // The feed brings the folder, and the entry with it.
-        if let Some(p) = &e.parent
-            && self.store.node_by_remote(p)?.is_none()
-        {
+        // Nor one whose folder is not held in the mount the answer names:
+        // the folder moved, or is new, and only the feed brings that.
+        if self.store.node(n)?.is_none() || !self.place_is_held(info)? {
             return Ok(());
         }
-        let mount_id = match self.store.node(n)? {
-            Some(rec) => self.mount_of_answer(&rec, e)?,
-            None => return Ok(()),
-        };
-        let Some(m) = self.store.mounts()?.into_iter().find(|m| m.id == mount_id) else {
+        let Some(m) = self
+            .store
+            .mounts()?
+            .into_iter()
+            .find(|m| m.id == info.mount)
+        else {
             return Ok(());
         };
         let mut lists = Vec::new();
@@ -2650,6 +2655,21 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// Whether the folder of an entry read by its id is held in the mount
+    /// the answer names. If not, one of the two moved since the feed was
+    /// read: held as the old mount's, the number of the new one could stand
+    /// above every later one of the old.
+    fn place_is_held(&self, info: &EntryInfo) -> EngineResult<bool> {
+        let Some(p) = &info.entry.parent else {
+            return Ok(true);
+        };
+        let held = match self.store.node_by_remote(p)? {
+            Some(pn) => self.store.node(pn)?.and_then(|x| x.remote),
+            None => None,
+        };
+        Ok(held.is_some_and(|r| r.mount == info.mount))
+    }
+
     /// The mount an entry of an answer (or of a refusal, 8.4) is in: the
     /// mount of its parent as held. A number is that mount's storage's
     /// (6.2), so the row must name it, or a marker of the old mount is
@@ -2692,6 +2712,18 @@ impl<S: Store> Engine<S> {
         e: &Entry,
         b: &mut Batch,
     ) -> EngineResult<bool> {
+        let mount = self.mount_of_answer(rec, e)?;
+        self.remote_entry_writes(rec, e, mount, b)
+    }
+
+    /// As `remote_answer_writes`, for an entry whose mount is known.
+    fn remote_entry_writes(
+        &self,
+        rec: &NodeRecord,
+        e: &Entry,
+        mount: MountId,
+        b: &mut Batch,
+    ) -> EngineResult<bool> {
         let mut held = rec.remote.clone().filter(|r| r.id == e.id);
         if let Some(o) = self.store.node_by_remote(&e.id)?
             && o != rec.node
@@ -2712,7 +2744,6 @@ impl<S: Store> Engine<S> {
             b.push(Write::DelNode(o));
             held = Some(orow);
         }
-        let mount = self.mount_of_answer(rec, e)?;
         if rec.mount != mount {
             // The node is in the mount its entry is in.
             b.push(Write::PutNode(rec.node, mount.clone()));
@@ -4896,7 +4927,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == Kind::File
                 {
-                    return self.upload_done(&op, rec, Some(l), &info.entry, &info.entry, expect);
+                    return self.upload_done(&op, rec, Some(l), &info.entry, Some(&info), expect);
                 }
                 self.runtime.remove(&op.id);
                 op.state = OpState::Planned;
@@ -4927,7 +4958,7 @@ impl<S: Store> Engine<S> {
                 {
                     // The repeat of a write that had succeeded (8.5),
                     // whatever the file on the device has become since.
-                    return self.upload_done(op, rec, rec.local.as_ref(), entry, entry, expect);
+                    return self.upload_done(op, rec, rec.local.as_ref(), entry, None, expect);
                 }
                 fail(Fail::remote(e))
             }
@@ -4962,7 +4993,7 @@ impl<S: Store> Engine<S> {
         };
         match impossible {
             Some(out) => Ok(out),
-            None => self.upload_done(op, rec, l, entry, entry, expect),
+            None => self.upload_done(op, rec, l, entry, None, expect),
         }
     }
 
@@ -4980,8 +5011,8 @@ impl<S: Store> Engine<S> {
     /// entry cannot be this file's any more, the file stays and is planned
     /// again without a base, as a new one: the entry is not found (it may
     /// have been this device's person who removed it, by its other name), is
-    /// where this device does not sync, reads older than it was, or is on
-    /// this disk already, or on its way, as an item of its own. Renamed
+    /// in another mount than it was sent to, or in a folder not held there,
+    /// reads older than it was, or is on this disk already, or on its way, as an item of its own. Renamed
     /// elsewhere, the file then stands under both names. Whether the other
     /// one still holds the content could only be asked before the removal,
     /// and a person can delete one too many but not bring back a lost one.
@@ -4997,12 +5028,14 @@ impl<S: Store> Engine<S> {
         if first.kind != Kind::File {
             return Ok(Outcome::Impossible(None));
         }
+        let mut again = Fail::replan();
+        again.sent_again = true;
         // The entry may be another node's by now: nothing pending goes after
         // its read.
         let asked = self.outside_for_another(env)?.remote.entry(&first.id);
         let now = match asked {
             Ok(info) => info,
-            Err(e) if e.code() == Some(&ErrorCode::NotFound) => return fail(Fail::replan()),
+            Err(e) if e.code() == Some(&ErrorCode::NotFound) => return fail(again),
             Err(e) => {
                 let mut f = Fail::remote(&e);
                 f.asked = false;
@@ -5018,24 +5051,22 @@ impl<S: Store> Engine<S> {
         if now.entry.kind != Kind::File {
             return Ok(Outcome::Impossible(held.map(|r| r.mount.clone())));
         }
-        // Numbers of two storages are never compared.
+        // In another mount its number says nothing, and it is not joined.
         let made_in = self.mount_of_answer(rec, first)?;
-        let older = (now.mount == made_in && now.entry.seq < first.seq)
+        let older = now.entry.seq < first.seq
             || held.is_some_and(|r| {
                 (r.mount == now.mount && now.entry.seq < r.seq)
                     || (op.kind == OpKind::UploadNew && r.mount == made_in && r.seq < first.seq)
             });
-        let followed =
-            |m: &crate::tree::MountRow| m.id == now.mount && m.selected && m.cursor.is_some();
-        if older || !self.store.mounts()?.iter().any(followed) {
-            return fail(Fail::replan());
+        if older || now.mount != made_in || !self.place_is_held(&now)? {
+            return fail(again);
         }
         if let Some(h) = holder.filter(|h| h.node != rec.node)
             && (h.local.is_some() || h.synced.is_some() || self.in_flight(h.node)?)
         {
-            return fail(Fail::replan());
+            return fail(again);
         }
-        self.upload_done(op, rec, l, first, &now.entry, expect)
+        self.upload_done(op, rec, l, first, Some(&now), expect)
     }
 
     /// Rule 9 for a creation's answer (201): an entry id the engine
@@ -5113,14 +5144,21 @@ impl<S: Store> Engine<S> {
         rec: &NodeRecord,
         l: Option<&LocalRow>,
         made: &Entry,
-        now: &Entry,
+        now: Option<&EntryInfo>,
         expect: Hash,
     ) -> EngineResult<Outcome> {
         let Some(base) = Self::upload_base(op, rec, l, made, expect) else {
             return fail(Fail::replan());
         };
         let mut b = Vec::new();
-        if !self.remote_answer_writes(rec, now, &mut b)? {
+        let taken = match now {
+            Some(i) => {
+                self.place_is_held(i)?
+                    && self.remote_entry_writes(rec, &i.entry, i.mount.clone(), &mut b)?
+            }
+            None => self.remote_answer_writes(rec, made, &mut b)?,
+        };
+        if !taken {
             return fail(Fail::replan());
         }
         b.push(Write::PutSynced(base));

@@ -485,7 +485,7 @@ impl<S: Store> Engine<S> {
                     && info.entry.hash == Some(expect)
                     && info.entry.kind == crate::ids::Kind::File
                 {
-                    return self.upload_done(&op, rec, Some(l), &info.entry, &info.entry, expect);
+                    return self.upload_done(&op, rec, Some(l), &info.entry, Some(&info), expect);
                 }
                 Ok(self.blocks_session_gone(op))
             }

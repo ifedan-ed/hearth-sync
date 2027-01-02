@@ -43,8 +43,8 @@ hearth-sync-sim --features model --release --`.
   went out up to 600 times a minute. Scenes: `tests::refused_again`.
   The one resync left, for an entry read older than it is held, was reached
   once by true answers in review: a refusal carried the item's entry from a
-  share with higher numbers, in a folder not known here, and it was held as
-  home's. Such an entry is not taken in any more; the feed brings it.
+  share with higher numbers, and it was held as home's. The entry in a
+  refusal is not taken in any more; the feed and the read by its id bring it.
 - Known and left: the feed leaves out a file put in a folder, a fault of
   Hearth's. The folder is removed on the device, and Hearth refuses the
   removal for that file. The folder stays on Hearth and is listed on the

@@ -84,12 +84,18 @@ fn rename_other(w: &mut World, e: &mut Engine<MemStore>) {
 /// Both sides at rest, alike, with the person's rename, nothing listed and
 /// no listing of the mount.
 fn ends_well(name: &str, w: &mut World, e: &mut Engine<MemStore>, from: usize) -> Files {
+    assert_eq!(count(w, from, "tree"), 0, "{name}: listed anew");
+    let pages = w.remote.whole_mount_pages;
     rename_other(w, e);
     settle(w, e);
     e.notify(Event::RemoteHint);
     settle(w, e);
     assert!(w.remote.before.is_none(), "{name}: the change never came");
-    assert_eq!(count(w, from, "tree"), 0, "{name}: the mount listed anew");
+    // A folder that went to another mount is listed; a mount never is.
+    assert_eq!(
+        w.remote.whole_mount_pages, pages,
+        "{name}: the mount listed anew"
+    );
     let here = w.fs.user_files();
     assert_eq!(here, w.remote.files(), "{name}");
     assert!(
@@ -399,11 +405,12 @@ fn of_many_refused_items_twenty_are_tried_at_a_time() {
 }
 
 /// A refusal carries the item's entry from a share that counts higher, in a
-/// folder the device does not know; then the item is moved back, and home
-/// counts lower. That is no entry older than it is held.
+/// folder the device does not know, or in its own folder, held in home and
+/// moved into the share; then it is moved back, and home counts lower. That
+/// is no entry older than it is held.
 #[test]
 fn a_number_of_another_storage_in_a_refusal_is_not_held() {
-    for restarted in [false, true] {
+    for (restarted, folder) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut w, mut e, _) = start(1612);
         w.remote
             .add_mount("team:1", "share", "team:1", "Team", "ada");
@@ -413,15 +420,27 @@ fn a_number_of_another_storage_in_a_refusal_is_not_held() {
         e.notify(Event::RemoteHint);
         settle(&mut w, &mut e);
         let from = w.remote.log.len();
-        w.remote.before = Some(("replace_content".into(), |r| {
-            r.client_mkdir(&["Team", "q"]);
-            r.client_move(F.0, &["Team", "q", "f.txt"]);
-            r.client_write(&["Team", "q", "f.txt"], b"web");
-        }));
+        let there: fn(&mut FakeRemote) = if folder {
+            |r| {
+                r.client_move(&["d"], &["Team", "d"]);
+                r.client_write(&["Team", "d", "f.txt"], b"web");
+            }
+        } else {
+            |r| {
+                r.client_mkdir(&["Team", "q"]);
+                r.client_move(F.0, &["Team", "q", "f.txt"]);
+                r.client_write(&["Team", "q", "f.txt"], b"web");
+            }
+        };
+        w.remote.before = Some(("replace_content".into(), there));
         w.fs.write(F.0, b"mine");
         e.notify(Event::WatcherOverflow);
         until_sent(&mut w, &mut e, from, "replace_content", 1);
-        w.remote.client_move(&["Team", "q", "f.txt"], F.0);
+        if folder {
+            w.remote.client_move(&["Team", "d"], &["d"]);
+        } else {
+            w.remote.client_move(&["Team", "q", "f.txt"], F.0);
+        }
         e.notify(Event::RemoteHint);
         if restarted {
             e = restart(e);

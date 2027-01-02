@@ -8,7 +8,9 @@
 
 use super::*;
 use crate::engine::{Event, StepOutcome};
+use crate::env::Clock;
 use crate::names::LocalPath;
+use crate::store::Store;
 use crate::testkit::{FakeRemote, Fault};
 
 /// The large file as the device sends it.
@@ -162,6 +164,13 @@ fn rename_another(w: &mut World, e: &mut Engine<MemStore>) {
     e.notify(Event::WatcherOverflow);
 }
 
+/// The files in short: each path, its size and its first letter.
+fn show(f: &Files) -> Vec<String> {
+    f.iter()
+        .map(|(n, b)| format!("{n}:{}{}", b.len(), b.first().map_or(' ', |c| *c as char)))
+        .collect()
+}
+
 /// Both sides at rest, and what is wrong: `end` beside the files that were
 /// there, or, without it, only that both sides hold the same.
 fn ended(
@@ -180,11 +189,6 @@ fn ended(
     if sent(w, from, "tree") > 0 {
         wrong.push("listed again".to_owned());
     }
-    let show = |f: &Files| -> Vec<String> {
-        f.iter()
-            .map(|(n, b)| format!("{n}:{}{}", b.len(), b.first().map_or(' ', |c| *c as char)))
-            .collect()
-    };
     let (here, there) = (w.fs.user_files(), w.remote.files());
     if here != there {
         wrong.push(format!("{:?} here, {:?} there", show(&here), show(&there)));
@@ -262,7 +266,7 @@ fn what_was_done_elsewhere_to_a_file_just_sent_comes_down() {
                     &mut e,
                     from,
                     Some(&end),
-                    matches!(when, When::FeedFirst | When::OnTheDisk | When::Restarted),
+                    when != When::FeedAfter || c.name == "moved into a share",
                     &[],
                 ) {
                     wrong.push(format!("replace {replace}, {}, {when:?}: {x}", c.name));
@@ -702,6 +706,207 @@ fn the_first_name_is_kept_when_the_second_is_edited_at_any_call() {
             if w.fs.person_acts_at.is_some() {
                 assert!(k > 10, "only {k} calls");
                 break;
+            }
+        }
+    }
+}
+
+/// A share whose numbers are far above home's.
+fn a_busy_share(w: &mut World, e: Engine<MemStore>) -> Engine<MemStore> {
+    for i in 0..60u8 {
+        w.remote.client_write(&["Team", "t.txt"], &[i]);
+    }
+    let mut e = engine(e.into_store());
+    e.notify(Event::RemoteHint);
+    settle(w, &mut e);
+    e
+}
+
+/// The file, or its folder, goes to a share just before the read for the
+/// repeated finish, and back: the share's number is not held as home's, or
+/// home's later news would count as older and the file leave the device.
+#[test]
+fn a_number_read_while_it_was_in_a_share_is_not_held() {
+    let acts: [Act; 3] = [
+        ("nothing", |_| {}),
+        ("renames", |w| {
+            w.fs.rename(&["d", "big.bin"], &["d", "big2.bin"]);
+        }),
+        ("saves", |w| w.fs.write(&["d", "big.bin"], &EDIT)),
+    ];
+    for (name, act) in acts {
+        for alone in [false, true] {
+            let (mut w, e) = setup(1599, VolumeRules::LINUX);
+            w.remote
+                .add_mount("team:1", "share", "team:1", "Team", "ada");
+            w.remote.client_write(&["d", "a.txt"], b"a");
+            let mut e = a_busy_share(&mut w, e);
+            let (from, pages) = (w.remote.log.len(), w.remote.whole_mount_pages);
+            w.remote
+                .faults
+                .push_back(Fault::LoseAnswerTo("upload_finish".into()));
+            w.fs.write(&["d", "big.bin"], &SENT);
+            e.notify(Event::WatcherOverflow);
+            assert!(until(&mut w, &mut e, |w, _| sent(w, from, "upload_finish") == 1));
+            let (there, back): (fn(&mut FakeRemote), fn(&mut FakeRemote)) = if alone {
+                (
+                    |r| r.client_move(&["d", "big.bin"], &["Team", "big.bin"]),
+                    |r| r.client_move(&["Team", "big.bin"], &["d", "big.bin"]),
+                )
+            } else {
+                (
+                    |r| r.client_move(&["d"], &["Team", "d"]),
+                    |r| r.client_move(&["Team", "d"], &["d"]),
+                )
+            };
+            w.remote.before = Some(("entry".into(), there));
+            assert!(until(&mut w, &mut e, |w, e| w.remote.before.is_none()
+                && e.store().ops().expect("ok").is_empty()));
+            back(&mut w.remote);
+            act(&mut w);
+            let at = format!("{name}, alone {alone}");
+            for _ in 0..2 {
+                e.notify(Event::WatcherOverflow);
+                e.notify(Event::RemoteHint);
+                settle(&mut w, &mut e);
+                let (here, there) = (w.fs.user_files(), w.remote.files());
+                assert!(here == there, "{at}: {:?}, {:?}", show(&here), show(&there));
+                let last = if name == "saves" {
+                    &EDIT[..]
+                } else {
+                    &SENT[..]
+                };
+                assert!(
+                    here.values().any(|b| b[..] == *last),
+                    "{at}: {:?}",
+                    show(&here)
+                );
+                let listed = e.observe().expect("ok").problems;
+                assert!(listed.is_empty(), "{at}: {listed:?}");
+                e = engine(e.into_store());
+            }
+            assert_eq!(w.remote.whole_mount_pages, pages, "{at}");
+        }
+    }
+}
+
+/// Something on Hearth takes each new file away before its finish is asked
+/// again (an inbox a rule empties). Every try leaves one more copy there:
+/// after five the file is listed, and then each waits twice as long as the
+/// one before. Once the files are left alone it goes up and rests.
+#[test]
+fn a_file_taken_away_each_time_is_not_sent_without_end() {
+    let acts: [(&str, fn(&mut FakeRemote, usize)); 3] = [
+        ("moved where it is not synced", |r, k| {
+            r.client_move(&["d", "big.bin"], &["Far", &format!("{k}.bin")]);
+        }),
+        ("removed", |r, _| r.client_delete(&["d", "big.bin"])),
+        ("moved and changed", |r, k| {
+            let to = format!("{k}.bin");
+            r.client_move(&["d", "big.bin"], &["e", &to]);
+            r.client_write(&["e", &to], to.as_bytes());
+        }),
+    ];
+    for (name, act) in acts {
+        let (mut w, mut e, _) = made_unheard(1600, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["d", "big.bin"]);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        w.remote.add_mount("far:1", "share", "far:1", "Far", "ada");
+        w.remote.mount_mut("far:1").prompt = "ask".into();
+        w.fs.write(&["d", "big.bin"], &SENT);
+        e.notify(Event::WatcherOverflow);
+        let (start, mut made, mut listed_at) = (w.clock.now_ns(), 0, None);
+        while w.clock.now_ns() - start < 3_600_000_000_000 {
+            if w.remote.slow_finishes == 0 {
+                w.remote.slow_finishes = 1;
+            }
+            let before = w.remote.log.len();
+            let did = step_or_wake(&mut w, &mut e);
+            if did != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+                w.clock.advance(1_000_000_000);
+            }
+            w.clock
+                .advance(50_000_000 * i64::try_from(w.remote.log.len() - before).expect("few"));
+            if w.remote.log[before..].iter().any(|r| r == "upload_finish") {
+                w.remote.joins_are_done();
+            }
+            if w.remote.files().contains_key("d/big.bin") {
+                made += 1;
+                act(&mut w.remote, made);
+                e.notify(Event::RemoteHint);
+            }
+            if listed_at.is_none() && !e.observe().expect("ok").problems.is_empty() {
+                listed_at = Some(made);
+            }
+        }
+        // 5, then after 2, 4, 8, 16 and 32 minutes (62 in all).
+        assert!(made <= 10, "{name}: {made} copies in an hour");
+        assert_eq!(listed_at, Some(5), "{name}");
+        w.remote.slow_finishes = 0;
+        w.clock.advance(3 * 3_600_000_000_000);
+        let none: &[&[u8]] = &[];
+        settle(&mut w, &mut e);
+        // What went where it is not synced is on Hearth only.
+        let mut there = w.remote.files();
+        there.retain(|n, _| !n.starts_with("Far/"));
+        assert_eq!(w.fs.user_files(), there, "{name}");
+        assert_eq!(there["d/big.bin"], SENT, "{name}");
+        let listed = e.observe().expect("ok").problems;
+        assert!(listed.is_empty(), "{name}: {listed:?}");
+    }
+}
+
+/// One change elsewhere, and a start after any step: it comes to rest, the
+/// file sent at most once more, and no start after that sends anything.
+#[test]
+fn it_comes_to_rest_whatever_was_done_and_wherever_it_stops() {
+    let acts: [(&str, fn(&mut FakeRemote)); 4] = [
+        ("renamed", |r| {
+            r.client_move(&["d", "big.bin"], &["d", "new.bin"])
+        }),
+        ("removed", |r| r.client_delete(&["d", "big.bin"])),
+        ("moved to a share", |r| {
+            r.client_move(&["d", "big.bin"], &["Team", "big.bin"]);
+        }),
+        ("folder moved to a share", |r| {
+            r.client_move(&["d"], &["Team", "d"])
+        }),
+    ];
+    for (name, act) in acts {
+        for k in 0..40 {
+            let (mut w, mut e, from) = made_unheard(1601, false);
+            let pages = w.remote.whole_mount_pages;
+            act(&mut w.remote);
+            e.notify(Event::RemoteHint);
+            for _ in 0..k {
+                if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                    e.wait_remote(&mut w.env(), 0).expect("ok");
+                }
+            }
+            let mut e = engine(e.into_store());
+            settle(&mut w, &mut e);
+            let rest = w.remote.log.len();
+            for _ in 0..2 {
+                e = engine(e.into_store());
+                settle(&mut w, &mut e);
+            }
+            let at = format!("{name}, step {k}");
+            let (here, there) = (w.fs.user_files(), w.remote.files());
+            assert!(here == there, "{at}: {:?}, {:?}", show(&here), show(&there));
+            assert!(
+                here.values().any(|b| b[..] == SENT),
+                "{at}: {:?}",
+                show(&here)
+            );
+            assert!(e.observe().expect("ok").problems.is_empty(), "{at}");
+            assert_eq!(w.remote.whole_mount_pages, pages, "{at}");
+            // The lost one, its repeat, and the file as a new one.
+            assert!(sent(&w, from, "upload_finish") <= 3, "{at}");
+            for request in ["upload_start", "create_file", "copy", "read", "move"] {
+                assert_eq!(sent(&w, rest, request), 0, "{at}: {request}");
             }
         }
     }
