@@ -10,11 +10,13 @@ Every two minutes, twenty at a time, and at the lock's end, over a start too
 423 for a new file in a locked folder, and for a lock below a folder, should
 name the lock.
 
-## 2027-01-02: many new files in a large folder (branch folder-once, not merged)
+## 2027-01-02: many new files in a large folder (branch folder-once)
 
 After a start the engine read a folder of Hearth's once for every new file
 waiting for it, in every planning pass, and was busy for minutes (E151 in
-docs/sim-findings.md). It reads it once a pass at most now.
+docs/sim-findings.md). The plan reads it once a pass at most now. The send asks
+the store for one name; the store still compares it with every entry of the
+folder, which is fast but not free (an index by name would end that).
 
 ## 2027-01-01: the documents for visitors rewritten (branch docs-clean)
 

@@ -4,11 +4,14 @@
 //! creation that may have been sent before the stop, and every new file
 //! read it again when it was planned and when it was sent. What is counted
 //! here is how many node records the engine reads, which is the same on a
-//! busy machine: a few for each item, never the items times the folder.
+//! busy machine: a few for each item, not the items times the folder. Not
+//! counted: asked for a name, the store still compares it with every entry
+//! of the folder, inside itself and far faster.
 
 use super::*;
 use crate::engine::{Event, StepOutcome};
 use crate::store::Store;
+use crate::testkit::Fault;
 
 /// A synced folder `d` of `held` files and a folder `k` of `going` files,
 /// and `new` files put into `d`, each with its creation in the journal and
@@ -119,4 +122,29 @@ fn e151_many_new_files_in_a_large_folder() {
     assert_converged(&w, &e);
     let all = e.store().nodes_read() - before;
     assert!(all < 100_000, "{all} node records read");
+}
+
+/// The answer to a creation is lost: what was made is found by the very name
+/// sent, with its capitals and accents, and not made again.
+#[test]
+fn e151_an_own_creation_is_found_by_its_exact_name() {
+    let (mut w, mut e) = setup(15_103, VolumeRules::LINUX);
+    settle(&mut w, &mut e);
+    for request in ["create_file", "make_folder"] {
+        let from = w.remote.log.len();
+        w.remote
+            .faults
+            .push_back(Fault::LoseAnswerTo(request.into()));
+        if request == "create_file" {
+            w.fs.write(&["Caf\u{e9} Plan.txt"], b"text");
+        } else {
+            w.fs.mkdir_all(&["\u{c9}t\u{e9} Bilder"]);
+        }
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        assert_converged(&w, &e);
+        let asked = w.remote.log[from..].iter().filter(|r| *r == request);
+        assert_eq!(asked.count(), 1, "{:?}", &w.remote.log[from..]);
+    }
+    assert!(w.remote.files().contains_key("Caf\u{e9} Plan.txt"));
 }

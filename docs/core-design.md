@@ -1436,12 +1436,16 @@ A request Hearth refused for the state it assumed goes again unchanged only
 after the feed and the item's entry were read. Refused five times in a row,
 none of its requests having gone through between, the item is listed as
 refused and left alone for two minutes, whatever marks it to be planned
-meanwhile; then it is tried once more by itself, and so on. Of many such items
-twenty are tried in that time (`refused_too_often`, `refused_tried_again`). New
+meanwhile; then it is tried once more by itself, and so on. Of items due at the
+same moment twenty are tried and the rest two minutes later; items due at
+different moments each have their own try (`refused_too_often`,
+`refused_tried_again`). New
 content, a new name or a new place ends the wait and the count at once. The
 count is in memory: a start tries the listed ones and counts anew.
 
-No number of refusals has the mount listed again. A refusal may be true each
+No number of refusals for an entry's state or place (412, 409) has the mount
+listed again; a 404 that the feed does not explain still has (8.4, rule 8). A
+refusal may be true each
 time, for Hearth may change between every read and the next request, and no
 look at what changed tells all such cases apart. Taken for an answer that
 cannot be true, two of them made the device forget every move and removal of

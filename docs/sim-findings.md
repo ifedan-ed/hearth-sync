@@ -39,8 +39,9 @@ hearth-sync-sim --features model --release --`.
   the name, a folder moved into itself through one above it. Now no refusal
   has the mount listed again: the one item waits, listed, and is tried again
   every two minutes. That also mends a new file refused twice, which was not
-  sent again until something changed, and a request refused for good, which
-  went out up to 600 times a minute. Scenes: `tests::refused_again`.
+  sent again until something changed, and a single item's request refused for
+  good, which went out up to 600 times a minute; not so for a circle of swapped
+  names, nor for a 404 (below). Scenes: `tests::refused_again`.
   The one resync left, for an entry read older than it is held, was reached
   once by true answers in review: a refusal carried the item's entry from a
   share with higher numbers, and it was held as home's. The entry in a
@@ -59,6 +60,13 @@ hearth-sync-sim --features model --release --`.
   is still on Hearth. Read in the code after the same fault was mended for a
   finish asked again (E150); not played, and not seen in a run. Hearth would
   have to name the mount in those answers, as it does when an entry is read.
+- Known and left: what Hearth refuses for good costs requests. Each item is
+  tried five times before it is listed, also after every start, so 200 items
+  make a first wave of a thousand. A circle of names to be swapped, refused for
+  good, is tried without end, about ten times a second, and not listed.
+- Known and left, older than E149: a share withdrawn and given back between two
+  reads. A 404 in between is true, no feed explains it, and that mount is
+  listed again without what was agreed.
 - Known and left: a 404 for an entry that Hearth's feed and listing go on
   showing, for good. Only a wrong Hearth answers so. The mount is listed again
   at every try, as it was before E149 was mended. Nothing is lost.
@@ -107,7 +115,11 @@ hearth-sync-sim --features model --release --`.
   (`Store::remote_children_named`). The scenes count records read, not time
   (`tests::e151_many_new_in_a_large_folder`): 27,000 where it was 8.9
   million. One record a pass stays as it is: without the walk it costs a
-  millisecond. Known and left: an item whose creation was broken off nine or
+  millisecond. Known and left: the plan still walks the folder for each new
+  item in a folder where the person may not create (`pairs_in_read_only`), and
+  for each item that waits for a name on Hearth (`remote_blocker`); and the
+  store compares a name asked for with every entry of the folder, 14.5 ms in a
+  folder of 100,000. Also left: an item whose creation was broken off nine or
   ten times in two minutes waits out its retry time, up to 300 s.
 
 ## The range 232000 to 232399 (2027-01-01)
