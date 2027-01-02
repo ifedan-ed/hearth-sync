@@ -2709,7 +2709,7 @@ impl<S: Store> Engine<S> {
         b: &mut Batch,
     ) -> EngineResult<bool> {
         let mount = self.mount_of_answer(rec, e)?;
-        self.remote_entry_writes(rec, e, mount, b)
+        self.remote_entry_writes(rec, e, &mount, b)
     }
 
     /// As `remote_answer_writes`, for an entry whose mount is known.
@@ -2717,7 +2717,7 @@ impl<S: Store> Engine<S> {
         &self,
         rec: &NodeRecord,
         e: &Entry,
-        mount: MountId,
+        mount: &MountId,
         b: &mut Batch,
     ) -> EngineResult<bool> {
         let mut held = rec.remote.clone().filter(|r| r.id == e.id);
@@ -2740,7 +2740,7 @@ impl<S: Store> Engine<S> {
             b.push(Write::DelNode(o));
             held = Some(orow);
         }
-        if rec.mount != mount {
+        if rec.mount != *mount {
             // The node is in the mount its entry is in.
             b.push(Write::PutNode(rec.node, mount.clone()));
         }
@@ -2748,23 +2748,23 @@ impl<S: Store> Engine<S> {
             // The feed already holds a newer state of the entry than the
             // answer, in the same mount (numbers of two storages are never
             // compared, rule 4): that one stays (on this node).
-            Some(mut r) if r.mount == mount && r.seq > e.seq => {
+            Some(mut r) if r.mount == *mount && r.seq > e.seq => {
                 r.node = rec.node;
                 b.push(Write::PutRemote(r));
             }
-            Some(r) if r.mount != mount => {
+            Some(r) if r.mount != *mount => {
                 // The device's own move took the entry to another mount
                 // (9.5): rule 4 for an answer. The node moves with it, and
                 // a folder is listed there, since what is held below it
                 // still names the old mount and numbers of the old
                 // storage, and the new mount's feed may never send them
                 // (6.2: inside one storage they keep their numbers).
-                b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e)));
+                b.push(Write::PutRemote(Self::remote_from(rec.node, mount, e)));
                 if e.kind == Kind::Folder {
-                    self.queue_folder_lists(&mount, vec![e.id.clone()], b)?;
+                    self.queue_folder_lists(mount, vec![e.id.clone()], b)?;
                 }
             }
-            _ => b.push(Write::PutRemote(Self::remote_from(rec.node, &mount, e))),
+            _ => b.push(Write::PutRemote(Self::remote_from(rec.node, mount, e))),
         }
         Ok(true)
     }
@@ -5165,7 +5165,7 @@ impl<S: Store> Engine<S> {
         let taken = match now {
             Some(i) => {
                 self.place_is_held(i)?
-                    && self.remote_entry_writes(rec, &i.entry, i.mount.clone(), &mut b)?
+                    && self.remote_entry_writes(rec, &i.entry, &i.mount, &mut b)?
             }
             None => self.remote_answer_writes(rec, made, &mut b)?,
         };
