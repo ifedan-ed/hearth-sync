@@ -41,6 +41,10 @@ hearth-sync-sim --features model --release --`.
   every two minutes. That also mends a new file refused twice, which was not
   sent again until something changed, and a request refused for good, which
   went out up to 600 times a minute. Scenes: `tests::refused_again`.
+  The one resync left, for an entry read older than it is held, was reached
+  once by true answers in review: a refusal carried the item's entry from a
+  share with higher numbers, in a folder not known here, and it was held as
+  home's. Such an entry is not taken in any more; the feed brings it.
 - Known and left: the feed leaves out a file put in a folder, a fault of
   Hearth's. The folder is removed on the device, and Hearth refuses the
   removal for that file. The folder stays on Hearth and is listed on the
@@ -107,7 +111,9 @@ any of them. All are open:
   other devices have.
 - E148, 232167 (an engine fault; no loss; fixed on 2027-01-02 with E150,
   `tests::e150_finish_answered_again`: the file is sent again as a new one,
-  so a file deleted elsewhere in that moment comes back once). A large new file goes up. Hearth
+  so a file deleted elsewhere in that moment comes back once. The model counts
+  that as a finding, rightly, and the seed stays listed: the price of never
+  taking the last copy). A large new file goes up. Hearth
   answers that it is still putting it together (202) and is done a moment
   later. The web deletes the file before the device asks again. The device
   reads of both in the feed, then asks again and gets the first answer once
