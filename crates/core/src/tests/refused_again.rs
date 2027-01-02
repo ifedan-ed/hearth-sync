@@ -370,6 +370,87 @@ fn a_request_refused_every_time_is_tried_now_and_then() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Four refusals in a row, each of them true, are no reason to list an
+/// item or to have it wait.
+#[test]
+fn four_refusals_in_a_row_list_nothing() {
+    let (mut w, mut e, from) = start(1614);
+    for _ in 0..4 {
+        w.remote.faults.push_back(Fault::RefuseRequest(
+            "move".into(),
+            412,
+            "precondition".into(),
+        ));
+    }
+    let began = w.clock.now_ns();
+    w.fs.rename(F.0, &["d", "g.txt"]);
+    e.notify(Event::WatcherOverflow);
+    while !w.remote.files().contains_key("d/g.txt") {
+        go_on(&mut w, &mut e);
+        let listed = e.observe().expect("ok").problems;
+        assert!(listed.is_empty(), "{listed:?}");
+    }
+    assert!(w.clock.now_ns() - began < 60_000_000_000, "it waited");
+    assert_eq!(count(&w, from, "move"), 5);
+}
+
+/// An item that waits is not tried for everything that has it planned
+/// again: its file saved with the same content, or changed on Hearth once
+/// more while its download is refused.
+#[test]
+fn what_marks_a_waiting_item_does_not_send_it() {
+    for request in ["move", "read"] {
+        let (mut w, mut e, _) = start(1615);
+        let refuse = |w: &mut World| {
+            if w.remote.faults.is_empty() {
+                w.remote.faults.push_back(Fault::RefuseRequest(
+                    request.into(),
+                    412,
+                    "precondition".into(),
+                ));
+            }
+        };
+        if request == "move" {
+            w.fs.rename(F.0, &["d", "g.txt"]);
+        } else {
+            w.remote.client_write(F.0, b"web");
+        }
+        e.notify(Event::WatcherOverflow);
+        e.notify(Event::RemoteHint);
+        while e.observe().expect("ok").problems.is_empty() {
+            refuse(&mut w);
+            go_on(&mut w, &mut e);
+        }
+        let (from, began) = (w.remote.log.len(), w.clock.now_ns());
+        let mut marks = 0u32;
+        while w.clock.now_ns() - began < 600_000_000_000 {
+            marks += 1;
+            if request == "move" {
+                w.fs.write(&["d", "g.txt"], F.1);
+                e.notify(Event::WatcherOverflow);
+            } else {
+                w.remote
+                    .client_write(F.0, format!("web {marks}").as_bytes());
+                e.notify(Event::RemoteHint);
+            }
+            for _ in 0..12 {
+                refuse(&mut w);
+                if e.step(&mut w.env()).expect("ok") != StepOutcome::Worked {
+                    e.wait_remote(&mut w.env(), 0).expect("ok");
+                }
+            }
+            w.clock.advance(10_000_000_000);
+        }
+        let n = count(&w, from, request);
+        assert!((3..=6).contains(&n), "{request}: {n} in ten minutes");
+        w.remote.faults.clear();
+        settle(&mut w, &mut e);
+        assert_eq!(w.fs.user_files(), w.remote.files(), "{request}");
+        let listed = e.observe().expect("ok").problems;
+        assert!(listed.is_empty(), "{request}: {listed:?}");
+    }
+}
+
 /// Many items refused for good: twenty of them are tried in one period.
 #[test]
 fn of_many_refused_items_twenty_are_tried_at_a_time() {
@@ -468,6 +549,13 @@ fn an_entry_read_older_than_it_is_held_has_the_mount_resynced() {
         settle(&mut w, &mut e);
         assert!(count(&w, from, "tree") > 0, "{:?}", &w.remote.log[from..]);
         assert!(count(&w, from, "entry") >= 2, "believed at once");
+        // Between the two reads the mounts are asked for: one that came to
+        // another storage has other numbers.
+        let log = &w.remote.log[from..];
+        let read = log.iter().position(|r| r == "entry").expect("read");
+        let again = log[read + 1..].iter().position(|r| r == "entry");
+        let between = &log[read + 1..][..again.expect("read again")];
+        assert!(between.iter().any(|r| r == "mounts"), "{log:?}");
         assert_eq!(w.fs.user_files(), w.remote.files());
         assert!(w.fs.user_files().values().any(|v| v == F.1));
         let listed = e.observe().expect("ok").problems;
@@ -503,6 +591,21 @@ fn an_entry_read_older_once_keeps_the_bases() {
     w.remote.numbered(F.0, held.expect("held").seq);
     let end = ends_well("once", &mut w, &mut e, from);
     assert_eq!(names(&end), ["d/g.txt", "new name.txt"]);
+}
+
+/// Older once, and the person renames the item again before the second
+/// read: the other request waits for that read as well.
+#[test]
+fn an_entry_read_older_holds_every_request_of_the_item() {
+    let (mut w, mut e, from) = start(1613);
+    w.remote.numbered(F.0, 1);
+    refuse_the_move(&mut w, &mut e, from);
+    until_sent(&mut w, &mut e, from, "entry", 1);
+    w.fs.rename(&["d", "g.txt"], &["d", "h.txt"]);
+    e.notify(Event::WatcherOverflow);
+    let read = w.remote.log.len();
+    until_sent(&mut w, &mut e, read, "entry", 1);
+    assert_eq!(count(&w, read, "move"), 0, "{:?}", &w.remote.log[read..]);
 }
 
 /// Only a read by id counts: a refusal that carries an older entry does
