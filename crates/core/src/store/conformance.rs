@@ -220,6 +220,7 @@ fn op(id: u64, node: u64) -> OpRow {
         target_name: Some("t\u{e9}".into()),
         expect_hash: Some(Hash::of(b"t")),
         created_ns: 5,
+        sent_mtime_us: id.is_multiple_of(2).then_some(1_795_615_402_123_456),
     }
 }
 

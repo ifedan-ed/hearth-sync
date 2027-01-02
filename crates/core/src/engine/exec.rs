@@ -63,6 +63,7 @@
 //!   scanner's "missing, not yet confirmed"), except in the replaced
 //!   file's window (R24) and an abort (R26).
 
+use super::late_writes::Wait;
 use super::overlay::Overlay;
 use super::remote_sync::Upserted;
 use super::scan::read_hash;
@@ -195,6 +196,9 @@ struct Fail {
     /// outage, and is tried at once when Hearth answers again
     /// (`Engine::lost_ops`).
     lost: bool,
+    /// The request went out, and Hearth may be at work on it still: no
+    /// answer came, and not for want of a connection.
+    maybe_made: bool,
     /// The disk refused the step because another program holds the item
     /// open (`FsError::InUse`): counted, and listed `in_use` at the
     /// second such failure in a row (`IN_USE_BEFORE_LISTING`).
@@ -222,6 +226,7 @@ impl Fail {
             epochs_owed: false,
             lock_until_us: None,
             lost: false,
+            maybe_made: false,
             in_use: false,
             no_permission: false,
         }
@@ -240,7 +245,8 @@ impl Fail {
             .code()
             .is_some_and(crate::failure::refuses_the_assumed_state);
         f.mount_down = super::remote_sync::mount_named_down(e);
-        f.lost = matches!(e, RemoteError::Lost(_));
+        f.maybe_made = matches!(e, RemoteError::Lost(_));
+        f.lost = f.maybe_made || matches!(e, RemoteError::NotSent(_));
         if let RemoteError::Api(a) = e {
             f.epochs_owed = a.code == ErrorCode::PreconditionRequired
                 && a.details.condition.as_deref() == Some("epoch");
@@ -1229,6 +1235,16 @@ impl<S: Store> Engine<S> {
         }
     }
 
+    /// The file is not what was hashed: it is read again.
+    fn hash_again(&mut self, n: NodeId) -> EngineResult<()> {
+        if let Some(mut l) = self.rec(n)?.and_then(|r| r.local) {
+            l.hash = None;
+            self.commit(vec![Write::PutLocal(l)])?;
+            self.hash_queue.insert(n);
+        }
+        Ok(())
+    }
+
     /// Acts on a failed step (3.10's four classes).
     // One answer per failure class of 3.10, with each class's bookkeeping
     // beside it, read in one place.
@@ -1267,6 +1283,10 @@ impl<S: Store> Engine<S> {
         if f.asked && matches!(f.failure, Failure::Retry { .. }) {
             self.settled_ops.remove(&op.id);
             self.awaiting_echo.remove(&op.id);
+            if f.maybe_made {
+                let sent = self.rec(op.node)?.and_then(|r| r.local);
+                self.note_unanswered(&mut op, sent.as_ref(), now);
+            }
         }
         // A removal tried before and now answered "not found" is most
         // likely the repeat of one that went through: the same.
@@ -1282,12 +1302,8 @@ impl<S: Store> Engine<S> {
         {
             // The file is not what was hashed: read again now, whatever
             // becomes of the operation.
-            if f.rehash
-                && let Some(mut l) = rec.local.clone()
-            {
-                l.hash = None;
-                self.commit(vec![Write::PutLocal(l)])?;
-                self.hash_queue.insert(op.node);
+            if f.rehash {
+                self.hash_again(op.node)?;
             }
             if self.feed_read_since_asked(&op, &rec)? {
                 let settled = self.own_write_settled(&op, &rec, rec.local.as_ref())?;
@@ -1298,6 +1314,21 @@ impl<S: Store> Engine<S> {
                 f.failure = Failure::Retry { after_s: None };
                 f.refusal = false;
                 f.not_found = false;
+            }
+        }
+        // Nothing of it shows yet, and Hearth may still be at work on it: the
+        // operation stays a while (`late_writes`, E153).
+        if f.failure == Failure::Replan && !f.refusal && !f.answered {
+            let wait = self.wait_for_late_write(&op, now)?;
+            if !matches!(wait, Wait::Over) {
+                if f.rehash {
+                    self.hash_again(op.node)?;
+                }
+                op.next_try_ns = match wait {
+                    Wait::Until(t) => Some(t),
+                    Wait::LastLook | Wait::Over => None,
+                };
+                return self.commit(vec![Write::PutOp(op)]);
             }
         }
         // The count of refusals for a file in use first: the one that
@@ -2480,7 +2511,7 @@ impl<S: Store> Engine<S> {
         Ok(Some(o))
     }
 
-    fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
+    pub(super) fn mount_of(&self, rec: &NodeRecord) -> EngineResult<Option<crate::tree::MountRow>> {
         Ok(self.store.mounts()?.into_iter().find(|m| m.id == rec.mount))
     }
 
@@ -4574,7 +4605,10 @@ impl<S: Store> Engine<S> {
                 else {
                     return fail(Fail::replan());
                 };
-                if r.hash != Some(expect) || r.etag == s.remote_etag {
+                if r.hash != Some(expect)
+                    || r.etag == s.remote_etag
+                    || !self.may_be_taken(op, l, r)?
+                {
                     return fail(Fail::replan());
                 }
                 let mut base = s.clone();
@@ -4726,7 +4760,8 @@ impl<S: Store> Engine<S> {
                 && r.hash == expect
                 && crec.local.is_none()
                 && crec.synced.is_none()
-                && !self.in_flight(c)?;
+                && !self.in_flight(c)?
+                && self.may_be_taken(op, l, r)?;
             if !own {
                 continue;
             }

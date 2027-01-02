@@ -148,7 +148,7 @@ impl<S: Store> Engine<S> {
         let budget = self
             .cfg
             .max_ops_in_flight
-            .saturating_sub(self.store.op_count()?);
+            .saturating_sub(self.ops_in_budget()?);
         if budget == 0 {
             return Ok(false);
         }
@@ -580,6 +580,12 @@ impl<S: Store> Engine<S> {
             // that steps aside first, with every member (R53 point 3); each
             // is no longer dirty while it is in the journal.
             let node = op.swap.first().map_or(n, |m| m.node);
+            let sent_mtime_us = if matches!(op.kind, OpKind::Upload | OpKind::UploadNew) {
+                let l = self.store.node(n)?.and_then(|r| r.local);
+                l.map(|l| l.mtime_ns.div_euclid(1000))
+            } else {
+                None
+            };
             writes.push(Write::PutOp(OpRow {
                 id,
                 kind: op.kind,
@@ -592,6 +598,7 @@ impl<S: Store> Engine<S> {
                 target_name: op.target_name,
                 expect_hash: op.expect_hash,
                 created_ns: now,
+                sent_mtime_us,
             }));
             for mut m in op.swap {
                 m.op = id;

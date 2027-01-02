@@ -468,7 +468,7 @@ pub(crate) fn agent(user_agent: &str) -> Agent {
 
 /// Sends one request and reads its whole answer. An error is text for a
 /// lost answer: the request may or may not have happened (14.5).
-pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> Result<Raw, String> {
+pub(crate) fn execute(agent: &Agent, origin: &Origin, call: &Call<'_>) -> RemoteResult<Raw> {
     execute_sharing(agent, origin, call, 1)
 }
 
@@ -481,7 +481,7 @@ fn execute_sharing(
     origin: &Origin,
     call: &Call<'_>,
     sharing: u64,
-) -> Result<Raw, String> {
+) -> RemoteResult<Raw> {
     let url = format!("{}{}", origin.as_str(), call.path);
     let sent = match &call.payload {
         Payload::Json(b) => b.len() as u64,
@@ -554,25 +554,47 @@ fn execute_sharing(
         (&Method::POST, Payload::Bytes(b)) => prepared!(agent.post(&url))
             .content_type(BATCH_TYPE)
             .send(*b),
-        (m, _) => return Err(format!("no such request is built here: {m} {}", call.path)),
+        (m, _) => {
+            let what = format!("no such request is built here: {m} {}", call.path);
+            return Err(RemoteError::NotSent(what));
+        }
     };
-    let mut response = result.map_err(|e| e.to_string())?;
+    let mut response = result.map_err(|e| no_answer(&e))?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     if headers.contains_key("content-encoding") {
-        return Err("the answer carries a content encoding".to_owned());
+        return Err(RemoteError::Lost(
+            "the answer carries a content encoding".to_owned(),
+        ));
     }
     let body = response
         .body_mut()
         .with_config()
         .limit(call.answer_limit)
         .read_to_vec()
-        .map_err(|e| format!("the answer's body was cut: {e}"))?;
+        .map_err(|e| RemoteError::Lost(format!("the answer's body was cut: {e}")))?;
     Ok(Raw {
         status,
         headers,
         body,
     })
+}
+
+/// What a request that ended without an answer says of itself: never sent,
+/// where no connection was made (no address for the name, refused, not in
+/// its time). Anything less certain may have reached Hearth.
+pub(crate) fn no_answer(e: &ureq::Error) -> RemoteError {
+    let never_left = match e {
+        ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        ureq::Error::Timeout(t) => matches!(t, ureq::Timeout::Resolve | ureq::Timeout::Connect),
+        ureq::Error::Io(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+        _ => false,
+    };
+    if never_left {
+        RemoteError::NotSent(e.to_string())
+    } else {
+        RemoteError::Lost(e.to_string())
+    }
 }
 
 /// Sends several requests, up to `at_once` of them under way together,
@@ -585,7 +607,7 @@ pub(crate) fn execute_many(
     origin: &Origin,
     calls: &[Call<'_>],
     at_once: usize,
-) -> Vec<Result<Raw, String>> {
+) -> Vec<RemoteResult<Raw>> {
     let workers = at_once.min(calls.len());
     if workers <= 1 {
         return calls.iter().map(|c| execute(agent, origin, c)).collect();
@@ -594,7 +616,7 @@ pub(crate) fn execute_many(
     // as go at once share it.
     let sharing = u64::try_from(workers).unwrap_or(u64::MAX);
     let next = AtomicUsize::new(0);
-    let slots: Vec<Mutex<Option<Result<Raw, String>>>> =
+    let slots: Vec<Mutex<Option<RemoteResult<Raw>>>> =
         calls.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
@@ -615,7 +637,7 @@ pub(crate) fn execute_many(
         .map(|slot| {
             slot.into_inner()
                 .unwrap_or_else(PoisonError::into_inner)
-                .unwrap_or_else(|| Err("the request was not made".to_owned()))
+                .unwrap_or_else(|| Err(RemoteError::NotSent("the request was not made".to_owned())))
         })
         .collect()
 }

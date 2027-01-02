@@ -504,7 +504,7 @@ pub(crate) fn read_synced(r: &Row<'_>) -> rusqlite::Result<StoreResult<SyncedRow
 // ----- op and transfer -----
 
 /// The columns read for an operation.
-pub(crate) const OP_COLS: &str = "id, kind, node, state, attempt, next_try_ns, cond_kind, cond_text, cond_hash, cond_seq, target_parent, target_name, expect_hash, created_ns";
+pub(crate) const OP_COLS: &str = "id, kind, node, state, attempt, next_try_ns, cond_kind, cond_text, cond_hash, cond_seq, target_parent, target_name, expect_hash, created_ns, sent_mtime_us";
 
 /// A condition's columns: its kind, its text, its hash, its sequence number.
 type CondCols = (Option<i64>, Option<String>, Option<Vec<u8>>, Option<i64>);
@@ -551,7 +551,7 @@ fn cond_of(
 pub(crate) fn put_op(tx: &Transaction<'_>, o: &OpRow) -> StoreResult<()> {
     let (ck, ct, ch, cs) = cond_cols(o.condition.as_ref())?;
     tx.prepare_cached(&format!(
-        "INSERT OR REPLACE INTO op({OP_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
+        "INSERT OR REPLACE INTO op({OP_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)"
     ))
     .map_err(sql_err)?
     .execute(params![
@@ -569,6 +569,7 @@ pub(crate) fn put_op(tx: &Transaction<'_>, o: &OpRow) -> StoreResult<()> {
         o.target_name,
         hash_bytes(o.expect_hash.as_ref()),
         o.created_ns,
+        o.sent_mtime_us,
     ])
     .map_err(sql_err)
     .map(|_| ())
@@ -587,6 +588,7 @@ pub(crate) fn read_op(r: &Row<'_>) -> rusqlite::Result<StoreResult<OpRow>> {
     let tn: Option<String> = r.get(11)?;
     let eh = hash_of(r.get(12)?);
     let created: i64 = r.get(13)?;
+    let sent: Option<i64> = r.get(14)?;
     Ok((|| {
         Ok(OpRow {
             id: OpId(uint(id, "id")?),
@@ -601,6 +603,7 @@ pub(crate) fn read_op(r: &Row<'_>) -> rusqlite::Result<StoreResult<OpRow>> {
             target_name: tn,
             expect_hash: eh?,
             created_ns: created,
+            sent_mtime_us: sent,
         })
     })())
 }

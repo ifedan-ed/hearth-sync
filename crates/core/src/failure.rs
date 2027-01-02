@@ -90,7 +90,9 @@ pub fn classify_feed(e: &RemoteError) -> Failure {
 #[must_use]
 pub fn classify_remote(e: &RemoteError) -> Failure {
     let api = match e {
-        RemoteError::Lost(_) => return Failure::Retry { after_s: None },
+        RemoteError::Lost(_) | RemoteError::NotSent(_) => {
+            return Failure::Retry { after_s: None };
+        }
         RemoteError::InstanceChanged(id) => {
             return Failure::Stop(StopReason::InstanceChanged(id.clone()));
         }
@@ -311,6 +313,10 @@ mod tests {
     fn the_four_classes() {
         assert_eq!(
             classify_remote(&RemoteError::Lost("cut".into())),
+            Failure::Retry { after_s: None }
+        );
+        assert_eq!(
+            classify_remote(&RemoteError::NotSent("refused".into())),
             Failure::Retry { after_s: None }
         );
         assert_eq!(

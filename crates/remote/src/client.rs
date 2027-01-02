@@ -112,7 +112,7 @@ struct GateState {
     /// The number of the request whose answer `wait` will take.
     current: u64,
     /// That request's answer, once it has come.
-    finished: Option<Result<Raw, String>>,
+    finished: Option<RemoteResult<Raw>>,
 }
 
 impl Gate {
@@ -277,7 +277,7 @@ impl<T: TokenStore> HttpRemote<T> {
     /// Records whether a request's result was an answer Hearth stands by.
     fn note<R>(&mut self, result: RemoteResult<R>) -> RemoteResult<R> {
         self.failing = match &result {
-            Err(RemoteError::Lost(_)) => true,
+            Err(RemoteError::Lost(_) | RemoteError::NotSent(_)) => true,
             Err(RemoteError::Api(a)) => a.status == 429 || a.status >= 500,
             // An answer, or another instance answering: Hearth is there.
             Ok(_) | Err(RemoteError::InstanceChanged(_)) => false,
@@ -349,7 +349,6 @@ impl<T: TokenStore> HttpRemote<T> {
             self.down.moved(raw.body.len() as u64, Instant::now());
         }
         let result = result
-            .map_err(RemoteError::Lost)
             .and_then(|raw| http::judge(raw, self.instance.as_deref()))
             .and_then(|raw| http::expect(raw, statuses));
         self.note(result)
@@ -550,7 +549,6 @@ impl<T: TokenStore> HttpRemote<T> {
             .zip(statuses)
             .map(|(answer, statuses)| {
                 let result = answer
-                    .map_err(RemoteError::Lost)
                     .and_then(|raw| http::judge(raw, self.instance.as_deref()))
                     .and_then(|raw| http::expect(raw, statuses));
                 self.note(result)
@@ -942,7 +940,6 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         // instance every later answer is held to.
         let call = Call::new(Method::GET, format!("{API}/hello")).unversioned();
         let result = http::execute(&self.agent, &self.origin, &call)
-            .map_err(RemoteError::Lost)
             .and_then(|raw| http::judge(raw, None))
             .and_then(|raw| http::expect(raw, &[200]));
         let raw = self.note(result)?;
@@ -1091,7 +1088,6 @@ impl<T: TokenStore> Remote for HttpRemote<T> {
         drop(state);
         self.open_wait = None;
         let result = result
-            .map_err(RemoteError::Lost)
             .and_then(|raw| http::judge(raw, self.instance.as_deref()))
             .and_then(|raw| http::expect(raw, &[200]));
         let raw = self.note(result)?;

@@ -718,6 +718,7 @@ mod tests {
             target_name: Some(name.to_owned()),
             expect_hash: None,
             created_ns: 0,
+            sent_mtime_us: None,
         }
     }
 

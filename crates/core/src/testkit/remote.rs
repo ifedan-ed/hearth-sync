@@ -153,6 +153,22 @@ pub enum Fault {
     /// whose answer is lost while the engine runs on, so that its retry
     /// comes before the feed has brought the write's echo.
     LoseAnswerTo(String),
+    /// The next whole file sent, new or new content, or the next finish of
+    /// an upload session, is received and not
+    /// answered, and Hearth carries it out later (`FakeRemote::
+    /// late_writes_done`): a server at work on a request does not stop when
+    /// the one who asked is gone.
+    DoneLater,
+    /// No connection is made: the request never leaves the device.
+    NotSent,
+}
+
+/// A whole file received and not carried out yet (`Fault::DoneLater`).
+#[derive(Clone, Debug)]
+enum LateWrite {
+    Create(RemoteId, String, Vec<u8>, i64, bool, Epochs),
+    Replace(RemoteId, FileCondition, Vec<u8>, i64, Epochs),
+    Finish(String, Epochs),
 }
 
 /// The fake Hearth.
@@ -270,6 +286,13 @@ pub struct FakeRemote {
     /// as `FakeFs::durability`: Hearth's read of a download's entry is the
     /// one request allowed with a batch not yet durable.
     pub durability: Option<crate::memstore::DurabilityWitness>,
+    /// What `Fault::DoneLater` left to do.
+    late: Vec<LateWrite>,
+    /// Every file made by a request: its folder, its name and its content.
+    made: BTreeSet<(u64, String, Hash)>,
+    /// How many late writes made a file a second time: the request was sent
+    /// again, answered, and the file then left its place.
+    pub made_twice: usize,
 }
 
 fn api(status: u16, code: &str, details: Details) -> RemoteError {
@@ -348,6 +371,9 @@ impl FakeRemote {
             epochs_sent: false,
             write_epochs: Vec::new(),
             durability: None,
+            late: Vec::new(),
+            made: BTreeSet::new(),
+            made_twice: 0,
         };
         r.add_mount("home", "home", "home:1", "", "Maintainer");
         r
@@ -656,6 +682,53 @@ impl FakeRemote {
         .count()
     }
 
+    /// Takes a write in without carrying it out, when `Fault::DoneLater` is
+    /// next: the device hears nothing.
+    fn kept_for_later(&mut self, write: impl FnOnce() -> LateWrite) -> RemoteResult<()> {
+        if matches!(self.faults.front(), Some(Fault::DoneLater)) {
+            self.faults.pop_front();
+            self.late.push(write());
+            return Err(RemoteError::Lost("no answer yet".into()));
+        }
+        Ok(())
+    }
+
+    /// Hearth carries out what `Fault::DoneLater` kept, each judged as it
+    /// stands now. Nobody hears the answers. How many it did.
+    pub fn late_writes_done(&mut self) -> usize {
+        let faults = std::mem::take(&mut self.faults);
+        // No request of the device's now: what its store holds is no matter.
+        let durability = self.durability.take();
+        let done = std::mem::take(&mut self.late)
+            .into_iter()
+            .filter(|write| match write {
+                LateWrite::Create(p, n, body, mtime, exec, epochs) => {
+                    let hash = Hash::of(body);
+                    let before = Self::parse_id(p)
+                        .is_some_and(|p| self.made.contains(&(p, n.clone(), hash)));
+                    let made = self
+                        .create_file(p, n, body, hash, *mtime, *exec, epochs)
+                        .is_ok();
+                    self.made_twice += usize::from(made && before);
+                    made
+                }
+                LateWrite::Replace(id, condition, body, mtime, epochs) => self
+                    .replace_content(id, condition, body, Hash::of(body), *mtime, epochs)
+                    .is_ok(),
+                LateWrite::Finish(id, epochs) => self.upload_finish(id, epochs).is_ok(),
+            })
+            .count();
+        self.faults = faults;
+        self.durability = durability;
+        done
+    }
+
+    /// Whether Hearth has still to carry a write out.
+    #[must_use]
+    pub fn late_writes_wait(&self) -> bool {
+        !self.late.is_empty()
+    }
+
     /// Runs the fault queue for one request: Some(answer) to give instead.
     fn fault(&mut self, name: &str) -> Option<Result<(), RemoteError>> {
         self.log.push(name.to_owned());
@@ -671,6 +744,10 @@ impl FakeRemote {
         {
             return None;
         }
+        // Kept by the write itself (`kept_for_later`).
+        if matches!(self.faults.front(), Some(Fault::DoneLater)) {
+            return None;
+        }
         match self.faults.pop_front() {
             None => None,
             Some(Fault::RefuseRequest(_, status, code)) => {
@@ -679,7 +756,10 @@ impl FakeRemote {
             Some(Fault::RefuseWith(_, status, code, details)) => {
                 Some(Err(api(status, &code, *details)))
             }
-            Some(Fault::LostBefore) => Some(Err(RemoteError::Lost("cut before".into()))),
+            Some(Fault::LostBefore | Fault::DoneLater) => {
+                Some(Err(RemoteError::Lost("cut before".into())))
+            }
+            Some(Fault::NotSent) => Some(Err(RemoteError::NotSent("refused".into()))),
             Some(Fault::LostAfter | Fault::LoseAnswerTo(_)) => Some(Ok(())),
             Some(Fault::Refuse(status, code)) => Some(Err(api(status, &code, Details::default()))),
         }
@@ -2383,6 +2463,11 @@ impl Remote for FakeRemote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.check_call("create_file", &[], &[(parent, name)], None, true);
+        let late = || {
+            let (p, n) = (parent.clone(), name.to_owned());
+            LateWrite::Create(p, n, body.to_vec(), mtime_us, exec, epochs.clone())
+        };
+        self.kept_for_later(late)?;
         self.guarded("create_file", |s| {
             s.judge_epochs("create_file", epochs)?;
             let p = Self::parse_id(parent).ok_or_else(not_found)?;
@@ -2396,7 +2481,9 @@ impl Remote for FakeRemote {
                 return Err(api(422, "hash_mismatch", Details::default()));
             }
             s.check_quota(p)?;
-            s.create(p, name, Kind::File, body, mtime_us, exec)
+            let entry = s.create(p, name, Kind::File, body, mtime_us, exec)?;
+            s.made.insert((p, name.to_owned(), hash));
+            Ok(entry)
         })
     }
 
@@ -2410,6 +2497,11 @@ impl Remote for FakeRemote {
         epochs: &Epochs,
     ) -> RemoteResult<Entry> {
         self.check_call("replace_content", &[id], &[], None, true);
+        let late = || {
+            let c = condition.clone();
+            LateWrite::Replace(id.clone(), c, body.to_vec(), mtime_us, epochs.clone())
+        };
+        self.kept_for_later(late)?;
         self.guarded("replace_content", |s| {
             s.judge_epochs("replace_content", epochs)?;
             let i = Self::parse_id(id).ok_or_else(not_found)?;
@@ -2723,6 +2815,7 @@ impl Remote for FakeRemote {
 
     fn upload_finish(&mut self, id: &str, epochs: &Epochs) -> RemoteResult<FinishAnswer> {
         self.check_session_call("upload_finish", id);
+        self.kept_for_later(|| LateWrite::Finish(id.to_owned(), epochs.clone()))?;
         self.guarded("upload_finish", |s| {
             s.judge_epochs("upload_finish", epochs)?;
             s.finish_session(id, true)

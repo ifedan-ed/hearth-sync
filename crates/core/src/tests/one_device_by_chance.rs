@@ -16,6 +16,7 @@ use crate::engine::{Event, StepOutcome};
 use crate::env::Clock as _;
 use crate::names::LocalPath;
 use crate::remote::BatchLimits;
+use crate::store::Store as _;
 use crate::testkit::{Fault, SeededRandom};
 
 type Path = Vec<String>;
@@ -36,6 +37,18 @@ enum Act {
     Cut(usize, usize),
     Hint,
     Restart,
+    /// The engine is killed inside a step: it runs until the store has
+    /// taken so many more writes, the next one fails, and a new engine
+    /// starts on what the store holds. What Hearth was asked in that step
+    /// was done, and nothing recorded it.
+    Kill(usize),
+    /// The next whole file sent reaches Hearth, which carries it out only
+    /// at `Arrive` (at the end, without one).
+    Late,
+    Arrive,
+    /// The engine runs until so many seconds after the answer was lost, or
+    /// after the start since; then as `Arrive`.
+    ArriveAfter(i64),
 }
 
 /// The person's tree: a folder is `None`.
@@ -144,8 +157,11 @@ fn refs(p: &[String]) -> Vec<&str> {
     p.iter().map(String::as_str).collect()
 }
 
+#[derive(Debug)]
 struct Case {
     batches: bool,
+    /// Files of more than 8 bytes go by an upload session, in pieces of 4.
+    large: bool,
     full_scan_confirms: bool,
     acts: Vec<Act>,
 }
@@ -259,19 +275,157 @@ fn case(seed: u64) -> Case {
     }
     Case {
         batches: pick(&mut r, 2) == 0,
+        large: false,
         full_scan_confirms: pick(&mut r, 2) == 0,
         acts,
     }
 }
 
-fn one_step(w: &mut World, e: &mut Engine<MemStore>) {
+/// What may come between two acts of the person: steps, answers lost, and
+/// the engine killed.
+fn between(r: &mut SeededRandom, acts: &mut Vec<Act>) {
+    acts.push(match pick(r, 6) {
+        0 => Act::Overflow,
+        1 => Act::Hint,
+        _ => Act::Tell,
+    });
+    acts.push(Act::Steps(pick(r, 12)));
+    if pick(r, 4) == 0 {
+        acts.push(Act::Cut(pick(r, 3), pick(r, 3)));
+    }
+    let late = pick(r, 4) == 0;
+    if late {
+        acts.push(Act::Late);
+        acts.push(Act::Steps(pick(r, 12)));
+    }
+    if pick(r, 2) == 0 {
+        acts.push(Act::Kill(pick(r, 24)));
+        acts.push(Act::Steps(pick(r, 12)));
+    }
+    if late {
+        acts.push(Act::Arrive);
+    }
+}
+
+/// One file's way, as in the stage of kills: made, saved again, moved into
+/// a folder deeper down, saved there, and a folder above it removed, with
+/// the engine killed anywhere between.
+fn one_way(seed: u64) -> Case {
+    let mut r = SeededRandom(seed);
+    let mut t = start_tree();
+    let mut acts = Vec::new();
+    let way = [
+        mkdir("top/r"),
+        write("top/f1"),
+        write("top/f1"),
+        mkdir("top/p/sub/q"),
+        rename("top/f1", "top/p/sub/q/f5"),
+        write("top/p/sub/q/f5"),
+        rename("top/p/sub/q", "top/q/sub"),
+        remove("top"),
+    ];
+    for a in way {
+        // Not the same way each time.
+        if pick(&mut r, 5) == 0 || !t.apply(&a, b"x") {
+            continue;
+        }
+        acts.push(a);
+        if pick(&mut r, 3) > 0 {
+            between(&mut r, &mut acts);
+        }
+    }
+    Case {
+        batches: pick(&mut r, 2) == 0,
+        large: pick(&mut r, 2) == 0,
+        full_scan_confirms: pick(&mut r, 2) == 0,
+        acts,
+    }
+}
+
+/// `case`, with the engine killed a few times.
+fn killed(seed: u64) -> Case {
+    if seed.is_multiple_of(2) {
+        return one_way(seed);
+    }
+    let mut c = case(seed);
+    let mut r = SeededRandom(seed ^ 0xe152);
+    for _ in 0..=pick(&mut r, 4) {
+        let at = pick(&mut r, c.acts.len() + 1);
+        c.acts.insert(at, Act::Kill(pick(&mut r, 24)));
+    }
+    c.large = pick(&mut r, 2) == 0;
+    c
+}
+
+/// How long a write sent without an answer is waited for
+/// (`engine/late_writes.rs`).
+const WAITED_S: i64 = 60;
+
+/// How many runs ended with something back that is known to come back
+/// (`LateOnes::may_be_back`).
+static KNOWN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// What a run knows of the writes Hearth has still to carry out.
+#[derive(Default)]
+struct LateOnes {
+    /// Since when the device waits for them: the lost answer, or the start
+    /// after it.
+    since: Option<i64>,
+    /// What they make may come back (`docs/sim-findings.md`, E153): one was
+    /// carried out after the wait, or made a file a second time. Where the
+    /// person had edited the file, the two versions are then a conflict.
+    may_be_back: bool,
+}
+
+fn waited_out(since: i64, now: i64) -> bool {
+    now - since >= WAITED_S * 1_000_000_000
+}
+
+impl LateOnes {
+    /// After anything the engine did.
+    fn look(&mut self, w: &World, started: bool) {
+        let now = w.clock.now_ns();
+        // A start begins the wait anew, unless it was over before.
+        let anew = self.since.is_none_or(|t| started && !waited_out(t, now));
+        if w.remote.late_writes_wait() && anew {
+            self.since = Some(now);
+        }
+    }
+
+    /// Hearth carries them out.
+    fn arrive(&mut self, w: &mut World) {
+        let twice = w.remote.made_twice;
+        let late = self
+            .since
+            .take()
+            .is_some_and(|t| waited_out(t, w.clock.now_ns()));
+        if w.remote.late_writes_done() > 0 {
+            self.may_be_back |= late || w.remote.made_twice > twice;
+        }
+    }
+}
+
+fn one_step(w: &mut World, e: &mut Engine<MemStore>, at_most_ns: i64) {
     if let StepOutcome::Idle { wake_at } = e.step(&mut w.env()).expect("no store failure") {
         e.wait_remote(&mut w.env(), 0).expect("wait");
         if let Some(at) = wake_at
             && at > w.clock.now_ns()
             && at - w.clock.now_ns() < 600_000_000_000
         {
-            w.clock.set(at);
+            w.clock
+                .set(at.min(w.clock.now_ns().saturating_add(at_most_ns)));
+        }
+    }
+}
+
+/// Steps until a write to the store fails, the `writes`-th after this, or
+/// the engine rests.
+fn run_until_killed(w: &mut World, e: &mut Engine<MemStore>, writes: usize) {
+    e.store_mut().fail_writes_after(Some(writes));
+    for _ in 0..200 {
+        match e.step(&mut w.env()) {
+            Ok(StepOutcome::Worked) => {}
+            Ok(_) | Err(_) => return,
         }
     }
 }
@@ -367,6 +521,10 @@ fn run(seed: u64, c: &Case) -> Option<String> {
 
 #[allow(clippy::too_many_lines)]
 fn run_told(seed: u64, c: &Case, trace: bool) -> Option<String> {
+    // Where the time of landing counts, time does not leap.
+    let in_seconds = c.acts.iter().any(|a| matches!(a, Act::ArriveAfter(_)));
+    let leap = if in_seconds { 1_000_000_000 } else { i64::MAX };
+    let mut late = LateOnes::default();
     let mut from = 0;
     let mut last = String::new();
     let mut say = |what: &str, w: &World, e: &Engine<MemStore>| {
@@ -379,7 +537,13 @@ fn run_told(seed: u64, c: &Case, trace: bool) -> Option<String> {
         }
     };
     let rules = VolumeRules::LINUX;
-    let (mut w, mut e) = setup(seed, rules);
+    let mut cfg = World::config(rules);
+    if c.large {
+        cfg.small_file_max = 8;
+        cfg.chunk_size = 4;
+    }
+    let (mut w, e) = setup(seed, rules);
+    let mut e = Engine::new(e.into_store(), cfg.clone()).expect("valid settings");
     if c.batches {
         w.remote.limits.batch = Some(BatchLimits {
             files_max: 16,
@@ -449,7 +613,8 @@ fn run_told(seed: u64, c: &Case, trace: bool) -> Option<String> {
             }
             Act::Steps(n) => {
                 for _ in 0..*n {
-                    one_step(&mut w, &mut e);
+                    one_step(&mut w, &mut e, leap);
+                    late.look(&w, false);
                     say("step", &w, &e);
                 }
             }
@@ -461,30 +626,76 @@ fn run_told(seed: u64, c: &Case, trace: bool) -> Option<String> {
                     .faults
                     .extend((0..*before).map(|_| Fault::LostBefore));
             }
+            Act::Late => w.remote.faults.push_back(Fault::DoneLater),
+            Act::Arrive => late.arrive(&mut w),
+            Act::ArriveAfter(s) => {
+                if let Some(at) = late.since.map(|t| t + s * 1_000_000_000) {
+                    for _ in 0..3_000 {
+                        let left = at - w.clock.now_ns();
+                        if left <= 0 {
+                            break;
+                        }
+                        one_step(&mut w, &mut e, leap.min(left));
+                        say("step", &w, &e);
+                    }
+                    w.clock.set(at.max(w.clock.now_ns()));
+                }
+                late.arrive(&mut w);
+            }
             Act::Hint => e.notify(Event::RemoteHint),
-            Act::Restart => {
-                e = Engine::new(e.into_store(), World::config(rules)).expect("valid settings");
+            Act::Restart | Act::Kill(_) => {
+                if let Act::Kill(writes) = a {
+                    run_until_killed(&mut w, &mut e, *writes);
+                }
+                let mut store = e.into_store();
+                store.fail_writes_after(None);
+                e = Engine::new(store, cfg.clone()).expect("valid settings");
                 if c.full_scan_confirms {
                     e.notify(Event::OnlyAFullScanConfirms);
                 }
+                late.look(&w, true);
             }
         }
     }
+    late.arrive(&mut w);
     for _ in 0..2 {
         e.notify(Event::WatcherOverflow);
         e.notify(Event::RemoteHint);
         if trace {
             for _ in 0..120 {
-                one_step(&mut w, &mut e);
+                one_step(&mut w, &mut e, leap);
                 say("rest", &w, &e);
             }
         }
-        match run_to_idle(&mut e, &mut w, BOUND).expect("no store failure") {
+        let mut end = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        if matches!(end, Settled::Unbounded) {
+            // An upload given up is stepped at once, again and again, while
+            // the feed it waits for waits for its own retry, and here time
+            // stands still while the engine works. So let it pass.
+            for _ in 0..1_000 {
+                w.clock.set(w.clock.now_ns() + 1_000_000_000);
+                one_step(&mut w, &mut e, leap);
+            }
+            end = run_to_idle(&mut e, &mut w, BOUND).expect("no store failure");
+        }
+        match end {
             Settled::Idle { .. } => {}
             other => return Some(format!("did not settle: {other:?}")),
         }
     }
-    differences(&w, &t)
+    let why = differences(&w, &t)?;
+    if late.may_be_back && only_back(&why) {
+        KNOWN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return None;
+    }
+    Some(why)
+}
+
+/// Whether nothing else is wrong than what may come back.
+fn only_back(why: &str) -> bool {
+    let conflict = why.contains("(conflict ");
+    why.split("; ")
+        .all(|d| d.ends_with(" too many") || (conflict && d.ends_with(" has other content")))
 }
 
 fn outcome(seed: u64, c: &Case) -> Option<String> {
@@ -545,6 +756,7 @@ fn shorten(seed: u64, mut c: Case) -> Case {
             loop {
                 let less = match &c.acts[i] {
                     Act::Steps(n) if *n > 0 => Act::Steps(n - 1),
+                    Act::Kill(n) if *n > 0 => Act::Kill(n - 1),
                     Act::Cut(a, b) if *b > 0 => Act::Cut(*a, b - 1),
                     Act::Cut(a, b) if *a > 0 => Act::Cut(a - 1, *b),
                     _ => break,
@@ -559,6 +771,118 @@ fn shorten(seed: u64, mut c: Case) -> Case {
         }
     }
     c
+}
+
+/// Every way of an upload that the person goes on from: a new file or new
+/// content, small or by a session, alone or in a group; its answer heard, lost, never sent or
+/// the request carried out only later; the engine killed at each write to
+/// its store or stepped on; the feed read before the person's next act or
+/// not; that act; and when the late request is carried out: so many steps
+/// after the act, or so many seconds after the answer was lost (after the
+/// start, where the engine was killed), within the wait and after it.
+#[test]
+#[ignore = "thousands of runs; run by name"]
+fn every_way_of_an_unanswered_upload() {
+    let firsts = [("new", "top/p/f4"), ("content", "top/p/f1")];
+    let mut cells: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut shown = BTreeSet::new();
+    let landings = [
+        (0, None),
+        (2, None),
+        (4, None),
+        (8, None),
+        (16, None),
+        (30, None),
+        (0, Some(10)),
+        (0, Some(30)),
+        (0, Some(58)),
+        (0, Some(70)),
+        (0, Some(200)),
+    ];
+    for n in 0..2 * 7 * (3 + landings.len()) * 2 * 21 * 2 * 2 * 2 {
+        let mut rest = n;
+        let mut of = |k: usize| {
+            let x = rest % k;
+            rest /= k;
+            x
+        };
+        let (first, next, answer) = (of(2), of(7), of(3 + landings.len()));
+        let (killed, after, large, feed_first) = (of(2) == 1, of(21), of(2) == 1, of(2) == 1);
+        // With a second file, in one request with it where they are small.
+        let group = of(2) == 1;
+        let (what, file) = firsts[first];
+        let moved = "top/q/f5";
+        let (then, acts_next) = match next {
+            0 => ("edited", vec![write(file)]),
+            1 => ("moved", vec![rename(file, moved)]),
+            2 => ("removed", vec![remove(file)]),
+            3 => ("folder renamed", vec![rename("top/p", "top/q/p")]),
+            4 => ("folder removed", vec![remove("top/p")]),
+            5 => ("moved, edited", vec![rename(file, moved), write(moved)]),
+            _ => (
+                "moved, all removed",
+                vec![rename(file, moved), remove("top")],
+            ),
+        };
+        let (heard, fault, lands) = match answer {
+            0 => ("heard", None, None),
+            1 => ("lost after", Some(Act::Cut(1, 0)), None),
+            2 => ("lost before", Some(Act::Cut(0, 1)), None),
+            k => {
+                let at = landings[k - 3];
+                let name = match at {
+                    (_, Some(s)) if s > WAITED_S => "done after the wait",
+                    _ => "done later",
+                };
+                (name, Some(Act::Late), Some(at))
+            }
+        };
+        // The fault is for the write, not for the feed the engine asks for.
+        let mut acts = vec![write(file), Act::Tell, Act::Steps(3)];
+        if group {
+            acts.insert(0, write("top/q/f6"));
+            acts.extend(fault.clone());
+        }
+        acts.extend(fault);
+        acts.push(if killed {
+            Act::Kill(after)
+        } else {
+            Act::Steps(after)
+        });
+        acts.push(Act::Steps(if feed_first { 12 } else { 0 }));
+        for a in acts_next {
+            acts.extend([a, Act::Tell, Act::Steps(4)]);
+        }
+        match lands {
+            Some((steps, None)) => acts.extend([Act::Steps(steps), Act::Arrive]),
+            Some((_, Some(s))) => acts.push(Act::ArriveAfter(s)),
+            None => {}
+        }
+        let c = Case {
+            batches: group,
+            large,
+            full_scan_confirms: false,
+            acts,
+        };
+        let why = outcome(7, &c);
+        let kind = why.as_deref().map_or("right", kind_of);
+        let size = if large { "session" } else { "small" };
+        let with = if group { "in a group" } else { "alone" };
+        let cell = format!("{what}, {size}, {with}, {heard}, {then}");
+        let count = cells.entry(cell.clone()).or_default();
+        count.0 += 1;
+        if let Some(why) = why {
+            count.1 += 1;
+            if shown.insert((cell, kind)) {
+                println!("FIRST {kind}: {c:?}\n  {why}");
+            }
+        }
+    }
+    for (cell, (all, failed)) in &cells {
+        println!("CELL {cell}: {failed} of {all} failed");
+    }
+    println!("KNOWN {KNOWN:?} came back as written down");
+    assert!(cells.values().all(|(_, failed)| *failed == 0));
 }
 
 fn at(p: &str) -> Path {
@@ -593,6 +917,7 @@ fn scenes() -> Vec<(&'static str, u64, Case)> {
     use Act::{Cut, Overflow, Restart, Steps, Tell};
     let c = |batches, full_scan_confirms, acts| Case {
         batches,
+        large: false,
         full_scan_confirms,
         acts,
     };
@@ -916,4 +1241,45 @@ fn one_device_ends_as_the_person_left_it() {
         failed.len(),
         seeds.join("\n")
     );
+}
+
+/// The same with the engine killed inside its steps (`killed`).
+#[test]
+fn one_device_killed_ends_as_the_person_left_it() {
+    let first = number("ONE_DEVICE_FIRST", 1);
+    let count = number("ONE_DEVICE_COUNT", 300);
+    let mut kinds: BTreeMap<&str, Vec<(u64, String)>> = BTreeMap::new();
+    for seed in first..first + count {
+        if let Some(why) = outcome(seed, &killed(seed)) {
+            kinds.entry(kind_of(&why)).or_default().push((seed, why));
+        }
+    }
+    println!("KNOWN {KNOWN:?} came back as written down");
+    for (kind, failed) in &kinds {
+        println!("KIND {kind}: {} of {count}", failed.len());
+        let mut short: Vec<(usize, u64, Case)> = failed
+            .iter()
+            .take(40)
+            .map(|(seed, _)| (*seed, shorten(*seed, killed(*seed))))
+            .map(|(seed, c)| (format!("{:?}", c.acts).len(), seed, c))
+            .collect();
+        short.sort_by_key(|(len, seed, _)| (*len, *seed));
+        for (i, (_, seed, c)) in short.iter().enumerate() {
+            println!(
+                "SEED {seed} (batches {}, large {}, full scan confirms {}): {:?}\n  {}",
+                c.batches,
+                c.large,
+                c.full_scan_confirms,
+                c.acts,
+                outcome(*seed, c).unwrap_or_default()
+            );
+            if i < 2 {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    println!("  END {seed}: {:?}", run_told(*seed, c, true));
+                }));
+            }
+        }
+    }
+    let failed: usize = kinds.values().map(Vec::len).sum();
+    assert_eq!(failed, 0, "of {count} seeds, by kind: {:?}", kinds.keys());
 }

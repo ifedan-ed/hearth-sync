@@ -78,7 +78,9 @@ pub struct Config {
     /// is listed as still being written (3.3).
     pub hash_attempts: u32,
     /// How many operations may be planned and in flight at once: bounds
-    /// memory on a first sync of a million files (3.12).
+    /// memory on a first sync of a million files (3.12). Uploads that only
+    /// wait for a write to show are left out, at most as many again
+    /// (`engine/late_writes.rs`).
     pub max_ops_in_flight: usize,
     /// How many requests of file content are under way at once, to
     /// Hearth and from it (uploads, chunks, reads): the one setting of the

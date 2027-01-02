@@ -205,6 +205,7 @@ fn a_version_6_database_migrates_with_no_swap_members() {
         target_name: Some("x".into()),
         expect_hash: None,
         created_ns: 1,
+        sent_mtime_us: None,
     };
     {
         let mut s = SqliteStore::open(&path).expect("opens");
@@ -413,6 +414,7 @@ fn every_version_with_the_old_guards_rows_migrates_with_them_gone() {
         target_name: None,
         expect_hash: None,
         created_ns: 1,
+        sent_mtime_us: None,
     };
     for (version, back, rows) in versions {
         let dir = Scratch::new(&format!("migrate-guard-{version}"));
@@ -888,6 +890,7 @@ fn a_version_20_transfer_migrates_as_a_whole_file_one() {
         target_name: None,
         expect_hash: None,
         created_ns: 1,
+        sent_mtime_us: None,
     };
     let transfer = |id: u64, blocks: bool| TransferRow {
         op: OpId(id),
@@ -927,4 +930,56 @@ fn a_version_20_transfer_migrates_as_a_whole_file_one() {
     ])
     .expect("applies");
     assert_eq!(s.transfer(OpId(2)).expect("reads"), Some(transfer(2, true)));
+}
+
+/// The time an upload's file is sent with came without a new version: a
+/// database of an older program gets the column, and that program goes on
+/// writing its rows into ours, without the time.
+#[test]
+fn an_older_programs_operations_have_no_sent_time() {
+    use hearth_sync_core::ids::OpId;
+    use hearth_sync_core::tree::{OpRow, OpState};
+    let dir = Scratch::new("sent-time");
+    let path = dir.0.join("state.db");
+    let op = |id: u64, sent_mtime_us: Option<i64>| OpRow {
+        id: OpId(id),
+        kind: OpKind::UploadNew,
+        node: NodeId(1),
+        state: OpState::Planned,
+        attempt: 0,
+        next_try_ns: None,
+        condition: None,
+        target_parent: None,
+        target_name: None,
+        expect_hash: None,
+        created_ns: 1,
+        sent_mtime_us,
+    };
+    let older = |sql: &str| {
+        let c = rusqlite::Connection::open(&path).expect("opens");
+        c.execute_batch(sql).expect("the older program");
+    };
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        s.apply(vec![
+            Write::PutNode(NodeId(1), MountId("home".into())),
+            Write::PutOp(op(1, Some(7))),
+        ])
+        .expect("applies");
+    }
+    older("ALTER TABLE op DROP COLUMN sent_mtime_us;");
+    {
+        let mut s = SqliteStore::open(&path).expect("opens");
+        assert_eq!(s.op(OpId(1)).expect("reads"), Some(op(1, None)));
+        s.apply(vec![Write::PutOp(op(2, Some(8)))])
+            .expect("applies");
+    }
+    older(
+        "INSERT OR REPLACE INTO op(id, kind, node, state, attempt, next_try_ns, cond_kind, \
+         cond_text, cond_hash, cond_seq, target_parent, target_name, expect_hash, created_ns) \
+         SELECT id, kind, node, state, attempt, next_try_ns, cond_kind, cond_text, cond_hash, \
+         cond_seq, target_parent, target_name, expect_hash, created_ns FROM op;",
+    );
+    let s = SqliteStore::open(&path).expect("opens");
+    assert_eq!(s.op(OpId(2)).expect("reads"), Some(op(2, None)));
 }

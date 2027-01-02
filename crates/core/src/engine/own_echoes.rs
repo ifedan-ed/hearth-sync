@@ -247,6 +247,7 @@ mod tests {
                 target_name: (rng.below(10) > 0).then(|| name(rng)),
                 expect_hash: None,
                 created_ns: 0,
+                sent_mtime_us: None,
             }));
         }
         store.apply(b).expect("a valid state");
@@ -300,6 +301,7 @@ mod tests {
                 target_name: Some(format!("new{o}")),
                 expect_hash: None,
                 created_ns: 0,
+                sent_mtime_us: None,
             }));
         }
         let mut store = MemStore::new();

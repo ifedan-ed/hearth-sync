@@ -18,8 +18,9 @@
 //! - `seen` holds only operations of a kind that is shown, and only those
 //!   in flight at the last look.
 //!
-//! What it costs: one read of the journal (at most the engine's
-//! `max_ops_in_flight` rows, 1,000) per step that worked, a path read for
+//! What it costs: one read of the journal (the engine's
+//! `max_ops_in_flight` rows, 1,000, and at most as many that only wait for a
+//! late answer) per step that worked, a path read for
 //! each operation when it is first seen and when it ends. The engine's
 //! planning pass, which writes operations, is a step of its own
 //! (`Engine::step`: a pass returns before any operation runs), so an

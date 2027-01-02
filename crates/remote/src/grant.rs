@@ -166,7 +166,7 @@ impl SignIn {
     pub fn new(origin: Origin, user_agent: &str) -> Result<SignIn, RemoteError> {
         let agent = http::agent(user_agent);
         let call = Call::new(Method::GET, "/api/v1/sync/hello".into()).unversioned();
-        let raw = http::execute(&agent, &origin, &call).map_err(RemoteError::Lost)?;
+        let raw = http::execute(&agent, &origin, &call)?;
         let raw = http::expect(http::judge(raw, None)?, &[200])?;
         let read = wire::parse::<wire::WHello>(&raw.body)
             .and_then(wire::WHello::read)
@@ -233,7 +233,7 @@ impl SignIn {
             });
         }
         let call = Call::new(Method::POST, "/api/v1/sync/device/grants".into()).json(&body);
-        let raw = http::execute(&self.agent, &self.origin, &call).map_err(RemoteError::Lost)?;
+        let raw = http::execute(&self.agent, &self.origin, &call)?;
         let raw = http::expect(http::judge(raw, Some(&self.instance))?, &[201])?;
         let g: wire::WGrant = wire::parse(&raw.body).map_err(|e| http::unreadable(&e))?;
         if g.code.is_some() != (approval == Approval::Code) {
@@ -265,7 +265,7 @@ impl SignIn {
     pub fn poll(&self, grant: &Grant) -> Result<Poll, GrantError> {
         let call = Call::new(Method::POST, "/api/v1/sync/device/token".into())
             .json(&json!({ "grant": grant.id, "verifier": grant.verifier }));
-        let raw = http::execute(&self.agent, &self.origin, &call).map_err(RemoteError::Lost)?;
+        let raw = http::execute(&self.agent, &self.origin, &call)?;
         let raw = http::expect(http::judge(raw, Some(&self.instance))?, &[200, 202])?;
         if raw.status == 202 {
             return Ok(Poll::Pending);

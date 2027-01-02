@@ -112,6 +112,8 @@ impl<S: Store> Engine<S> {
             full_scans_done: _,
             // The stored form of `refused`, brought up to date by `commit`.
             refused_stored: _,
+            // Places on Hearth, read and emptied by the next step.
+            late_shown: _,
             rest_checked: _,
             // Where the next pass begins: any node may be the first.
             plan_from: _,
@@ -199,6 +201,7 @@ impl<S: Store> Engine<S> {
             after_abort,
             awaiting_echo,
             settled_ops,
+            unanswered,
             lost_ops,
         } = self;
         // Settled afresh, whatever ended.
@@ -246,12 +249,13 @@ impl<S: Store> Engine<S> {
             end_woken,
             decided_again,
         ];
-        let of_operations: [&mut dyn Keyed<OpId>; 6] = [
+        let of_operations: [&mut dyn Keyed<OpId>; 7] = [
             aborts_answered,
             swap_refusal,
             after_abort,
             awaiting_echo,
             settled_ops,
+            unanswered,
             lost_ops,
         ];
         match what {

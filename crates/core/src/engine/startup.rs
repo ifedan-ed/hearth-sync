@@ -667,6 +667,10 @@ impl<S: Store> Engine<S> {
                 ) && op.state == OpState::Planned
                 {
                     op.attempt = op.attempt.max(1);
+                    // Hearth may still be at work on it (E153).
+                    let sent = self.store.node(op.node)?.and_then(|r| r.local);
+                    let now = self.timeline.now(env.clock);
+                    self.note_unanswered(&mut op, sent.as_ref(), now);
                 }
                 if matches!(op.kind, OpKind::DeleteRemote | OpKind::DeleteRemoteFolder) {
                     op.attempt = op.attempt.max(1);

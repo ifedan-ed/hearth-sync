@@ -319,7 +319,7 @@ impl<S: Store> Engine<S> {
         // group lets its answer go (the module's text; review of
         // 2026-12-10, B1).
         let unread = if done.is_ok() {
-            self.record_unread_writes()
+            self.record_unread_writes(env)
         } else {
             Ok(())
         };
@@ -345,21 +345,31 @@ impl<S: Store> Engine<S> {
     /// nothing to record: its mount is synced again by content. A chunk
     /// left unread is no write of the file: its session's next step asks
     /// Hearth what it holds.
-    fn record_unread_writes(&mut self) -> EngineResult<()> {
-        let unread: Vec<OpId> = self
+    fn record_unread_writes(&mut self, env: &Env<'_>) -> EngineResult<()> {
+        let unread: Vec<(OpId, Option<LocalRow>)> = self
             .group
             .answers
             .iter()
-            .filter(|(_, a)| matches!(a, Answer::Upload(..)))
-            .map(|(id, _)| *id)
+            .filter_map(|(id, a)| match a {
+                Answer::Upload(x) => {
+                    let (sent, answer) = &**x;
+                    let lost = matches!(answer, Err(RemoteError::Lost(_)));
+                    Some((*id, lost.then(|| sent.clone())))
+                }
+                _ => None,
+            })
             .collect();
-        for id in unread {
+        let now = self.timeline.now(env.clock);
+        for (id, lost) in unread {
             if let Some(mut op) = self.store.op(id)?
                 && matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
             {
                 op.attempt = op.attempt.saturating_add(1);
                 self.settled_ops.remove(&op.id);
                 self.awaiting_echo.remove(&op.id);
+                if let Some(sent) = lost {
+                    self.note_unanswered(&mut op, Some(&sent), now);
+                }
                 self.commit(vec![Write::PutOp(op)])?;
             }
         }

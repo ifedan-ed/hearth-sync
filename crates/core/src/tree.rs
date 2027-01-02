@@ -594,6 +594,9 @@ pub struct OpRow {
     pub expect_hash: Option<Hash>,
     /// When it was written (ns).
     pub created_ns: i64,
+    /// An upload's: the file's time as it is sent, in microseconds. None for
+    /// any other operation, and for one an older program wrote.
+    pub sent_mtime_us: Option<i64>,
 }
 
 impl OpRow {

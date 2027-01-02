@@ -3,6 +3,42 @@
 A working record for developers: choices with lasting effect, and why. Newest
 first. An entry says what was true on its day; a later one may replace it.
 
+## 2027-01-02: a file sent without an answer is waited for a minute
+
+Hearth goes on with a write when the device that asked is stopped or its line
+is lost. The device took one feed round that did not show the file as proof
+that nothing was made, and a file the person had removed meanwhile came back
+(E153). So an upload without an answer, whose file has changed since, now
+stays in the journal for 60 seconds and is settled by what shows in that time.
+
+- Only a request that may have left the device is waited for: not one for
+  which no connection was made, nor one that was answered. After a start the
+  device does not know which were sent, so all that were kept count, from the
+  start. A file still as it was sent is sent again at once.
+- Nothing is asked of Hearth for it. The ordinary feed wakes the operation,
+  and the feed is read once more at the end.
+- Operations that wait are left out of the 1,000 that may be planned at once,
+  or a thousand files cut off together would stop everything else. At most
+  another 1,000 are left out, so the journal never holds more than 2,000.
+- Where the file is gone on the device, the entry found is removed on Hearth
+  only if place, content and time are the ones sent and the mount has a trash.
+  This holds from the first feed round on; before, another device's file with
+  another time was removed. On external storage and shares of other servers
+  nothing is removed, since the time may change there. Otherwise the file
+  comes down again.
+- An exact match is still no proof. The same file with the same time, put
+  there by another device within the minute, is removed as well. That was
+  accepted: it is in Hearth's trash and can be brought back. Where the file
+  was moved here, the other is moved and nothing is removed.
+- The time sent is in the operation's row, in a column added without a new
+  schema number: an older program reads and writes the table without it, and
+  an operation it wrote removes nothing.
+
+The other way was to remember what was sent for a day and to recognise it
+when it landed. It was built and dropped: a copy the person made on the web,
+or a file brought back from the trash, looks just the same, and a day is long
+enough for that to happen.
+
 ## 2027-01-02: what waits for a lock is tried every two minutes
 
 R46 gave a lock the slow timer's hour and one more try at the end Hearth

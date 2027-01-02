@@ -817,6 +817,9 @@ pub enum RemoteError {
     /// No answer, or a cut one: the request may or may not have happened
     /// (sync-api.md 14.5). Treated as a lost answer: repeat or ask.
     Lost(String),
+    /// No connection to Hearth was made, so the request never left the
+    /// device: nothing of it happened. Tried again like a lost answer.
+    NotSent(String),
     /// Hearth answered with a refusal (boxed: it carries an entry, and
     /// errors travel through every request's result).
     Api(Box<ApiError>),
@@ -849,6 +852,7 @@ impl fmt::Display for RemoteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             RemoteError::Lost(s) => write!(f, "no answer: {s}"),
+            RemoteError::NotSent(s) => write!(f, "no connection: {s}"),
             RemoteError::Api(e) => write!(f, "{} {:?}: {}", e.status, e.code, e.message),
             RemoteError::InstanceChanged(id) => write!(f, "another Hearth instance: {id}"),
         }

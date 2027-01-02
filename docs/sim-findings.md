@@ -19,7 +19,7 @@ replay races/upload-edit-12`), a seed of a set with `hearth-sim seeds
 <n>`; add `--model` for the second judge; all through `ci/cargo.sh run -p
 hearth-sync-sim --features model --release --`.
 
-## Found by the end-to-end stage of kills on 2027-01-02: E149, E150, E152
+## Found by the end-to-end stage of kills on 2027-01-02: E149, E150, E152, E153, E154
 
 - E149 (an engine fault; nothing lost, but what the person had done came
   undone; fixed). Another device saves a file, and this device's download of
@@ -91,6 +91,76 @@ hearth-sync-sim --features model --release --`.
   lost. Another device renames it before the device asks again. The device
   finds nothing under the name it sent and makes it once more, so it stands
   on Hearth under both names.
+- E153 (an engine fault, older than this version; nothing lost, but what the
+  person had removed came back; fixed for what lands within a minute). A small
+  new file is sent and no answer comes, because the device is stopped or the
+  line is lost, and Hearth is still at work on it. The device reads the feed,
+  finds nothing of the file and took that as proof that nothing was made.
+  Meanwhile the person moved the file, or removed it or its folder. Then
+  Hearth makes the file at the old place. It counted as somebody else's new
+  file and came down, and a removed folder came back with it. New content for
+  a file landed late in the same way and counted as somebody else's edit.
+  Hearth goes on with a write when the asker is gone. In two traces of the
+  real stage it landed 2.0 and 4.8 s after the first feed of the new start: a
+  replace, and a file sent in one request with others.
+  Now such an upload stays in the journal for 60 seconds after its answer was
+  lost, and after a start for 60 seconds from the start. What shows in that
+  time is the device's own, and the person's move, edit or removal follows it
+  (`engine/late_writes.rs`, `docs/decisions.md`, 2027-01-02). Scenes:
+  `tests::late_writes`, `tests::not_ours`; every way of such an upload:
+  `tests::one_device_by_chance::every_way_of_an_unanswered_upload`.
+- E154 (an engine fault in every version up to this one; a file could be lost
+  for good; fixed). Found by the review of E153, in the test kit. This device
+  sends a file, hears no answer and the person removes the file. Before the
+  device has read the feed again, another device puts a file with the same
+  content at the same place. The device took it for its own, by place and
+  content alone, and removed it on Hearth. In a folder without a trash it was
+  gone for good, though it was the other person's and had another time. The
+  same for new content of a file (`own_creation_found`, `own_write_settled`).
+  Now, where the file is gone on this device, nothing is removed without a
+  trash, nor on external storage and shares of other servers, nor when the time
+  is not the one sent: the file comes down. Scenes: `tests::not_ours`.
+- Known and left, of E153: what lands after the 60 seconds comes down as a new
+  file, and the person can delete it again. If they had edited the file here,
+  the two versions end as a conflict copy.
+- Known and left, of E153: where the file is gone on the device and Hearth has
+  no trash, or the storage is external or another server's, what landed late
+  comes down too. Nothing tells it for certain from another device's file, and
+  a removal there is for good.
+- Known and left, of E153: another device puts the same file, with the same
+  time, at the same place within the 60 seconds after this device's person
+  removed it. It is taken for the one sent and goes, into Hearth's trash, from
+  where it can be brought back. So does one that landed, was deleted and was
+  brought back on the web within that time. Where the file was moved on this
+  device, the other one is moved there.
+- Known and left, of E153: the device asked again and was answered, and the
+  file then left its place. If the first request lands only now, it finds the
+  name free and makes the file once more, and that copy stays.
+- Known and left, older than this version: a folder is known by its name
+  alone. A folder somebody else makes at the place of one this device sent
+  without an answer is taken for it. If the person had removed theirs, the
+  other goes too, but only while it is empty: what this device never had keeps
+  it. If they had moved theirs, the other is moved with what is in it.
+- Known and left: the same for a new folder or a move that Hearth carries out
+  late. Nothing in the entry says that this device asked for it. An empty
+  folder can come back, or an item can stand at the place of an earlier move.
+  Read in the code, not played.
+- Known and left: an upload given up is stepped again and again, and its row in
+  the journal written each time, until the feed can be read. Hearth has
+  answered the abort, and the upload waits for the feed to say whether the file
+  was made. If the request for the feed was lost, that has its own time to be
+  tried again, but the upload sets itself due at once. It ends with the feed's
+  retry and nothing is lost; until then the device works for nothing. In 47 of
+  20,000 chance runs of the test kit, where time stands still while the engine
+  works, it never ended; with time passing each did.
+- Known and left, older than this version: a folder whose name another folder
+  took. The engine and the check of the test kit disagree about which place a
+  change not yet durable belongs to, so the disk is asked about a file below it
+  (`stat`) too early. For a file the same was mended on 2027-01-02. A review read
+  it in the code for folders. In 4 of 20,000 chance runs of the test kit the
+  check refused such a look; all four swap two folders and remove one, so it is
+  probably the same. Seen with and without the mend of E153. What a power cut at
+  that moment would do was not looked into.
 
 ## Found by the end-to-end stage of kills on 2027-01-02, the time it took: E151
 

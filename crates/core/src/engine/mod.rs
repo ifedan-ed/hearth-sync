@@ -44,6 +44,7 @@
 mod choose;
 mod durable;
 mod exec;
+mod late_writes;
 mod memory;
 mod moved;
 mod noting;
@@ -660,6 +661,12 @@ pub struct Engine<S: Store> {
     /// loses its answer again (`exec::possibly_made`, E117). In memory:
     /// after a restart the feed is read again.
     settled_ops: BTreeSet<OpId>,
+    /// The uploads whose answer was lost and which Hearth may still carry out
+    /// (`late_writes`, E153). In memory: a start begins anew.
+    unanswered: BTreeMap<OpId, late_writes::Unanswered>,
+    /// Where batches brought something of Hearth's since the last step, while
+    /// there is such an upload (`wake_late_writes`).
+    late_shown: BTreeSet<late_writes::Place>,
     /// The mass-removal question standing, with the removals it showed,
     /// until the person answers it (`approve_mass_change`,
     /// `keep_mass_change`) or its mount's past is void.
@@ -830,6 +837,8 @@ impl<S: Store> Engine<S> {
             after_abort: BTreeMap::new(),
             awaiting_echo: BTreeMap::new(),
             settled_ops: BTreeSet::new(),
+            unanswered: BTreeMap::new(),
+            late_shown: BTreeSet::new(),
             mass_shown: None,
             mass_agreed: BTreeMap::new(),
             mass_answered: false,
@@ -917,6 +926,7 @@ impl<S: Store> Engine<S> {
         }
         self.retry_ops_now_if_asked(self.timeline.now(env.clock))?;
         self.retry_lost_ops_if_asked(self.timeline.now(env.clock))?;
+        self.wake_late_writes()?;
         let worked = match self.stage {
             Stage::Root => self.start_root(env)?,
             Stage::Recover => self.start_recover(env)?,
@@ -1037,7 +1047,7 @@ impl<S: Store> Engine<S> {
         // quarters before it is filled again: a pass after each operation
         // looked at everything left for the one that fits (E136).
         let max = self.cfg.max_ops_in_flight;
-        let room = !self.plan_was_cut || self.store.op_count()? <= max - max / 4;
+        let room = !self.plan_was_cut || self.ops_in_budget()? <= max - max / 4;
         if room && self.ready_to_plan()? && self.plan_pass(env)? {
             return Ok(true);
         }
@@ -1625,6 +1635,7 @@ impl<S: Store> Engine<S> {
         self.names_of_items_on_their_way(&mut batch)?;
         self.path_listings_follow_a_policy_listing(&mut batch)?;
         self.one_went_through(&batch)?;
+        self.note_for_late_writes(&batch);
         let removed: BTreeSet<NodeId> = batch
             .iter()
             .filter_map(|w| match w {

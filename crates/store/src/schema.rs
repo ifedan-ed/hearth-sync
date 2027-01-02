@@ -743,6 +743,26 @@ pub(crate) fn migrate(conn: &Connection) -> StoreResult<()> {
     if version < 21 {
         to_v21(conn)?;
     }
+    sent_time(conn)
+}
+
+/// The time of an upload's file as it is sent (`OpRow::sent_mtime_us`,
+/// E153), with no new version: an older program names its columns, so it
+/// reads this table as before and leaves the time out of what it writes. An
+/// upload without the time is never taken for what Hearth made of it where a
+/// removal would follow.
+fn sent_time(conn: &Connection) -> StoreResult<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('op') WHERE name = 'sent_mtime_us'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql_err)?;
+    if has == 0 {
+        conn.execute_batch("ALTER TABLE op ADD COLUMN sent_mtime_us INTEGER;")
+            .map_err(sql_err)?;
+    }
     Ok(())
 }
 

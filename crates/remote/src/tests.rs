@@ -678,7 +678,7 @@ fn another_instance_stops_everything_and_a_stranger_is_a_lost_answer() {
 }
 
 #[test]
-fn a_server_that_does_not_answer_is_a_lost_answer() {
+fn where_nothing_listens_the_request_was_never_sent() {
     // A port nothing listens on.
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -698,7 +698,7 @@ fn a_server_that_does_not_answer_is_a_lost_answer() {
         },
     )
     .unwrap();
-    assert!(matches!(r.mounts().unwrap_err(), RemoteError::Lost(_)));
+    assert!(matches!(r.mounts().unwrap_err(), RemoteError::NotSent(_)));
 }
 
 /// A server that rotates: hello with a period of 30 days, a rotation
