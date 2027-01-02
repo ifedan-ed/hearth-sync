@@ -524,6 +524,15 @@ impl Store for SqliteStore {
         )
     }
 
+    fn remote_children_named(&self, parent: &RemoteId, name: &str) -> StoreResult<Vec<NodeId>> {
+        // By the index of the folder (`remote_parent`); the names are
+        // compared on its rows.
+        self.ids(
+            "SELECT node FROM remote WHERE parent = ?1 AND name = ?2 ORDER BY node",
+            [parent.0.as_str(), name],
+        )
+    }
+
     fn synced_children(&self, parent: NodeId) -> StoreResult<Vec<NodeId>> {
         self.ids(
             "SELECT node FROM synced WHERE parent = ?1 ORDER BY node",

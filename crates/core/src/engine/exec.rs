@@ -4565,13 +4565,15 @@ impl<S: Store> Engine<S> {
             },
             Kind::Folder => None,
         };
-        for c in self.store.remote_children(&parent)? {
+        // Asked by name: every new file asks this before it is sent, and
+        // reading the whole folder for each made many new files in a large
+        // folder cost the one times the other (E151).
+        for c in self.store.remote_children_named(&parent, &name)? {
             let Some(crec) = self.store.node(c)? else {
                 continue;
             };
             let Some(r) = &crec.remote else { continue };
             let own = c != op.node
-                && r.name == name
                 && r.kind == kind
                 && r.hash == expect
                 && crec.local.is_none()

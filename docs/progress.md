@@ -3,6 +3,12 @@
 The work log, for developers, newest first. An entry says what was true on its
 day: "not merged" or "not built" in an older one is no statement about today.
 
+## 2027-01-02: many new files in a large folder (branch folder-once, not merged)
+
+After a start the engine read a folder of Hearth's once for every new file
+waiting for it, in every planning pass, and was busy for minutes (E151 in
+docs/sim-findings.md). It reads it once a pass at most now.
+
 ## 2027-01-01: the documents for visitors rewritten (branch docs-clean)
 
 README.md, docs/client.md and the READMEs of the crates, of tools/e2e and of

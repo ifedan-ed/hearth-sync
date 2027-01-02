@@ -48,6 +48,7 @@ mod memory;
 mod moved;
 mod noting;
 mod overlay;
+mod own_echoes;
 mod plan_pass;
 mod remote_sync;
 mod scan;

@@ -37,6 +37,7 @@ mod e142_refused_between_two_names;
 mod e143_refused_edit_decided_again;
 mod e144_shared_again_hearth_wins;
 mod e146_unsettled_writes;
+mod e151_many_new_in_a_large_folder;
 mod e30;
 mod e36;
 mod e40;

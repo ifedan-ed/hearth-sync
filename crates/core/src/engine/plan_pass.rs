@@ -57,7 +57,7 @@ use super::{Engine, EngineResult, PauseReason};
 use crate::env::Env;
 use crate::ids::{Kind, MountId, NodeId};
 use crate::observe::{MassChangeItem, MassChangeView, Side};
-use crate::plan::{Decision, PlannedOp, Planner};
+use crate::plan::{Decision, OwnEchoes, PlannedOp, Planner};
 use crate::store::{Store, Write};
 use crate::tree::{NodeRecord, OpKind, OpRow, OpState, ProblemKind, Subject};
 use crate::view;
@@ -133,69 +133,10 @@ pub(super) struct MassQuestion {
     pub(super) removals: BTreeMap<NodeId, OpKind>,
 }
 
-/// Whether an operation's creation on Hearth may have been made without
-/// this device hearing the answer: a one-request upload tried before (a
-/// stop or a lost answer, `start_recover` marks it), or a session whose
-/// finish was sent, one being aborted included: its finish may have made
-/// the file before the abort came (E74). Until it is settled, an entry of
-/// that name that the feed brings may be the device's own.
-fn creation_possibly_sent(o: &OpRow) -> Option<crate::ids::Kind> {
-    let tried = (o.state == OpState::Planned && o.attempt > 0) || o.state == OpState::Finishing;
-    match o.kind {
-        OpKind::UploadNew if tried || o.state == OpState::Aborting => Some(crate::ids::Kind::File),
-        OpKind::MkdirRemote if tried => Some(crate::ids::Kind::Folder),
-        _ => None,
-    }
-}
-
 /// How many dirty nodes are read from the store at a time.
 const DIRTY_PAGE: usize = 1024;
 
 impl<S: Store> Engine<S> {
-    /// Nodes (each with the creating node) that hold only Hearth's picture
-    /// of an item at the place a
-    /// creation of this device's may already have made (contract 8.5):
-    /// the device's own echo, not somebody else's new file. They are not
-    /// planned (no download) until the creation's operation has settled
-    /// what Hearth holds (`settle_own_upload` pairs the entry with the
-    /// device's node, or finds none and lets go). Without this, a file
-    /// the person removed after the request went out came back from
-    /// Hearth as a new file.
-    fn possible_own_echoes(&self, ops: &[OpRow]) -> EngineResult<BTreeMap<NodeId, NodeId>> {
-        let mut out = BTreeMap::new();
-        for o in ops {
-            let Some(kind) = creation_possibly_sent(o) else {
-                continue;
-            };
-            let (Some(parent), Some(name)) = (o.target_parent, &o.target_name) else {
-                continue;
-            };
-            let Some(pid) = self
-                .store
-                .node(parent)?
-                .and_then(|r| r.remote)
-                .map(|r| r.id)
-            else {
-                continue;
-            };
-            let name = crate::names::to_nfc(name);
-            for c in self.store.remote_children(&pid)? {
-                let Some(rec) = self.store.node(c)? else {
-                    continue;
-                };
-                if let Some(r) = &rec.remote
-                    && r.kind == kind
-                    && r.name == name
-                    && rec.local.is_none()
-                    && rec.synced.is_none()
-                {
-                    out.insert(c, o.node);
-                }
-            }
-        }
-        Ok(out)
-    }
-
     /// One planning pass. True when it changed anything (or paused).
     // One pass with the guards around it (3.11), in the order they must run.
     #[allow(clippy::too_many_lines)]
@@ -371,11 +312,11 @@ impl<S: Store> Engine<S> {
                 };
                 after = Some(last);
                 for n in page {
-                    if let Some(creator) = echoes.get(&n) {
+                    if let Some(creator) = Self::own_echo(&self.store, &echoes, n)? {
                         // Possibly the device's own echo: it waits for the
                         // creation's operation, whose end makes the
                         // creating node dirty and so wakes it.
-                        writes.push(Write::Wait(n, *creator));
+                        writes.push(Write::Wait(n, creator));
                         continue;
                     }
                     let decision = planner.plan(n)?;
@@ -532,7 +473,7 @@ impl<S: Store> Engine<S> {
                     };
                     after = Some(last);
                     for n in page {
-                        if busy.contains(&n) || echoes.contains_key(&n) {
+                        if busy.contains(&n) || Self::own_echo(&self.store, &echoes, n)?.is_some() {
                             continue;
                         }
                         let decision = planner.plan(n)?;
@@ -665,6 +606,16 @@ impl<S: Store> Engine<S> {
         Ok(progressed || changed)
     }
 
+    /// The creating node, when this node may be this device's own new item
+    /// heard back from Hearth (`own_echoes`). Nothing is read while there
+    /// is no creation that could have one.
+    fn own_echo(store: &S, echoes: &OwnEchoes, n: NodeId) -> EngineResult<Option<NodeId>> {
+        if echoes.is_empty() {
+            return Ok(None);
+        }
+        Ok(store.node(n)?.and_then(|rec| echoes.creator_of(&rec)))
+    }
+
     /// The next decision from `from` on that only records something, for
     /// the pass after one that ended with such a decision. Every other
     /// decision is left to the ordinary pass, and nothing is noted of it:
@@ -673,7 +624,7 @@ impl<S: Store> Engine<S> {
         store: &S,
         planner: &Planner<'_>,
         from: NodeId,
-        echoes: &BTreeMap<NodeId, NodeId>,
+        echoes: &OwnEchoes,
         budget: usize,
     ) -> EngineResult<Option<(NodeId, Vec<Write>)>> {
         let mut after = from.0.checked_sub(1).map(NodeId);
@@ -685,7 +636,7 @@ impl<S: Store> Engine<S> {
             };
             after = Some(last);
             for n in page {
-                if echoes.contains_key(&n) {
+                if Self::own_echo(store, echoes, n)?.is_some() {
                     continue;
                 }
                 let decision = planner.plan(n)?;
