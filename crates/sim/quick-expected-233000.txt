@@ -1,0 +1,8 @@
+# Quick seeds 233000 to 233399, the fresh range of 2027-01-02 (docs/sim-findings.md),
+# run with `quick --model --first 233000 --count 400 --shrink 0 --expect crates/sim/quick-expected-233000.txt`.
+seed-233019 M54 I10[World]+I8[World]+I10 unsyncable items listed and untouched[Model] @"D2/f7.txt"
+seed-233169 M55 I3[World] @"Team/d1/f6.txt"
+seed-233191 M56 I7[World]
+seed-233261 M54 I10[World]+I8[World] @"d2/thumbs (conflict Lap, 2027-12-30 15.03.22).db"
+seed-233295 M57 I8[World] @"d1/f4.txt"
+seed-233335 M58 I7 convergence and quiescence[Model]

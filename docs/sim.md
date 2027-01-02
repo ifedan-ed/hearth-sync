@@ -1010,6 +1010,8 @@ the order first found and the path of the first, for example
   231399 (2027-01-01), run by sim-final.yml.
 - `crates/sim/quick-expected-232000.txt`: the same for the range 232000 to
   232399 (2027-01-01), run by sim-final.yml.
+- `crates/sim/quick-expected-233000.txt`: the same for the range 233000 to
+  233399 (2027-01-02), run by sim-final.yml.
 - `crates/sim/seeds/*.txt`: an archived seed says `# status: open` with
   its `# outcome:`, or `# status: fixed`; the archive test fails on any
   other result. `# status: unreached` (with an `# unreached:` line) is a

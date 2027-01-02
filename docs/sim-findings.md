@@ -122,6 +122,36 @@ hearth-sync-sim --features model --release --`.
   folder of 100,000. Also left: an item whose creation was broken off nine or
   ten times in two minutes waits out its retry time, up to 300 s.
 
+## The range 233000 to 233399 (2027-01-02)
+
+Six of 400 seeds fail (`crates/sim/quick-expected-233000.txt`), on main
+bc7fd3d2 as well, with the same findings at the same steps. No content is
+lost in any of them. All are open:
+
+- M54, 233019 and 233261 (the simulator): a lock or a full quota belongs to a
+  path there, and a rename of the file or of its folder takes the file out of
+  it. Nothing tells the device, which goes on listing the file until its next
+  try. What a person can see: a listing that is no longer so, and a file that
+  waits, for a lock up to two minutes (a large file ten), for a quota up to an
+  hour.
+- M55, 233169 (the world's judge): the person edits a synced file, somebody
+  moves its folder into a share, and the person deletes that share's folder on
+  the device. The edit goes up before the device has read of the move, so to
+  the file where it now is, in the share. The device could not know of it, and
+  the edit is the person's own.
+- M56, 233191 (the world's judge or the runner): the device's database is
+  deleted just before a settled point. The device begins anew and says hello,
+  which is counted as a request too many.
+- M57, 233295 (the world's judge): a file is moved into a share in the web
+  app, and Hearth is then restored from a backup made before the move. The
+  restore puts the file back at its old place, not the device. The judge
+  excuses this for `admin restore` and not for `restore-under-write`. The
+  device, which begins anew and takes nothing away, sends its copy at the new
+  place again, so the file stands at both.
+- M58, 233335 (the model): one request that sends a small file is told to the
+  model as two, the content and the replace. Tried again and refused again for
+  a lock that still stands, the second counts as another try.
+
 ## The range 232000 to 232399 (2027-01-01)
 
 Four of 400 seeds fail (`crates/sim/quick-expected-232000.txt`), on main
