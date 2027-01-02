@@ -2648,6 +2648,7 @@ impl Remote for FakeRemote {
                 UploadTarget::Replace { file, condition } => {
                     let i = Self::parse_id(file).ok_or_else(not_found)?;
                     s.check_file_condition(i, condition)?;
+                    s.refuse_locked(i)?;
                     s.check_up(i)?;
                     s.check_quota(i)?;
                 }
@@ -2800,6 +2801,7 @@ impl Remote for FakeRemote {
                 UploadTarget::Replace { file, condition } => {
                     let i = Self::parse_id(file).ok_or_else(not_found)?;
                     s.check_file_condition(i, condition)?;
+                    s.refuse_locked(i)?;
                     s.check_up(i)?;
                     s.check_quota(i)?;
                 }

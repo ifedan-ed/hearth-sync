@@ -3,6 +3,13 @@
 The work log, for developers, newest first. An entry says what was true on its
 day: "not merged" or "not built" in an older one is no statement about today.
 
+## 2027-01-02: locked items are tried again sooner (branch locked-sooner)
+
+Every two minutes, twenty at a time, and at the lock's end, over a start too
+(docs/decisions.md of this day; `tests/locked_sooner.rs`). Open at Hearth: its
+423 for a new file in a locked folder, and for a lock below a folder, should
+name the lock.
+
 ## 2027-01-02: many new files in a large folder (branch folder-once, not merged)
 
 After a start the engine read a folder of Hearth's once for every new file

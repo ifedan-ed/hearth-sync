@@ -60,6 +60,15 @@ pub struct Config {
     /// How often items listed as "wait for a change" are tried anyway, in
     /// seconds (3.10's slow timer).
     pub problem_retry_s: u64,
+    /// How often an item Hearth refused for a lock is tried again, in
+    /// seconds: nothing tells a device that a lock was released
+    /// (sync-api.md 7), and a person waits for the file. One request an
+    /// item; `locks_a_period` bounds them where many wait.
+    pub lock_retry_s: u64,
+    /// How many items listed for a lock are tried in one `lock_retry_s`.
+    /// Where more wait, they take turns; one that goes through lets the
+    /// next ones follow at once (`Engine::whose_turn`).
+    pub locks_a_period: usize,
     /// While items wait for space on the device's disk, how often free
     /// space is measured again, in seconds; the items that fit then are
     /// planned again with no act of the person (I10). A measurement is a
@@ -135,6 +144,8 @@ impl Config {
             missing_confirm_s: 10,
             confirm_scan_gap_s: 60,
             problem_retry_s: 3600,
+            lock_retry_s: 120,
+            locks_a_period: 20,
             space_check_s: 60,
             hash_attempts: 5,
             max_ops_in_flight: 1000,
@@ -167,6 +178,8 @@ impl Config {
             (self.flushes_at_once as u64, "flushes_at_once"),
             (u64::from(self.hash_attempts), "hash_attempts"),
             (self.space_check_s, "space_check_s"),
+            (self.lock_retry_s, "lock_retry_s"),
+            (self.locks_a_period as u64, "locks_a_period"),
         ] {
             if v == 0 {
                 return Err(ConfigError::Zero(name));

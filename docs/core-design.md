@@ -1090,9 +1090,21 @@ A hold keeps names and moves, never unsent content.
   (the lead's ruling on the fourteenth review's F4).
 - A write refused for a cause R46's slow retry waits out (423 `locked`,
   507 `quota`, 503 `scan_unavailable`) lists its item, and the listing
-  holds it: no write of that item goes to Hearth before the slow period
-  since the listing or the lock's end (`slow_retry_due`), whatever marks
-  it dirty meanwhile, across a start too (R46, E23).
+  holds it: no write of that item goes to Hearth before its period since
+  the listing (`slow_retry_due`), whatever marks it dirty meanwhile,
+  across a start too (R46, E23). The period is an hour
+  (`problem_retry_s`), for a lock two minutes (`lock_retry_s`) or the
+  lock's end where that comes first. Of the items listed for a lock twenty
+  are tried in one period (`locks_a_period`), those refused longest ago
+  first, since a refusal does not say where its lock stands; when one goes
+  through, the next ones follow at once (`Engine::whose_turn`). So with n
+  items listed each has its turn within two minutes for every twenty of
+  them, and two more: 1,000 items, 102 minutes at most. The order is read
+  from the listings, so a start does not change it.
+  A file over 64 KiB listed for a lock is sent by an upload session
+  whatever its size: Hearth refuses the session's start for the lock, so
+  the tries send no content. Smaller ones go with theirs: twenty of them
+  are at most 640 KiB a minute.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies
@@ -2299,7 +2311,7 @@ after the plan's tests.
 | R49 how long "listed once" lasts | One problem row, true while its cause stands, outliving a restart; a folder made again for what Hearth keeps stays an ordinary folder once that is gone, and no delete is kept in mind. Tests `r44_holds_denied` (kept-listed-restart) and `rulings_r20_r41::r21_a_folder_is_not_deleted_on_hearth_over_what_the_device_does_not_sync` (R21's test (d), continued). |
 | R50 ids in a trace | Nothing for the engine. |
 | R51 a rename onto a waiting item's name | A synced node the person moved onto the exact name of an entry of Hearth's that is not in the base (one waiting for its name here, 3.8, and listed, or one Hearth made meanwhile) is 3.5's name wanted twice, whatever the listing: a file meeting a folder steps aside on Hearth by a rename of its own entry (`ConflictAsideRemote`, R11, `Planner::aside_on_hearth`); otherwise the moved node steps aside under a conflict copy's name by a rename of its own entry, on the device and then on Hearth by its id. Two entries of Hearth's are never made one. A name equal only under this volume's rules is a plain rename on Hearth. Tests `r51_seed_562_a_waiting_file_steps_aside_for_a_folder_renamed_onto_its_name`, `r51_waiting_near_miss`, `r51_waiting_folder_shared`. |
-| R46 the slow retry | Only items listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (and hash mismatches, not settled) are tried by the slow timer, once per `problem_retry_s`; a retry refused again sends nothing more; the mounts are not read for the quota. 503 `scan_unavailable` is `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`, no backoff loop. A 423's `lock.until` brings one more try at that time (`Engine::lock_ends`, in memory). Tests `r46_slow_retry`, `r46_a_lock_is_tried_again_at_its_until`, `r46_scan_unavailable_is_a_slow_retry`. On the device's side, a file in use (3.10) is tried by the slow timer too, with no request: its download waits before the swap (tests in crates/core/src/tests/in_use.rs). |
+| R46 the slow retry | Only items listed `refused:locked`, `refused:quota` or `refused:scan_unavailable` (and hash mismatches, not settled) are tried by the slow timer, once per `problem_retry_s`, those for a lock once per `lock_retry_s`; a retry refused again sends nothing more; the mounts are not read for the quota. 503 `scan_unavailable` is `ErrorCode::ScanUnavailable`, listed `ProblemKind::ScanUnavailable`, no backoff loop. A 423's `lock.until` brings one more try at that time (`Engine::lock_ends`, kept in the listing's time). Tests in crates/core/src/tests/locked_sooner.rs. Tests `r46_slow_retry`, `r46_a_lock_is_tried_again_at_its_until`, `r46_scan_unavailable_is_a_slow_retry`. On the device's side, a file in use (3.10) is tried by the slow timer too, with no request: its download waits before the swap (tests in crates/core/src/tests/in_use.rs). |
 
 ## Decisions taken here
 

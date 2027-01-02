@@ -485,23 +485,17 @@ impl<S: Store> Engine<S> {
 
     /// Whether an item may send its write to Hearth: it is not listed for
     /// a cause R46's slow retry waits out, or that retry is due: a whole
-    /// slow period since its listing was written (or a listing written
-    /// later than now, by a run whose clock was set back since), as
-    /// `slow_retries_due` has it, or the lock's end reached
-    /// (`lock_ended`).
+    /// period since its listing was written (or a listing written later
+    /// than now, by a run whose clock was set back since), as
+    /// `slow_retries_due` has it.
     fn slow_retry_due(&self, n: NodeId, now: i64) -> EngineResult<bool> {
-        if self.lock_ended.contains(&n) {
-            return Ok(true);
-        }
         let Some(p) = self.store.problem(&Subject::Node(n))? else {
             return Ok(true);
         };
         if !p.kind.waits_for_the_slow_retry() {
             return Ok(true);
         }
-        let due = p
-            .last_ns
-            .saturating_add(super::secs(self.cfg.problem_retry_s));
+        let due = p.last_ns.saturating_add(self.retry_period(p.kind));
         Ok(now >= due || p.last_ns > now)
     }
 }
@@ -687,6 +681,9 @@ pub(super) fn has_session(op: &OpRow) -> bool {
     matches!(op.kind, OpKind::Upload | OpKind::UploadNew)
         && matches!(op.state, OpState::Transferring | OpState::Finishing)
 }
+
+/// The largest file sent with its content while it is listed for a lock.
+const SENT_AT_A_LOCK: u64 = 64 << 10;
 
 /// Whether an operation removes an item on either side.
 pub(super) fn is_removal(kind: OpKind) -> bool {
@@ -1087,7 +1084,6 @@ impl<S: Store> Engine<S> {
                 return self.after_outcome(env, &op, Outcome::Fail(Box::new(f)));
             }
         }
-        self.lock_ended.remove(&op.node);
         if op.state == OpState::Planned
             && self
                 .refused
@@ -4265,7 +4261,20 @@ impl<S: Store> Engine<S> {
             .hello
             .as_ref()
             .map_or(self.cfg.small_file_max, |h| h.limits.body_max);
-        let small = l.size <= self.cfg.small_file_max.min(body_max);
+        // A file refused for a lock is asked for before it is sent: Hearth
+        // refuses the start of a session for the lock too, and the tries
+        // (`lock_retry_s`) of a document open all day send no content.
+        let most = if l.size > SENT_AT_A_LOCK
+            && self
+                .store
+                .problem(&Subject::Node(op.node))?
+                .is_some_and(|p| p.kind == ProblemKind::Locked)
+        {
+            SENT_AT_A_LOCK
+        } else {
+            self.cfg.small_file_max
+        };
+        let small = l.size <= most.min(body_max);
         if small && op.state == OpState::Planned {
             return self.upload_small(env, &op, &rec, &l, &path, expect);
         }
