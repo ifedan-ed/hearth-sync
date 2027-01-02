@@ -1885,10 +1885,10 @@ impl<S: Store> Engine<S> {
             if kind == ProblemKind::Locked
                 && let Some(until) = self.lock_ends.get(n).filter(|u| **u > now)
             {
-                last_ns = now.min(until.saturating_sub(self.retry_period(kind)));
+                last_ns = now.min(until.saturating_sub(self.retry_after(*n, kind)?));
             }
             if self.tries_a_period(kind).is_some() {
-                let due = last_ns.saturating_add(self.retry_period(kind));
+                let due = last_ns.saturating_add(self.retry_after(*n, kind)?);
                 self.next_slow_retry_ns = Some(self.next_slow_retry_ns.map_or(due, |x| x.min(due)));
             }
         }
@@ -2106,7 +2106,7 @@ impl<S: Store> Engine<S> {
                 continue;
             }
             if p.kind.waits_for_the_slow_retry() {
-                let due = p.last_ns.saturating_add(self.retry_period(p.kind));
+                let due = p.last_ns.saturating_add(self.retry_after(n, p.kind)?);
                 if due > now && p.last_ns <= now {
                     next = Some(next.map_or(due, |x| x.min(due)));
                     continue;
@@ -2140,6 +2140,24 @@ impl<S: Store> Engine<S> {
         })
     }
 
+    /// `retry_period` for this item. A new or changed file too large for one
+    /// request is read whole before Hearth is asked (the list of its blocks
+    /// is cut first), so at a lock it waits five times as long.
+    pub(super) fn retry_after(&self, n: NodeId, kind: ProblemKind) -> EngineResult<i64> {
+        let period = self.retry_period(kind);
+        let large = kind == ProblemKind::Locked
+            && self.store.node(n)?.is_some_and(|r| {
+                r.local.is_some_and(|l| {
+                    l.size > self.cfg.small_file_max && r.synced.is_none_or(|s| s.hash != l.hash)
+                })
+            });
+        Ok(if large {
+            period.saturating_mul(5).min(secs(self.cfg.problem_retry_s))
+        } else {
+            period
+        })
+    }
+
     /// How many items listed for `kind` are tried in one `retry_period`;
     /// `None`: each one that is due.
     fn tries_a_period(&self, kind: ProblemKind) -> Option<usize> {
@@ -2166,10 +2184,14 @@ impl<S: Store> Engine<S> {
             t.since = now;
             t.count = 0;
         }
-        // One tried and not refused again (it waits for something else)
+        // A listing later than now (the clock was set back since) counts as
+        // the oldest, or it came after every other for as long. One tried and not refused again (it waits for something else)
         // keeps its old listing: it goes behind the others all the same.
         let before = std::mem::take(&mut t.tried);
         for (at, n) in &mut due {
+            if *at > now {
+                *at = i64::MIN;
+            }
             if let Some(x) = before.get(n) {
                 *at = (*at).max(*x);
                 t.tried.insert(*n, *x);

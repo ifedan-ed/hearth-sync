@@ -1104,7 +1104,9 @@ A hold keeps names and moves, never unsent content.
   A file over 64 KiB listed for a lock is sent by an upload session
   whatever its size: Hearth refuses the session's start for the lock, so
   the tries send no content. Smaller ones go with theirs: twenty of them
-  are at most 640 KiB a minute.
+  are at most 640 KiB a minute. A new or changed file over 8 MiB
+  (`small_file_max`) is read whole at each try, so it waits ten minutes, not
+  two (`retry_after`), and then its turn.
 - A folder Hearth said to list (`list: true`, or a folder that crossed
   from another mount) is a row (`FolderListRow`) from the batch that
   applies its upsert, with the cursor past it, to the batch that applies

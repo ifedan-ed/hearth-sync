@@ -29,7 +29,8 @@ On every system:
 - A change of network is not noticed at once: a dead connection is found
   when it times out.
 - A file somebody has locked on Hearth waits, and `status` lists it. It is
-  tried again every two minutes; where many wait, twenty at a time.
+  tried again every two minutes, a new or changed file over 8 MiB every ten;
+  where many wait, twenty at a time.
 - Symbolic links, devices and the like are not synced; `status` lists them.
 - Only a file's content, name, time and, on Linux and the Mac, whether it can
   be run are synced. The Mac's tags, comments and icons and Windows' hidden

@@ -308,7 +308,7 @@ mod tests {
     use crate::memstore::MemStore;
     use crate::names::VolumeRules;
     use crate::testkit::World;
-    use crate::tree::OpKind;
+    use crate::tree::{OpKind, ProblemKind};
     use std::collections::BTreeSet;
 
     /// An engine whose every set by node holds nodes 7 and 8, and whose
@@ -425,6 +425,26 @@ mod tests {
         assert!(!kept.contains(&"blocked_on"));
     }
 
+    /// Those of a turn that were not refused again keep their old listing;
+    /// the next turn is the others' all the same. One listed later than now
+    /// (the clock was set back) goes first.
+    #[test]
+    fn a_turn_remembers_whom_it_tried() {
+        let mut e = filled();
+        let period = e.retry_period(ProblemKind::Locked);
+        let now = 10 * period;
+        let mut due: Vec<(i64, NodeId)> = (0..30).map(|i| (0, NodeId(100 + i))).collect();
+        let ids = |r: std::ops::Range<u64>| r.map(|i| NodeId(100 + i)).collect::<Vec<_>>();
+        let (first, more) = e.whose_turn(ProblemKind::Locked, due.clone(), now);
+        assert_eq!(first, ids(0..20));
+        assert_eq!(more, Some(now + period));
+        due.push((now * 9, NodeId(200)));
+        let (second, _) = e.whose_turn(ProblemKind::Locked, due, now + period);
+        assert_eq!(second[0], NodeId(200));
+        assert_eq!(second[1..11], ids(20..30));
+        assert_eq!(second[11..], ids(0..9));
+    }
+
     /// A mount whose past is void: what Hearth answered about its nodes
     /// and operations is gone; what the scans noted of the disk stays, and
     /// so does everything about a node of another mount.
@@ -434,11 +454,17 @@ mod tests {
         let nodes: BTreeSet<NodeId> = [NodeId(7)].into();
         let ops: BTreeSet<OpId> = [OpId(3)].into();
         let mount = MountId("team:1".into());
+        e.next_slow_retry_ns = Some(5);
         e.forget(&Void::HearthPast {
             nodes: &nodes,
             ops: &ops,
             mount: Some(&mount),
         });
+        assert_eq!(
+            e.next_slow_retry_ns,
+            Some(i64::MIN),
+            "the next retry is read from the listings left"
+        );
         let mut kept = remembers(&e, NodeId(7));
         kept.sort_unstable();
         assert_eq!(

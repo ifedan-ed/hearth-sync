@@ -493,7 +493,7 @@ impl<S: Store> Engine<S> {
         if !p.kind.waits_for_the_slow_retry() {
             return Ok(true);
         }
-        let due = p.last_ns.saturating_add(self.retry_period(p.kind));
+        let due = p.last_ns.saturating_add(self.retry_after(n, p.kind)?);
         Ok(now >= due || p.last_ns > now)
     }
 }

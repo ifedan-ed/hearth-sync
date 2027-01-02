@@ -22,6 +22,12 @@ can come after the content: an open document of 8 MiB would have sent 240 MiB
 an hour. So a file over 64 KiB that is listed for a lock goes by an upload
 session, whose start Hearth refuses for the lock before any content.
 
+A file over 8 MiB is read whole at each try, for the list of its blocks is
+made before Hearth is asked. Such a file, new or changed, is tried every ten
+minutes instead. Asking first with an empty session was the other way: it
+needs the session ended again before the blocks can start, one more state to
+recover from, for a file that is rarely locked.
+
 ## 2027-01-01: something that never syncs in a synced item's place deletes nothing on Hearth
 
 The plan (3.9) says links, special files and mount points are skipped and
