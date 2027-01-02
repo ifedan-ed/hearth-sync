@@ -38,11 +38,12 @@ hearth-sync-sim --features model --release --`.
   on Hearth, and the send, for an equal file made there meanwhile. Fixed: the
   first is answered from the journal alone (`engine::own_echoes`, compared
   with the old answer on 4,000 random states), the plan reads a folder once a
-  pass (`Planner::entries_by_key`), the send asks the store by name
+  pass (`Planner::entries_by_key`, compared likewise on 3,000), the send asks the store by name
   (`Store::remote_children_named`). The scenes count records read, not time
   (`tests::e151_many_new_in_a_large_folder`): 27,000 where it was 8.9
   million. One record a pass stays as it is: without the walk it costs a
-  millisecond.
+  millisecond. Known and left: an item whose creation was broken off nine or
+  ten times in two minutes waits out its retry time, up to 300 s.
 
 ## The range 232000 to 232399 (2027-01-01)
 

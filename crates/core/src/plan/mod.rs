@@ -79,6 +79,8 @@
 //! again on Hearth, as any folder Hearth deleted that still holds one).
 
 mod echoes;
+#[cfg(test)]
+mod entries_tests;
 pub mod table;
 
 use std::cell::{Cell, RefCell};
@@ -409,6 +411,10 @@ pub struct Planner<'a> {
     /// the volume's rules (`entries_by_key`), so that a folder with many
     /// new items is read once, not once for each of them (E151).
     entries: RefCell<BTreeMap<RemoteId, BTreeMap<NameKey, Vec<NodeId>>>>,
+    /// Has `entries_by_key` give every entry of the folder, as the check
+    /// of a place on Hearth read it before E151: the test compares the two.
+    #[cfg(test)]
+    whole_folders: bool,
     /// Per pass: each folder's exclusion and its path on Hearth, so a
     /// first sync of a million files reads each folder once, not once per
     /// file below it.
@@ -570,6 +576,8 @@ impl<'a> Planner<'a> {
             survives: RefCell::new(BTreeMap::new()),
             sent: RefCell::new(BTreeMap::new()),
             entries: RefCell::new(BTreeMap::new()),
+            #[cfg(test)]
+            whole_folders: false,
             excluded: RefCell::new(BTreeMap::new()),
             notes: RefCell::new(BTreeMap::new()),
             remote_paths: RefCell::new(BTreeMap::new()),
@@ -2973,6 +2981,10 @@ impl<'a> Planner<'a> {
     /// The nodes of Hearth's entries in a folder whose name has this key
     /// under the volume's rules, lowest first.
     fn entries_by_key(&self, folder: &RemoteId, key: &NameKey) -> StoreResult<Vec<NodeId>> {
+        #[cfg(test)]
+        if self.whole_folders {
+            return self.store.remote_children(folder);
+        }
         if !self.entries.borrow().contains_key(folder) {
             let mut by_key: BTreeMap<NameKey, Vec<NodeId>> = BTreeMap::new();
             for c in self.store.remote_children(folder)? {
@@ -5380,7 +5392,11 @@ impl<'a> Planner<'a> {
             };
             let o_remote_only = orec.local.is_none() && orec.synced.is_none();
             if or.name != place.name {
-                if !exact && me_local_only && o_remote_only && same_item_by_volume_rules(rec, &orec)
+                if !exact
+                    && me_local_only
+                    && o_remote_only
+                    && key_of_str(&or.name, &self.cfg.volume) == my_key
+                    && same_item_by_volume_rules(rec, &orec)
                 {
                     return Ok(Target::Instead(self.pair(rec, &orec, rec.node)?));
                 }
