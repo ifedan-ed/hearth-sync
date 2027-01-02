@@ -715,6 +715,9 @@ fn the_first_name_is_kept_when_the_second_is_edited_at_any_call() {
 type Web = fn(&mut FakeRemote);
 type Taken = fn(&mut FakeRemote, usize);
 
+/// An hour, in nanoseconds.
+const HOUR: i64 = 3_600_000_000_000;
+
 /// A share whose numbers are far above home's.
 fn a_busy_share(w: &mut World, e: Engine<MemStore>) -> Engine<MemStore> {
     for i in 0..60u8 {
@@ -796,8 +799,8 @@ fn a_number_read_while_it_was_in_a_share_is_not_held() {
 
 /// Something on Hearth takes each new file away before its finish is asked
 /// again (an inbox a rule empties). Every try leaves one more copy there:
-/// after five the file is listed, and then each waits twice as long as the
-/// one before. Once the files are left alone it goes up and rests.
+/// after five the file is listed, and sent once an hour. Once the files are
+/// left alone it goes up and rests.
 #[test]
 fn a_file_taken_away_each_time_is_not_sent_without_end() {
     let acts: [(&str, Taken); 3] = [
@@ -822,7 +825,7 @@ fn a_file_taken_away_each_time_is_not_sent_without_end() {
         w.fs.write(&["d", "big.bin"], &SENT);
         e.notify(Event::WatcherOverflow);
         let (start, mut made, mut listed_at) = (w.clock.now_ns(), 0, None);
-        while w.clock.now_ns() - start < 3_600_000_000_000 {
+        while w.clock.now_ns() - start < 3 * HOUR {
             if w.remote.slow_finishes == 0 {
                 w.remote.slow_finishes = 1;
             }
@@ -846,11 +849,14 @@ fn a_file_taken_away_each_time_is_not_sent_without_end() {
                 listed_at = Some(made);
             }
         }
-        // 5, then after 2, 4, 8, 16 and 32 minutes (62 in all).
-        assert!(made <= 10, "{name}: {made} copies in an hour");
+        // Five at once, and one after each hour.
+        assert!(
+            (6..=8).contains(&made),
+            "{name}: {made} copies in three hours"
+        );
         assert_eq!(listed_at, Some(5), "{name}");
         w.remote.slow_finishes = 0;
-        w.clock.advance(3 * 3_600_000_000_000);
+        w.clock.advance(HOUR);
         settle(&mut w, &mut e);
         // What went where it is not synced is on Hearth only.
         let mut there = w.remote.files();
@@ -859,6 +865,122 @@ fn a_file_taken_away_each_time_is_not_sent_without_end() {
         assert_eq!(there["d/big.bin"], SENT, "{name}");
         let listed = e.observe().expect("ok").problems;
         assert!(listed.is_empty(), "{name}: {listed:?}");
+    }
+}
+
+/// Steps until `name` is on Hearth, and the seconds that took.
+fn seconds_until_there(w: &mut World, e: &mut Engine<MemStore>, names: &[&str]) -> i64 {
+    let start = w.clock.now_ns();
+    for _ in 0..20_000 {
+        if names.iter().any(|n| w.remote.files().contains_key(*n)) {
+            return (w.clock.now_ns() - start) / 1_000_000_000;
+        }
+        if step_or_wake(w, e) != StepOutcome::Worked {
+            e.wait_remote(&mut w.env(), 0).expect("ok");
+            w.clock.advance(1_000_000_000);
+        }
+    }
+    panic!("{names:?} never came");
+}
+
+/// Listed after five sendings, or five refusals, the item waits an hour, or
+/// two minutes; saved or renamed by the person, it goes up at once.
+#[test]
+fn what_the_person_does_ends_the_wait() {
+    let acts: [Act; 3] = [
+        ("nothing", |_| {}),
+        ("saves", |w| w.fs.write(&["d", "big.bin"], &EDIT)),
+        ("renames", |w| {
+            w.fs.rename(&["d", "big.bin"], &["d", "mine.bin"]);
+        }),
+    ];
+    for (name, act) in acts {
+        for sendings in [true, false] {
+            let (mut w, mut e, _) = made_unheard(1602, false);
+            settle(&mut w, &mut e);
+            w.fs.remove(&["d", "big.bin"]);
+            e.notify(Event::WatcherOverflow);
+            settle(&mut w, &mut e);
+            if !sendings {
+                for _ in 0..5 {
+                    w.remote.faults.push_back(Fault::RefuseRequest(
+                        "upload_start".into(),
+                        409,
+                        "exists".into(),
+                    ));
+                }
+            }
+            w.fs.write(&["d", "big.bin"], &SENT);
+            e.notify(Event::WatcherOverflow);
+            let listed = |e: &Engine<MemStore>| !e.observe().expect("ok").problems.is_empty();
+            while !(listed(&e) && e.store().ops().expect("ok").is_empty()) {
+                if sendings && w.remote.slow_finishes == 0 {
+                    w.remote.slow_finishes = 1;
+                }
+                let before = w.remote.log.len();
+                if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                    e.wait_remote(&mut w.env(), 0).expect("ok");
+                    w.clock.advance(1_000_000_000);
+                }
+                if w.remote.log[before..].iter().any(|r| r == "upload_finish") {
+                    w.remote.joins_are_done();
+                }
+                if w.remote.files().contains_key("d/big.bin") {
+                    w.remote.client_delete(&["d", "big.bin"]);
+                    e.notify(Event::RemoteHint);
+                }
+            }
+            w.remote.slow_finishes = 0;
+            act(&mut w);
+            e.notify(Event::WatcherOverflow);
+            let took = seconds_until_there(&mut w, &mut e, &["d/big.bin", "d/mine.bin"]);
+            let right = match (name, sendings) {
+                ("nothing", true) => 3_500..=3_700,
+                ("nothing", false) => 100..=130,
+                _ => 0..=30,
+            };
+            assert!(right.contains(&took), "{name}, {sendings}: {took} s");
+            settle(&mut w, &mut e);
+            assert_eq!(w.fs.user_files(), w.remote.files(), "{name}, {sendings}");
+            assert!(!listed(&e), "{name}, {sendings}");
+        }
+    }
+}
+
+/// Refusals before it do not count for a sending: taken away once, the file
+/// goes up again at once, or after the two minutes of a refused item.
+#[test]
+fn a_sending_after_many_refusals_is_the_first() {
+    for refusals in [0, 4, 10, 15, 20] {
+        let (mut w, mut e, _) = made_unheard(1603, false);
+        settle(&mut w, &mut e);
+        w.fs.remove(&["d", "big.bin"]);
+        e.notify(Event::WatcherOverflow);
+        settle(&mut w, &mut e);
+        for _ in 0..refusals {
+            w.remote.faults.push_back(Fault::RefuseRequest(
+                "upload_start".into(),
+                409,
+                "exists".into(),
+            ));
+        }
+        w.remote.slow_finishes = 1;
+        w.fs.write(&["d", "big.bin"], &SENT);
+        e.notify(Event::WatcherOverflow);
+        let from = w.remote.log.len();
+        for _ in 0..20_000 {
+            if sent(&w, from, "upload_finish") == 1 {
+                break;
+            }
+            if step_or_wake(&mut w, &mut e) != StepOutcome::Worked {
+                e.wait_remote(&mut w.env(), 0).expect("ok");
+                w.clock.advance(1_000_000_000);
+            }
+        }
+        w.remote.joins_are_done();
+        w.remote.client_delete(&["d", "big.bin"]);
+        let took = seconds_until_there(&mut w, &mut e, &["d/big.bin"]);
+        assert!(took <= 130, "{refusals} refusals: {took} s");
     }
 }
 

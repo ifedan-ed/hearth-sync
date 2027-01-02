@@ -1437,7 +1437,8 @@ after the feed and the item's entry were read. Refused five times in a row,
 none of its requests having gone through between, the item is listed as
 refused and left alone for two minutes, whatever marks it to be planned
 meanwhile; then it is tried once more by itself, and so on. Of many such items
-twenty are tried in that time (`refused_too_often`, `refused_tried_again`). The
+twenty are tried in that time (`refused_too_often`, `refused_tried_again`). New
+content, a new name or a new place ends the wait and the count at once. The
 count is in memory: a start tries the listed ones and counts anew.
 
 No number of refusals has the mount listed again. A refusal may be true each
@@ -1484,10 +1485,10 @@ picture; the planner then decides as for any synced file.
   new one: the entry is on this disk already, or on its way, as an item of its
   own; it is not found; it, or its folder, is in another mount or not held; or
   it reads older than it was.
-- Each such file counts like a refused request (E23): after five in a row the
-  item is listed as refused. Every later try makes one more copy on Hearth, so
-  they wait 2, 4, 8 minutes and so on, up to 34 hours. This meets an inbox that
-  a rule empties at once, when Hearth answers the finish with 202.
+- Each such file is counted, apart from refused requests: after five in a row
+  the item is listed as refused and tried once an hour, for every try makes one
+  more copy on Hearth. This meets an inbox that a rule empties at once, when
+  Hearth answers the finish with 202.
 
 Nothing is taken off the disk for what is found here. So a file renamed
 elsewhere between its finish and the repeat can keep its old name beside the
