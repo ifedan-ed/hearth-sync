@@ -4966,8 +4966,13 @@ impl<S: Store> Engine<S> {
     /// sent, at the place it was sent to, is the base. The plan then meets
     /// what was done to it elsewhere as done to any synced file. Held to the
     /// old answer, the feed's news counted as an answer that cannot be true,
-    /// and every base of the mount went (E150); a file removed elsewhere
-    /// counted as synced and stayed on this device alone (E148).
+    /// and every base of the mount went (E150).
+    ///
+    /// Where the entry cannot be this file's any more, the file stays and is
+    /// planned again as it is, a new one: the entry is not found (who
+    /// removed it is not known: it may have been this device's person, by
+    /// its other name), or is where this device does not sync, or reads
+    /// older than it was. One too many is better than none.
     fn upload_answered_again(
         &mut self,
         env: &mut Env<'_>,
@@ -4977,8 +4982,6 @@ impl<S: Store> Engine<S> {
         first: &Entry,
         expect: Hash,
     ) -> EngineResult<Outcome> {
-        // Asked again later. Nothing asked in this try is unheard.
-        let later = || fail(Fail::new(Failure::Retry { after_s: None }));
         if first.kind != Kind::File {
             return Ok(Outcome::Impossible(None));
         }
@@ -4986,8 +4989,8 @@ impl<S: Store> Engine<S> {
         // its read.
         let asked = self.outside_for_another(env)?.remote.entry(&first.id);
         let now = match asked {
-            Ok(info) => Some(info),
-            Err(e) if e.code() == Some(&ErrorCode::NotFound) => None,
+            Ok(info) => info,
+            Err(e) if e.code() == Some(&ErrorCode::NotFound) => return fail(Fail::replan()),
             Err(e) => {
                 let mut f = Fail::remote(&e);
                 f.asked = false;
@@ -5000,116 +5003,75 @@ impl<S: Store> Engine<S> {
             None => None,
         };
         let held = holder.as_ref().and_then(|h| h.remote.as_ref());
-        let Some(now) = now else {
-            // Rule 8: a 404 removes nothing by itself. The feed is read in
-            // a round begun after it (`awaiting_echo` holds the round of the
-            // first 404), with the mounts as they are now, and must have
-            // taken the entry from the picture. A mount that left, is listed
-            // anew or has another epoch ends the operation by its own rules.
-            let asked = self.awaiting_echo.contains_key(&op.id);
-            if let Some(h) = &holder {
-                if !asked {
-                    self.awaiting_echo.insert(op.id, self.ids.round);
-                    self.note_not_found(&[h.node])?;
-                }
-                return later();
-            }
-            if !self.feed_read_since_asked(op, rec)? || self.mounts_stale {
-                return later();
-            }
-            return Self::upload_done_and_gone(op, rec, l, first, expect);
-        };
-        self.awaiting_echo.remove(&op.id);
         if now.entry.kind != Kind::File {
             return Ok(Outcome::Impossible(held.map(|r| r.mount.clone())));
         }
-        // An entry older now than the feed told, or an id the device held
-        // before this upload made it: nothing says for certain what became
-        // of the file (numbers of two storages are never compared). It
-        // stays, listed, and is planned anew after a while.
+        // Numbers of two storages are never compared.
         let made_in = self.mount_of_answer(rec, first)?;
-        let unclear = (now.mount == made_in && now.entry.seq < first.seq)
+        let older = (now.mount == made_in && now.entry.seq < first.seq)
             || held.is_some_and(|r| {
                 (r.mount == now.mount && now.entry.seq < r.seq)
                     || (op.kind == OpKind::UploadNew && r.mount == made_in && r.seq < first.seq)
             });
-        if unclear {
-            self.try_refused_later(op.node, self.timeline.now(env.clock));
-            return fail(Fail::new(Failure::WaitForChange(
-                ProblemKind::Refused,
-                "what Hearth says of the uploaded file does not fit what it said before".into(),
-            )));
-        }
         let followed =
             |m: &crate::tree::MountRow| m.id == now.mount && m.selected && m.cursor.is_some();
-        if !self.store.mounts()?.iter().any(followed) {
-            // Moved on Hearth to where this device does not sync: the file
-            // stays here, listed.
-            return fail(Fail::new(Failure::WaitForChange(
-                ProblemKind::Refused,
-                "uploaded, and then moved on Hearth to a folder this device does not sync".into(),
-            )));
+        if older || !self.store.mounts()?.iter().any(followed) {
+            return fail(Fail::replan());
         }
         if let Some(h) = holder.filter(|h| h.node != rec.node) {
             if self.in_flight(h.node)? {
-                return later();
+                // It is on its way to the disk: asked again once it is there.
+                return fail(Fail::new(Failure::Retry { after_s: None }));
             }
             if h.local.is_some() || h.synced.is_some() {
-                // It is an item of its own here already. Once it stands on
-                // the disk as Hearth has it, this file is what it was
-                // before, which Hearth no longer has. Until then this file
-                // stays as it is.
-                return if self.stands_as_on_hearth(env, &h)? {
-                    Self::upload_done_and_gone(op, rec, l, first, expect)
-                } else {
-                    later()
+                // An item of its own on this device already. Renamed
+                // elsewhere and no more, this file is what it was before.
+                if h.local.as_ref().and_then(|x| x.hash) != Some(expect) {
+                    return fail(Fail::replan());
+                }
+                return match Self::upload_base(op, rec, l, first, expect) {
+                    Some(mut base) => {
+                        base.trashed = Some(first.id.clone());
+                        base.remote_etag = None;
+                        Ok(Outcome::Done(vec![Write::PutSynced(base)]))
+                    }
+                    None => fail(Fail::replan()),
                 };
             }
         }
         self.upload_done(op, rec, l, first, &now.entry, expect)
     }
 
-    /// Whether a synced file is on the disk now, at the place and with the
-    /// content Hearth's picture says.
-    fn stands_as_on_hearth(&mut self, env: &mut Env<'_>, item: &NodeRecord) -> EngineResult<bool> {
-        let (Some(here), Some(there), Some(base)) = (&item.local, &item.remote, &item.synced)
+    /// Whether a file about to leave the disk is the former name of a file
+    /// renamed elsewhere, and its present name does not stand on this disk
+    /// with the same content, read now. `upload_answered_again` alone makes
+    /// such a base: it names an entry another item holds (`trashed`) and no
+    /// etag. The present name may have been removed, edited or renamed in
+    /// the time since, here or elsewhere, and on Hearth with it, for a mount
+    /// may keep no trash. Then this file may hold the last of the content:
+    /// it stays, without the base, and goes up as a new one.
+    fn former_name_of_none(&mut self, env: &mut Env<'_>, rec: &NodeRecord) -> EngineResult<bool> {
+        let Some((id, hash)) = rec
+            .synced
+            .as_ref()
+            .filter(|s| s.kind == Kind::File && s.remote_etag.is_none())
+            .and_then(|s| s.trashed.as_ref().zip(s.hash))
         else {
             return Ok(false);
         };
-        let as_pictured = here.hash.is_some()
-            && here.hash == there.hash
-            && here.hash == base.hash
-            && here.name.as_str().map(to_nfc).as_deref() == Some(there.name.as_str())
-            && self.remote_id(here.parent)? == there.parent;
-        if !as_pictured {
-            return Ok(false);
-        }
-        let seen = self.pictured_still_at_its_name(env, here)?;
-        Ok(matches!(seen, Ok(Some(meta)) if here.same_metadata(&meta)))
-    }
-
-    /// An upload that was done, and Hearth's entry is no longer this
-    /// node's: the base says what was sent, and no picture of Hearth stands
-    /// beside it, as for any synced file that went from Hearth. The plan
-    /// decides: unchanged, the file goes as any file deleted on Hearth does
-    /// (its content compared once more, the trash, the question before many
-    /// removals); edited since, it goes up again.
-    fn upload_done_and_gone(
-        op: &OpRow,
-        rec: &NodeRecord,
-        l: Option<&LocalRow>,
-        first: &Entry,
-        expect: Hash,
-    ) -> EngineResult<Outcome> {
-        match Self::upload_base(op, rec, l, first, expect) {
-            Some(mut base) => {
-                // The entry may come back from the trash, to this node
-                // (R37). Whether it was deleted by itself is not known.
-                base.trashed = Some(first.id.clone());
-                Ok(Outcome::Done(vec![Write::PutSynced(base)]))
+        let other = self.store.node_by_remote(id)?.filter(|n| *n != rec.node);
+        let Some(path) = other.map(|n| self.path(n)).transpose()?.flatten() else {
+            return Ok(true);
+        };
+        let piece = self.cfg.range_size;
+        let env = self.outside_for_another(env)?;
+        let stands = match env.fs.stat(&path) {
+            Ok(Some(m)) if m.kind == crate::fs::EntryKind::File => {
+                read_hash(env, &path, m.size, piece) == Ok(hash)
             }
-            None => fail(Fail::replan()),
-        }
+            _ => false,
+        };
+        Ok(!stands)
     }
 
     /// Rule 9 for a creation's answer (201): an entry id the engine
@@ -6119,6 +6081,10 @@ impl<S: Store> Engine<S> {
         if l.hash.is_none() || l.hash != op.expect_hash {
             return fail(Fail::replan());
         }
+        if self.former_name_of_none(env, rec)? {
+            self.commit(vec![Write::DelSynced(op.node)])?;
+            return fail(Fail::replan());
+        }
         // And the base must still be there: after a resync without the
         // base (R22) nothing is taken off the disk on an older plan.
         if rec.synced.as_ref().is_none_or(|s| s.hash != l.hash) {
@@ -6210,6 +6176,12 @@ impl<S: Store> Engine<S> {
             // An edit arrived, or Hearth's side changed: nothing is taken
             // away. The file goes back and the node is planned again.
             return self.delete_put_back(env, op, l, path, if is_synced { content } else { None });
+        }
+        // Looked at once more with the file out of the way: nothing is
+        // between this look and the removal.
+        if self.former_name_of_none(env, rec)? {
+            self.commit(vec![Write::DelSynced(op.node)])?;
+            return self.delete_put_back(env, op, l, path, content);
         }
         // The rename is durable in both folders before the file goes
         // further (E28): a power cut must not put it back at its name after

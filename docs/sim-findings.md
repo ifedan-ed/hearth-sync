@@ -55,7 +55,12 @@ hearth-sync-sim --features model --release --`.
   the whole mount listed again without what was agreed, as in E149. The file
   then stood twice: under both names, or as a conflict copy. Now the entry is
   read as it is, and what was done to it elsewhere comes down as for any
-  synced file. Scenes: `tests::e150_finish_answered_again`.
+  synced file. Scenes: `tests::e150_finish_answered_again`. The first mend
+  could lose a file, found in review and never released: renamed elsewhere,
+  it stood here under both names, the person removed or edited the second,
+  and the first was taken off the disk too; a share without trash had nothing
+  left of it. Now the first name goes only while the second stands on the disk
+  with the same content, read just before.
 - E152 (an engine fault; nothing lost; open, read in the code and not
   played). A small new file, or a folder, is made on Hearth and the answer is
   lost. Another device renames it before the device asks again. The device
@@ -101,7 +106,8 @@ any of them. All are open:
   "d2: infected" and is not told that Hearth has a folder there, which the
   other devices have.
 - E148, 232167 (an engine fault; no loss; fixed on 2027-01-02 with E150,
-  `tests::e150_finish_answered_again`). A large new file goes up. Hearth
+  `tests::e150_finish_answered_again`: the file is sent again as a new one,
+  so a file deleted elsewhere in that moment comes back once). A large new file goes up. Hearth
   answers that it is still putting it together (202) and is done a moment
   later. The web deletes the file before the device asks again. The device
   reads of both in the feed, then asks again and gets the first answer once
