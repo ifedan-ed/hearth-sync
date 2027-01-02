@@ -1444,6 +1444,12 @@ mounts and the feed are read, then the entry once more: a mount that came to
 another storage has other numbers (6.2), and the mounts answer makes it a new
 mount. An entry inside a refusal, or a first answer given again, never counts.
 
+An entry inside a refusal is not taken into the picture at all. It names no
+mount, and its folder may have gone to another mount than the one it is held
+in; its number, held as the old mount's, could stand above every later one. The
+feed and the entry read by its id, whose answer names the mount, bring the same
+news. An entry read so is taken in only if its folder is held in that mount.
+
 What the person sees then: files deleted or renamed here after the backup was
 made, or not sent yet, may come back under their old names, and a file that
 differs is kept twice. That is right after a restore. Neither side's past can
@@ -1458,25 +1464,27 @@ it was made. `upload_answered_again` reads the entry by its id. What was sent,
 at the place it was sent to, is the base; the entry as read is Hearth's
 picture; the planner then decides as for any synced file.
 
-- The feed brought the entry first, as a node of its own: a mere picture joins
-  the file's node. One on its way to the disk is waited for. One that is on
-  the disk with the content sent stays an item of its own: the file was
-  renamed elsewhere, and the file sent is its former name. It keeps the base
-  alone, which names that entry (`trashed`) and no etag, and goes as any file
-  gone from Hearth does.
-- Just before such a former name leaves the disk, and once more with the file
-  under its temporary name, the renamed file is read: it must stand on this
-  disk with the same content (`former_name_of_none`). The person may have
-  removed or edited it in the time since, and so taken the content from
-  Hearth, where a mount may keep no trash. Then the former name stays.
+- The picture joins the file's node only if the mount the read names is the one
+  the file was sent to, and the entry's folder is held in that mount. The feed
+  may have brought the entry first, as a node of its own: a mere picture is
+  joined, too.
 - In every other case the file stays and is planned again without a base, as a
-  new one: the entry is not found, is in a folder this device does not sync,
-  reads older than it was, or the other item holds another content. A 404 does
-  not say who removed the entry, and it may have been this device's person, by
-  the other name.
+  new one: the entry is on this disk already, or on its way, as an item of its
+  own; it is not found; it, or its folder, is in another mount or not held; or
+  it reads older than it was.
+- Each such file counts like a refused request (E23): after five in a row the
+  item is listed as refused. Every later try makes one more copy on Hearth, so
+  they wait 2, 4, 8 minutes and so on, up to 34 hours. This meets an inbox that
+  a rule empties at once, when Hearth answers the finish with 202.
 
-The price: a file removed or changed elsewhere in the time between the finish
-and its repeat comes back once, or stands beside its newer version.
+Nothing is taken off the disk for what is found here. So a file renamed
+elsewhere between its finish and the repeat can keep its old name beside the
+new one, on the device and on Hearth, and a file deleted or changed elsewhere
+in that time comes back once, or stands beside its newer version. Removing the
+old name would be right only while the new one still holds the content. The
+person may delete or edit it, or it may move to a share without trash, between
+any look and the removal. A person can delete one file too many; a lost one
+nobody brings back.
 
 ## The store
 
@@ -2233,7 +2241,7 @@ rulings_r20_r41.rs, named after the ruling.
 | R24 the replaced file's window | The swap and the check of what it replaced are one step. A check the disk refuses is retried before anything else, a request and the wait included. After a crash the check is finished before the hello. An operation in the window leaves the journal only when nothing is under its temporary name. |
 | R25 what a settled device sends | A network change reads nothing; it only brings retries forward. The wait is not sent while a retry time has not come. |
 | R26, (g) 10.5, 10.6 a refused finish | An upload given up after its session was started (a refused finish, a file that changed, a resync) stays in the journal as `Aborting` until Hearth has answered the abort; only then is its node planned again. A 503 to the abort is asked again; a 202 to the finish is asked again after `Retry-After`. |
-| R27 I3 for a judge | Nothing to change: a refusal's entry is applied to the remote picture and the node planned again from the three pictures; an upload is planned only where the base's content is what Hearth holds. |
+| R27 I3 for a judge | Nothing to change: after a refusal the entry is read by its id and applied to the remote picture, and the node planned again from the three pictures; an upload is planned only where the base's content is what Hearth holds. |
 | R28 the token switch | HTTP. The engine knows nothing of tokens. |
 | R29 finding a restore, R30 one answer one instant | The server's. The engine's own net is R22 parts 3 and 4. |
 | R31 a mount gone, a mount down | A mounts answer without the home mount changes nothing and is asked again after a backoff. A 503 naming a mount holds that mount's operations and reads back together, shown as `MountView::held_back`; the others go on; the mount is not read as gone. |
@@ -2264,7 +2272,7 @@ from that side:
 | 6.6 rules 8 and 9, 6.8 | R22. |
 | 6.8, 18.6 the restore guard | The server's. |
 | 8.2, 14.5 between the backend and the rows; an id means the entry where it is | R41, R40: nothing. |
-| 8.4 `replace.ifHash`; an etag learnt from a refusal | R38 (HTTP passes it through); R27 (a refusal's entry is applied and the node planned again). |
+| 8.4 `replace.ifHash`; an etag learnt from a refusal | R38 (HTTP passes it through); R27 (after a refusal the entry is read, applied and the node planned again). |
 | 1.6, 9.2, 9.3 `mtime` | R39: nothing. |
 | 9.7, 13 what a device does not hold as synced; the engine's names | R21. |
 | 10.5 a refused finish leaves the session open | R26. |

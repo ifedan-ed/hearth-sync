@@ -208,6 +208,8 @@ pub struct FakeRemote {
     pub kept: BTreeSet<u64>,
     /// Every request, by name, in order (for quiescence checks).
     pub log: Vec<String>,
+    /// How many pages of a whole mount were asked for (`tree` with no root).
+    pub whole_mount_pages: usize,
     /// The cursors of every `/sync/ack` answered, in order (6.7).
     pub acks: Vec<Vec<(MountId, Cursor)>>,
     /// Entries every listing leaves out, standing for entries that
@@ -314,6 +316,7 @@ impl FakeRemote {
             locked: BTreeMap::new(),
             kept: BTreeSet::new(),
             log: Vec::new(),
+            whole_mount_pages: 0,
             acks: Vec::new(),
             listing_skips: BTreeSet::new(),
             silent_on_moves_between_pages: false,
@@ -2197,6 +2200,7 @@ impl Remote for FakeRemote {
         limit: u32,
     ) -> RemoteResult<TreePage> {
         self.check_call("tree", &[], &[], None, false);
+        self.whole_mount_pages += usize::from(root.is_none());
         if let Some(Err(e)) = self.fault("tree") {
             return Err(e);
         }

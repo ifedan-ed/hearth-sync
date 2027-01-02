@@ -43,8 +43,8 @@ hearth-sync-sim --features model --release --`.
   went out up to 600 times a minute. Scenes: `tests::refused_again`.
   The one resync left, for an entry read older than it is held, was reached
   once by true answers in review: a refusal carried the item's entry from a
-  share with higher numbers, in a folder not known here, and it was held as
-  home's. Such an entry is not taken in any more; the feed brings it.
+  share with higher numbers, and it was held as home's. The entry in a
+  refusal is not taken in any more; the feed and the read by its id bring it.
 - Known and left: the feed leaves out a file put in a folder, a fault of
   Hearth's. The folder is removed on the device, and Hearth refuses the
   removal for that file. The folder stays on Hearth and is listed on the
@@ -59,12 +59,12 @@ hearth-sync-sim --features model --release --`.
   the whole mount listed again without what was agreed, as in E149. The file
   then stood twice: under both names, or as a conflict copy. Now the entry is
   read as it is, and what was done to it elsewhere comes down as for any
-  synced file. Scenes: `tests::e150_finish_answered_again`. The first mend
-  could lose a file, found in review and never released: renamed elsewhere,
-  it stood here under both names, the person removed or edited the second,
-  and the first was taken off the disk too; a share without trash had nothing
-  left of it. Now the first name goes only while the second stands on the disk
-  with the same content, read just before.
+  synced file. Scenes: `tests::e150_finish_answered_again`.
+  One thing is left on purpose. When the new name is on this device already,
+  or on its way, the old name stays beside it, here and on Hearth, and the
+  person can delete one. Two earlier mends, never released, removed the old
+  name, and a review found ways to lose the file with it: the person deleted
+  or edited the new name in the same moment, in a share without trash.
 - E152 (an engine fault; nothing lost; open, read in the code and not
   played). A small new file, or a folder, is made on Hearth and the answer is
   lost. Another device renames it before the device asks again. The device

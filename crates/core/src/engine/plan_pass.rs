@@ -979,7 +979,7 @@ impl<S: Store> Engine<S> {
         for (n, held) in &pair {
             match self.outside(env)?.remote.entry(&held.id) {
                 Ok(info) => {
-                    self.take_in_entry(env, *n, &info.entry)?;
+                    self.take_in_entry(env, *n, &info)?;
                     let now_held = self.store.node(*n)?.and_then(|rec| rec.remote);
                     changed |= now_held.as_ref() != Some(held);
                 }
