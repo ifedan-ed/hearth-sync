@@ -1418,7 +1418,55 @@ fn regression_a_file_moved_to_the_place_a_new_one_left() {
     }
 }
 
-/// The same, with the power cut before each of the next steps, and none,
+/// The person's changes of the nightly run's case (2027-01-02, after 98,193
+/// good ones): the folder a new file is going up from is moved into another
+/// one, a new folder takes its name, and another file the new file's place.
+const A_NEW_FOLDER_AT_THE_OLD_NAME: [Change; 3] = [
+    Change::MoveFolder(1, 0),
+    Change::Write(1, 2, 0),
+    Change::Move(0, 0, 1, 1),
+];
+
+/// Regression, shrunk from
+/// `random_changes_during_a_sync_converge_and_lose_nothing`: the scanner
+/// looks at the file in the new folder.
+#[test]
+fn regression_a_file_in_a_new_folder_at_a_moved_ones_name() {
+    for after in 3..9 {
+        midway_case(
+            VolumeRules::LINUX,
+            0,
+            &[Change::Write(1, 1, 0)],
+            &[],
+            &A_NEW_FOLDER_AT_THE_OLD_NAME,
+            after,
+        )
+        .unwrap_or_else(|e| panic!("after {after} steps: {e}"));
+    }
+}
+
+/// The same with the power cut, as below.
+#[test]
+fn a_power_cut_while_a_new_folder_takes_a_moved_ones_name_loses_nothing() {
+    for after in 3..9 {
+        for at in 1..40 {
+            for keep in 0..3 {
+                midway_cut_case(
+                    VolumeRules::LINUX,
+                    0,
+                    &[Change::Write(1, 1, 0)],
+                    &[],
+                    &A_NEW_FOLDER_AT_THE_OLD_NAME,
+                    after,
+                    &[(at, keep)],
+                )
+                .unwrap_or_else(|e| panic!("after {after}, cut at {at}, kept {keep}: {e}"));
+            }
+        }
+    }
+}
+
+/// A file moved to the place a new one left, with the power cut before each of the next steps, and none,
 /// one or two of the batches not yet durable left: both files reach Hearth
 /// at their new places.
 #[test]
