@@ -569,12 +569,20 @@ pub(super) struct Refused {
     older: bool,
 }
 
+/// An item on the disk: its folder, name and content.
+type OnDisk = (Option<NodeId>, crate::names::LocalName, Option<Hash>);
+
 /// Refusals of one node in a row, none of its requests having gone through
 /// between them (`Engine::refused_in_a_row`).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct InARow {
     /// How many.
-    count: u32,
+    refused: u32,
+    /// How often the file went up and is to go up again as a new one.
+    sent: u32,
+    /// What the item on the disk was: its folder, name and content. Once it
+    /// is another, the count and the wait end.
+    item: Option<OnDisk>,
     /// When the node, listed for them, is tried again; none while it is not
     /// listed, or once that time came.
     pub(super) try_at_ns: Option<i64>,
@@ -1022,14 +1030,10 @@ impl<S: Store> Engine<S> {
             return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
         }
         // An item refused again and again waits for its time, whatever
-        // marks it to be planned meanwhile.
+        // marks it to be planned meanwhile, unless it is another by now.
         if op.state == OpState::Planned
             && (writes_to_hearth(op.kind) || op.kind == OpKind::Download)
-            && self
-                .refused_in_a_row
-                .get(&op.node)
-                .and_then(|r| r.try_at_ns)
-                .is_some_and(|t| t > self.timeline.now(env.clock))
+            && self.refused_and_waits(op.node, self.timeline.now(env.clock))?
         {
             self.runtime.remove(&op.id);
             return self.commit(vec![Write::DelOp(op.id), Write::ClearDirty(op.node)]);
@@ -1794,25 +1798,60 @@ impl<S: Store> Engine<S> {
     /// left to send) ends the row too. In memory: a start tries every
     /// listed refusal again and counts anew.
     ///
-    /// `sent`: the file went up whole, and each later try makes one more
-    /// copy on Hearth, so each waits twice as long as the one before.
+    /// `sent`: the file went up, and is to go up again as a new one. That
+    /// has a count of its own, and the next try is an hour away: each makes
+    /// one more copy on Hearth.
     fn refused_too_often(&mut self, n: NodeId, now: i64, sent: bool) -> EngineResult<bool> {
         let listed = self.store.problem(&Subject::Node(n))?.is_some();
+        let item = self.item_on_disk(n)?;
+        let wait = if sent {
+            self.cfg.problem_retry_s
+        } else {
+            super::REFUSED_RETRY_S
+        };
         let row = self.refused_in_a_row.entry(n).or_default();
-        if row.count >= REFUSALS_BEFORE_LISTING && !listed {
-            row.count = 0;
+        if row.item != item {
+            *row = InARow {
+                item,
+                ..InARow::default()
+            };
         }
-        row.count += 1;
-        if row.count < REFUSALS_BEFORE_LISTING {
+        let count = if sent {
+            &mut row.sent
+        } else {
+            &mut row.refused
+        };
+        if *count >= REFUSALS_BEFORE_LISTING && !listed {
+            *count = 0;
+        }
+        *count += 1;
+        if *count < REFUSALS_BEFORE_LISTING {
             return Ok(false);
         }
-        let twice = if sent {
-            (row.count - REFUSALS_BEFORE_LISTING).min(10)
-        } else {
-            0
-        };
-        row.try_at_ns = Some(now.saturating_add(super::secs(super::REFUSED_RETRY_S << twice)));
+        row.try_at_ns = Some(now.saturating_add(super::secs(wait)));
         Ok(true)
+    }
+
+    /// The item's folder, name and content on the disk.
+    fn item_on_disk(&self, n: NodeId) -> EngineResult<Option<OnDisk>> {
+        let l = self.rec(n)?.and_then(|r| r.local);
+        Ok(l.map(|l| (l.parent, l.name, l.hash)))
+    }
+
+    /// Whether the node, refused again and again, waits for its time still.
+    /// Something the person did to it since ends the wait and the count.
+    fn refused_and_waits(&mut self, n: NodeId, now: i64) -> EngineResult<bool> {
+        let Some(row) = self.refused_in_a_row.get(&n) else {
+            return Ok(false);
+        };
+        if row.try_at_ns.is_none_or(|t| t <= now) {
+            return Ok(false);
+        }
+        if row.item == self.item_on_disk(n)? {
+            return Ok(true);
+        }
+        self.refused_in_a_row.remove(&n);
+        Ok(false)
     }
 
     /// Drops an operation still `Planned` (nothing of it was done on

@@ -49,6 +49,9 @@ hearth-sync-sim --features model --release --`.
   Hearth's. The folder is removed on the device, and Hearth refuses the
   removal for that file. The folder stays on Hearth and is listed on the
   device as refused, and the file is not seen there. Nothing is lost.
+- Known and left: a 404 for an entry that Hearth's feed and listing go on
+  showing, for good. Only a wrong Hearth answers so. The mount is listed again
+  at every try, as it was before E149 was mended. Nothing is lost.
 - E150 (an engine fault; nothing lost, but what the person had done came
   undone; fixed). Found while E149 was mended, in the test kit. A large new
   file goes up and is made on Hearth, but the answer to its finish is lost,
