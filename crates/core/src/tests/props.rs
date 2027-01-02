@@ -1385,6 +1385,26 @@ fn regression_a_call_under_a_folder_whose_old_name_a_pending_base_held() {
     }
 }
 
+/// Regression, shrunk from
+/// `random_changes_during_a_sync_converge_and_lose_nothing` (2027-01-02, on
+/// three systems): while a new file goes up, the person moves it elsewhere
+/// and another file to the place it left. The scanner looked at that place
+/// to hash the second file, with a batch about the first not yet durable.
+#[test]
+fn regression_a_file_moved_to_the_place_a_new_one_left() {
+    for (name, after) in (3..9).flat_map(|after| [(3, after), (1, after)]) {
+        midway_case(
+            VolumeRules::LINUX,
+            0,
+            &[Change::Write(1, name, 0)],
+            &[],
+            &[Change::Move(1, name, 2, 1), Change::Move(0, 0, 1, name)],
+            after,
+        )
+        .unwrap_or_else(|e| panic!("name {name}, after {after} steps: {e}"));
+    }
+}
+
 /// Regression, found by the 20,000-case run of
 /// `random_changes_on_a_case_insensitive_volume` on da7698a: on Hearth,
 /// `b/f.txt` moves to `a/F.txt` (one name here with `a/f.txt`), `b` is
